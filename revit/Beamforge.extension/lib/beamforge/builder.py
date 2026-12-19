@@ -19,6 +19,7 @@ try:
         DWGImportOptions,
         Element,
         ElementId,
+        ElementTransformUtils,
         FailureProcessingResult,
         FailureSeverity,
         FamilyInstance,
@@ -33,8 +34,10 @@ try:
         IndependentTag,
         Level,
         Line,
+        LinkElementId,
         LocationPoint,
         Options,
+        OverrideGraphicSettings,
         PolyLine,
         Reference,
         TagOrientation,
@@ -182,7 +185,7 @@ def execute_job(doc, env, job):
     outcomes = []
     errors = []
     walls_by_bf_id = {}
-    built_for_tags = {"wall": [], "door": [], "window": [], "column": []}
+    built_for_tags = {"wall": [], "door": [], "window": [], "column": [], "room": []}
     level_cache = {}
 
     # Transaction 0: Shared parameters & Level
@@ -244,8 +247,13 @@ def execute_job(doc, env, job):
             _safe_rollback(tx)
             errors.append({"group": group_name, "bfId": None, "message": family_loader.to_text(grp_ex)})
 
-    # Separate safe annotation pass: tag built walls, doors, windows, and columns in active ViewPlan
-    if any(built_for_tags.get(k) for k in built_for_tags):
+    # Separate safe CAD underlay pass: import original AutoCAD drawing pinned & halftone underneath built walls
+    cad_underlay = job.get("cadUnderlay")
+    if cad_underlay and cad_underlay.get("filePath"):
+        _import_cad_underlay(doc, floor_name, cad_underlay, errors)
+
+    # Annotations disabled by default until explicitly requested via job["createAnnotations"] = True
+    if job.get("createAnnotations", False) and any(built_for_tags.get(k) for k in built_for_tags):
         _create_annotation_tags(doc, env, floor_name, built_for_tags, errors)
 
     return {
@@ -636,8 +644,88 @@ def _tag_anchor_point(elem):
     return None
 
 
+def _import_cad_underlay(doc, floor_name, cad_underlay, errors):
+    """Imports the source AutoCAD DWG/DXF pinned & halftone directly underneath built Revit walls."""
+    import os
+    file_path = cad_underlay.get("filePath")
+    if not file_path or not os.path.isfile(file_path):
+        return
+    try:
+        view = doc.ActiveView
+    except Exception:
+        return
+    if view is None or not isinstance(view, ViewPlan):
+        return
+    try:
+        if view.IsTemplate:
+            return
+    except Exception:
+        return
+
+    offset_x = float(cad_underlay.get("offsetXFt", 0.0) or 0.0)
+    offset_y = float(cad_underlay.get("offsetYFt", 0.0) or 0.0)
+
+    def _on_failures_processing(sender, args):
+        try:
+            fa = args.GetFailuresAccessor()
+            for f in list(fa.GetFailureMessages()):
+                if f.GetSeverity() == FailureSeverity.Warning:
+                    fa.DeleteWarning(f)
+            args.SetProcessingResult(FailureProcessingResult.Continue)
+        except Exception:
+            pass
+
+    app = doc.Application
+    app.FailuresProcessing += _on_failures_processing
+    tx = Transaction(doc, "Beamforge {0}: cad_underlay".format(floor_name))
+    try:
+        tx.Start()
+        _attach_warning_suppressor(tx, clear_after_rollback=True)
+        opts = DWGImportOptions()
+        opts.VisibleLayersOnly = True
+        opts.ThisViewOnly = True
+        opts.OrientToView = False
+        opts.AutoCorrectAlmostVHLines = False
+        opts.Placement = ImportPlacement.Origin
+        opts.ColorMode = ImportColorMode.BlackAndWhite
+
+        imp_ref = clr.Reference[ElementId]()
+        ok = doc.Import(file_path, opts, view, imp_ref)
+        if ok and imp_ref.Value is not None:
+            imp_id = imp_ref.Value
+            imp_el = doc.GetElement(imp_id)
+            if imp_el is not None:
+                if abs(offset_x) > 1e-4 or abs(offset_y) > 1e-4:
+                    try:
+                        was_pinned = bool(imp_el.Pinned)
+                        if was_pinned:
+                            imp_el.Pinned = False
+                        ElementTransformUtils.MoveElement(doc, imp_id, XYZ(-offset_x, -offset_y, 0.0))
+                    except Exception:
+                        pass
+                try:
+                    imp_el.Pinned = True
+                except Exception:
+                    pass
+                try:
+                    ogs = OverrideGraphicSettings()
+                    ogs.SetHalftone(True)
+                    view.SetElementOverrides(imp_id, ogs)
+                except Exception:
+                    pass
+        tx.Commit()
+    except Exception as ex:
+        _safe_rollback(tx)
+        errors.append({"group": "cad_underlay", "bfId": None, "message": "CAD underlay warning: " + family_loader.to_text(ex)})
+    finally:
+        try:
+            app.FailuresProcessing -= _on_failures_processing
+        except Exception:
+            pass
+
+
 def _create_annotation_tags(doc, env, floor_name, built_for_tags, errors):
-    """Creates IndependentTag annotations in active ViewPlan in a separate safe transaction."""
+    """Creates IndependentTag and native RoomTag annotations in active ViewPlan in a separate safe transaction."""
     try:
         view = doc.ActiveView
     except Exception:
@@ -655,6 +743,7 @@ def _create_annotation_tags(doc, env, floor_name, built_for_tags, errors):
         ("door", "TAG-DOOR", "Door Tag", "tag_door"),
         ("window", "TAG-WINDOW", "Window Tag", "tag_window"),
         ("column", "TAG-COL", "Structural Column Tag", "tag_column"),
+        ("room", "ROOM-TAG", "Room Tag", "tag_room"),
     )
 
     tx = Transaction(doc, "Beamforge {0}: annotations".format(floor_name))
@@ -682,7 +771,15 @@ def _create_annotation_tags(doc, env, floor_name, built_for_tags, errors):
                     pt = _tag_anchor_point(elem)
                     if pt is None:
                         continue
-                    IndependentTag.Create(doc, tag_sym.Id, view.Id, Reference(elem), False, TagOrientation.Horizontal, pt)
+                    if cat_key == "room":
+                        rt = doc.Create.NewRoomTag(LinkElementId(elem.Id), UV(pt.X, pt.Y), view.Id)
+                        if rt is not None and tag_sym is not None:
+                            try:
+                                rt.ChangeTypeId(tag_sym.Id)
+                            except Exception:
+                                pass
+                    else:
+                        IndependentTag.Create(doc, tag_sym.Id, view.Id, Reference(elem), False, TagOrientation.Horizontal, pt)
                 except Exception as tag_ex:
                     errors.append({
                         "group": "annotations",

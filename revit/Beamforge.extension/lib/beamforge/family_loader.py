@@ -44,6 +44,7 @@ CATEGORY_TO_BIC = {
     "tag_window": ("OST_WindowTags",),
     "tag_wall": ("OST_WallTags",),
     "tag_column": ("OST_StructuralColumnTags",),
+    "tag_room": ("OST_RoomTags",),
 }
 
 CODE_TO_CATEGORY = {
@@ -63,6 +64,8 @@ CODE_TO_CATEGORY = {
     "TAG-WINDOW": "tag_window",
     "TAG-WALL": "tag_wall",
     "TAG-COL": "tag_column",
+    "ROOM-TAG": "tag_room",
+    "TAG-ROOM": "tag_room",
 }
 
 DIMENSION_SPECS = {
@@ -259,6 +262,11 @@ def _candidate_base_dirs(env):
             seen.add(norm)
             dirs.append(p)
 
+    _add(env.get("REVIT_LIBRARY_DIR"))
+    if env.get("REVIT_LIBRARY_DIR"):
+        lib_parent = os.path.dirname(os.path.abspath(env["REVIT_LIBRARY_DIR"]))
+        if lib_parent:
+            _add(lib_parent)
     _add(env.get("BEAMFORGE_ROOT"))
     _add(env.get("BEAMFORGE_DATA_DIR"))
     local_app = os.environ.get("LOCALAPPDATA", "")
@@ -317,6 +325,11 @@ def resolve_cached_rfa(env, family_entry, diag_out=None):
             cache_dirs.append(p)
 
     _add(env.get("FAMILY_CACHE_DIR"))
+    if env.get("REVIT_LIBRARY_DIR"):
+        _add(env["REVIT_LIBRARY_DIR"])
+        lib_parent = os.path.dirname(os.path.abspath(env["REVIT_LIBRARY_DIR"]))
+        if lib_parent:
+            _add(lib_parent)
     if env.get("BEAMFORGE_DATA_DIR"):
         _add(os.path.join(env["BEAMFORGE_DATA_DIR"], "family-cache"))
     local_app = os.environ.get("LOCALAPPDATA", "")

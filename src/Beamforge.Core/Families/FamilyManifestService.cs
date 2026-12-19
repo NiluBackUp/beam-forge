@@ -62,27 +62,36 @@ public sealed class FamilyManifestService(EnvConfig env, HttpClient? httpClient 
         foreach (var entry in manifest.Families)
         {
             var rfaCachePath = GetCachedPath(cacheDir, entry.RfaPath);
+            var rfaResolvedPath = File.Exists(rfaCachePath)
+                ? rfaCachePath
+                : (ResolveFromLinkedLibrary(entry.RfaPath) ?? rfaCachePath);
+
             var txtCachePath = string.IsNullOrWhiteSpace(entry.TypeCatalogPath)
                 ? null
                 : GetCachedPath(cacheDir, entry.TypeCatalogPath);
+            var txtResolvedPath = txtCachePath is null
+                ? null
+                : (File.Exists(txtCachePath)
+                    ? txtCachePath
+                    : (ResolveFromLinkedLibrary(entry.TypeCatalogPath!) ?? txtCachePath));
 
-            var rfaExists = File.Exists(rfaCachePath);
-            var rfaOk = rfaExists && VerifySha256(rfaCachePath, entry.RfaSha256);
-            var txtOk = txtCachePath is null ||
-                        (File.Exists(txtCachePath) && VerifySha256(txtCachePath, entry.TypeCatalogSha256 ?? ""));
+            var rfaExists = File.Exists(rfaResolvedPath);
+            var rfaOk = rfaExists && VerifySha256(rfaResolvedPath, entry.RfaSha256);
+            var txtOk = txtResolvedPath is null ||
+                        (File.Exists(txtResolvedPath) && VerifySha256(txtResolvedPath, entry.TypeCatalogSha256 ?? ""));
 
             string? err = null;
-            if (!rfaExists) err = "Missing .rfa in cache";
+            if (!rfaExists) err = "Missing .rfa in cache or linked library";
             else if (!rfaOk) err = "SHA-256 mismatch on .rfa";
             else if (!txtOk) err = "Missing or corrupt type catalog .txt";
 
             results.Add(new FamilyCacheStatus(
                 entry.Code,
                 entry.FamilyName,
-                rfaExists && (txtCachePath is null || File.Exists(txtCachePath)),
+                rfaExists && (txtResolvedPath is null || File.Exists(txtResolvedPath)),
                 rfaOk && txtOk,
-                rfaCachePath,
-                txtCachePath,
+                rfaResolvedPath,
+                txtResolvedPath,
                 err));
         }
 
@@ -114,7 +123,15 @@ public sealed class FamilyManifestService(EnvConfig env, HttpClient? httpClient 
 
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
 
-        // 1. Check local workspace copy first (e.g. dev or bundled offline package)
+        // 1. Check linked REVIT_LIBRARY_DIR directly first (e.g. D:\New folder (2)\beam-forge\revit libs us)
+        var linkedSource = ResolveFromLinkedLibrary(repoRelativePath);
+        if (linkedSource is not null && VerifySha256(linkedSource, expectedSha256))
+        {
+            File.Copy(linkedSource, dest, overwrite: true);
+            return;
+        }
+
+        // 2. Check local workspace copy next (e.g. dev or bundled offline package)
         var localSource = Path.Combine(env.RootDirectory, repoRelativePath.Replace('/', Path.DirectorySeparatorChar));
         if (File.Exists(localSource) && VerifySha256(localSource, expectedSha256))
         {
@@ -122,7 +139,7 @@ public sealed class FamilyManifestService(EnvConfig env, HttpClient? httpClient 
             return;
         }
 
-        // 2. Download curated file from FAMILY_LIBRARY_REPO_URL raw GitHub endpoint
+        // 3. Download curated file from FAMILY_LIBRARY_REPO_URL raw GitHub endpoint
         var rawUrl = BuildRawGitHubUrl(env.FamilyLibraryRepoUrl, env.FamilyLibraryBranch, repoRelativePath);
         var bytes = await _http.GetByteArrayAsync(rawUrl, ct);
         var actualSha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -133,6 +150,74 @@ public sealed class FamilyManifestService(EnvConfig env, HttpClient? httpClient 
         }
 
         await File.WriteAllBytesAsync(dest, bytes, ct);
+    }
+
+    public string? ResolveEffectiveLibraryDirectory()
+    {
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(env.RevitLibraryDir))
+            candidates.Add(env.RevitLibraryDir);
+        candidates.Add(Path.Combine(env.RootDirectory, "revit libs us"));
+
+        foreach (var raw in candidates)
+        {
+            if (Directory.Exists(raw))
+                return Path.GetFullPath(raw);
+        }
+        return null;
+    }
+
+    public string? ResolveFromLinkedLibrary(string repoRelativePath)
+    {
+        var libDir = ResolveEffectiveLibraryDirectory();
+        if (libDir is null) return null;
+
+        var normRel = repoRelativePath.Replace('/', Path.DirectorySeparatorChar);
+        // Handle both "revit libs us/US/..." and direct "US/..." root paths
+        var candidates = new List<string> { Path.Combine(libDir, normRel) };
+        if (normRel.StartsWith("revit libs us" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            var trimmed = normRel[("revit libs us".Length + 1)..];
+            candidates.Add(Path.Combine(libDir, trimmed));
+            var parent = Path.GetDirectoryName(libDir);
+            if (!string.IsNullOrEmpty(parent))
+                candidates.Add(Path.Combine(parent, normRel));
+        }
+        if (normRel.StartsWith("revit libs us" + Path.DirectorySeparatorChar + "US" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            var trimmedUs = normRel[("revit libs us/US/".Length)..];
+            candidates.Add(Path.Combine(libDir, trimmedUs));
+        }
+
+        foreach (var path in candidates)
+        {
+            if (File.Exists(path))
+                return Path.GetFullPath(path);
+        }
+        return null;
+    }
+
+    public object GetLibraryLinkSummary()
+    {
+        var libDir = ResolveEffectiveLibraryDirectory();
+        int rfaCount = 0;
+        if (libDir is not null)
+        {
+            try { rfaCount = Directory.EnumerateFiles(libDir, "*.rfa", SearchOption.AllDirectories).Count(); }
+            catch { rfaCount = 0; }
+        }
+        var cache = CheckCache();
+        return new
+        {
+            configuredPath = env.RevitLibraryDir,
+            effectivePath = libDir,
+            linked = libDir is not null && rfaCount > 0,
+            totalRfaFiles = rfaCount,
+            curatedTotal = cache.Count,
+            curatedValid = cache.Count(c => c.HashValid),
+            curatedMissing = cache.Where(c => !c.HashValid).Select(c => new { c.Code, c.FamilyName, c.Error }).ToList(),
+            note = "Revit .rfa files are proprietary Autodesk binary families; Beamforge links directly to this folder and Revit 2024 loads and renders the exact family geometry."
+        };
     }
 
     public static string BuildRawGitHubUrl(string repoUrl, string branch, string relativePath)

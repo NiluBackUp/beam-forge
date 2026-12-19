@@ -141,6 +141,7 @@ public sealed class EnvConfig
     public string FamilyLibraryBranch => Get("FAMILY_LIBRARY_BRANCH", "main");
     public string FamilyManifestPath => ResolveFile(Get("FAMILY_MANIFEST_PATH"), Path.Combine(RootDirectory, "config", "families.json"));
     public string FamilyCacheDir => ResolveDir(Get("FAMILY_CACHE_DIR"), Path.Combine(DataDir, "family-cache"));
+    public string RevitLibraryDir => Get("REVIT_LIBRARY_DIR");
 
     public string UpdateRepoUrl => Get("UPDATE_REPO_URL", "https://github.com/NiluBackUp/beam-forge").TrimEnd('/');
     public string UpdateChannel => Get("UPDATE_CHANNEL", "stable");
@@ -229,6 +230,7 @@ public sealed class EnvConfig
         ["familyLibraryBranch"] = FamilyLibraryBranch,
         ["familyManifestPath"] = FamilyManifestPath,
         ["familyCacheDir"] = FamilyCacheDir,
+        ["revitLibraryDir"] = RevitLibraryDir,
         ["updateRepoUrl"] = UpdateRepoUrl,
         ["updateChannel"] = UpdateChannel,
         ["updateCheckOnStart"] = UpdateCheckOnStart
