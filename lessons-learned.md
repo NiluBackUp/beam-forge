@@ -100,3 +100,37 @@ Every playtest mismatch is logged here with raw evidence, root cause, and the ru
 - **Localhost false `"Calibration Required"` banner:** `transform.js` used ES-module `export function` while loaded as a classic `<script>` tag. Fixed to classic script + CommonJS guard.
 - **Close-proximity columns & non-uniform `GF-COL-07`:** Raised `deduplicate_columns(min_dist_ft=2.8)` (keeps outermost exterior column `GF-COL-09`, drops interior `GF-COL-08` & `GF-COL-18`) and added `unify_column_sizes()` so all columns share uniform square width (`15"×15"` matching `W1`).
 - **Rule added:** Always compute closed building footprint polygons from **un-sliced** raw walls, never reuse one Revit `FamilySymbol` name across different dimensions, and always verify Revit API namespaces against official 2024 docs (`StairsEditScope` → `Autodesk.Revit.DB`).
+
+## 14. Free-Only Extraction Proof on `ground-floor-plan.jpg` (Calibrated `14,164 @ 16.5 px/ft`, 2026-12-20)
+- **Architecture change:** Replaced "vision model guesses coordinates" with **(1) offline deterministic CV + Windows OCR** (`scripts/plan_pixels_ocr.ps1` + `DeterministicPlanDetector.cs` strictly inside locked `PlanTransform`), **(2) free-tier AI semantic classification only** (`SemanticClassificationLayer` + `OpenAiCompatibleFreeProvider` + `FallbackProviderChain` behind `IExtractionProvider`, Muse dormant), **(3) offline Laya decision gate** (`LayaDecisionGate`), and **(4) learning-loop JSONL export** (`LearningLoopExporter` on floor approve). Fixture `tests/fixtures/ground-floor-plan.expected.json` was **never edited**.
+
+### Deterministic CV + Offline Windows OCR Benchmark (`2.63–3.75 s`, $0, offline)
+| Category | Expected | Detected | Matched | Missed | Extra | Max Error (in) | Mean Error (in) | Notes |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Walls | 26 | 23 | **21** *(vs Gemini-only 8)* | 5 | 2 | 6.24" | **0.61"** | Missed: `GF-WL-E07/E09` (22 px bump-out returns), `I01/I09` (split vertical segments), `I11` (literally 1 px threshold line in image!) |
+| Windows | 9 | 9 | **9 (100%)** | **0** | **0** | 4.68" | **0.64"** | Blue glazing panes + collinear split-pane merge (<= 14 px gap) |
+| Doors | 7 | 8 | **6 (86%)** | 1 | 2 | 0.80" | **0.34"** | Missed: `GF-DR-01` front entry door; wall-gap scan + swing-arc check |
+| Stairs | 1 | 1 | **1 (100%)** | **0** | **0** | 22.71" | 22.71" | Parallel dark tread lines cluster |
+| Columns | 18 | 12 | **11** *(vs Gemini-only 2)* | 7 | 1 | 6.24" | **0.98"** | Isolated poché blocks + exterior corner/T-junctions |
+| OCR | — | 7 | `Study`, title | — | 0 noise | — | — | Built-in `Windows.Media.Ocr` (`en-US`/`en-GB`), hatch artifacts filtered |
+
+### Free AI Semantic Layer Comparison (Over Locked CV Geometry, $0)
+| Provider / Model | Status | Latency | Wall `W1/W2` Acc | Opening `WIN/D` Acc | Rooms / Beams | Disagreements | Notes |
+|---|---|---:|---:|---:|---:|---:|---|
+| `gemini` / `gemini-3-flash-preview` | **HTTP 200** | 38.6 s | **19/22 (86.4%)** | **15/15 (100%)** | 6 rooms / 8 beams | N/A (1 ok) | Strict schema accepted; system `'Masonry with reinforced concrete columns and beams'` |
+| `gemini` / `gemini-3.5-flash-lite` | HTTP 503 | 4.8 s | — | — | — | — | Temporary high-demand 503 (also weaker Flash-Lite class) |
+| `gemini` / `gemini-2.5-flash` | HTTP 404 | 0.8 s | — | — | — | — | **Metadata-list trap:** listed by `GET /v1beta/models` but `generateContent` returns 404 |
+| `gemini` / `gemini-3.7-flash` | HTTP 503 | 10.6 s | — | — | — | — | High demand during probe |
+| `groq` / `qwen-2.5-vl-72b-instruct` | Key unset | — | — | — | — | — | Adapter + fallback + redaction proven by mock Test 22 |
+| `openrouter` / `qwen/qwen2.5-vl-32b-instruct:free` | Key unset | — | — | — | — | — | Adapter + fallback + redaction proven by mock Test 22 |
+| `zai` / `glm-4.6v-flash` | Key unset | — | — | — | — | — | Adapter + fallback + redaction proven by mock Test 22 |
+| `ollama` / `qwen2.5vl:7b` | Not installed | — | — | — | — | — | Local offline fallback ready when Ollama is installed |
+| `laya` (`LAYA_BASE_URL`) | Offline (skipped) | — | — | — | — | — | Graceful skip logged (`available=False, skipped=True`); threshold + disagreement flagging proven by Test 23 |
+
+- **Default provider decision (by evidence):** Keep **`gemini`** with full **Flash** (`gemini-3-flash-preview` verified live HTTP 200 for `generateContent` + strict schema on this key) over Flash-Lite (`gemini-3.5-flash-lite`, 503) and stale `gemini-2.5-flash` (404). Keep `AI_FALLBACK_CHAIN=gemini,groq,openrouter,zai,ollama` and Muse dormant unless explicitly selected.
+- **End-to-end clean chain note:** Component 7 Revit 2024 live idempotency (`new=106 -> new=0, skipped=106`, `0` duplicates) was already proven in §13. Re-running Revit 3D read-back on the new CV+Flash output was not executed in this headless session (Revit 2024 closed).
+- **Rules added:**
+  1. Never let vision models invent coordinates when solid poché/glazing/gaps can be measured deterministically inside locked `PlanTransform`.
+  2. Never trust `GET /v1beta/models` metadata alone — probe live `generateContent` before selecting a default Gemini Flash model.
+  3. Always serialize `.jsonl` training exports with `WriteIndented = false` (one compact JSON object per line).
+  4. Never edit `ground-floor-plan.expected.json`; record pixel-verified discrepancies (`GF-WL-I11` is 1 px thick in source image) here instead.

@@ -32,6 +32,10 @@ if (args.Length > 0 && args[0] == "--cv-proof")
 {
     return await RunDeterministicCvProofAsync(rootDir);
 }
+if (args.Length > 0 && args[0] == "--semantic-proof")
+{
+    return await RunLiveSemanticProofAsync(rootDir);
+}
 var tests = new List<(string Name, Func<Task> Body)>
 {
     ("01. Contracts, Configs, Icons, and Sample Fixture Integrity", () => TestContractsAndAssetsAsync(rootDir)),
@@ -1857,6 +1861,169 @@ static async Task TestLearningLoopAndProviderMatrixAsync(string root)
     {
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static async Task<int> RunLiveSemanticProofAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_sem_proof_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var (detected, report, cvMs) = RunGroundFloorCvBenchmark(root, tmp);
+        var env = new EnvConfig(root);
+        if (string.IsNullOrWhiteSpace(env.GeminiApiKey))
+        {
+            Console.WriteLine("SEMANTIC_PROOF_BLOCKED: GEMINI_API_KEY not configured.");
+            return 2;
+        }
+        var imgBytes = await File.ReadAllBytesAsync(Path.Combine(root, "tests", "fixtures", "ground-floor-plan.jpg"));
+        var fxPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.expected.json");
+        var fixture = JsonSerializer.Deserialize<FloorExtraction>(await File.ReadAllTextAsync(fxPath), JsonDefaults.Options)!;
+        var defaults = new JsonObject
+        {
+            ["walls"] = new JsonObject { ["exteriorThicknessIn"] = 15.0, ["interiorThicknessIn"] = 7.5 },
+            ["openings"] = new JsonObject { ["windowSillIn"] = 48.0 }
+        };
+        var prompt = SemanticClassificationLayer.BuildPrompt(detected, "Ground Floor", defaults);
+        var dataUrl = "data:image/jpeg;base64," + Convert.ToBase64String(imgBytes);
+        var schemaNode = SemanticClassificationLayer.BuildOpenAiSchema()["json_schema"]!["schema"]!;
+
+        string[] modelsToTest = ["gemini-3-flash-preview", "gemini-3.5-flash-lite"];
+        var semResults = new List<SemanticClassificationResult>();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+
+        Console.WriteLine($"CV_BASELINE ms={cvMs} walls={detected.Walls.Count}({report.Walls.Matched}/26) cols={detected.Columns.Count}({report.Columns.Matched}/18) wins={report.Windows.Matched}/9 doors={report.Doors.Matched}/7 stairs={report.Stairs.Matched}/1");
+
+        foreach (var model in modelsToTest)
+        {
+            var payload = new JsonObject
+            {
+                ["contents"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["parts"] = new JsonArray
+                        {
+                            new JsonObject { ["text"] = prompt },
+                            new JsonObject { ["inline_data"] = new JsonObject { ["mime_type"] = "image/jpeg", ["data"] = Convert.ToBase64String(imgBytes) } }
+                        }
+                    }
+                },
+                ["generationConfig"] = new JsonObject
+                {
+                    ["temperature"] = 0,
+                    ["responseMimeType"] = "application/json",
+                    ["responseSchema"] = StripAdditionalProps(schemaNode)
+                }
+            };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, $"{env.GeminiApiBaseUrl}/v1beta/models/{Uri.EscapeDataString(model)}:generateContent");
+                req.Headers.Add("x-goog-api-key", env.GeminiApiKey);
+                req.Content = new StringContent(payload.ToJsonString(JsonDefaults.Options), Encoding.UTF8, "application/json");
+                using var resp = await http.SendAsync(req);
+                var body = await resp.Content.ReadAsStringAsync();
+                sw.Stop();
+                if (!resp.IsSuccessStatusCode)
+                {
+                    Console.WriteLine($"SEM_MODEL={model} status={(int)resp.StatusCode} ms={sw.ElapsedMilliseconds} err={HttpGeminiClient.Truncate(body, 180)}");
+                    continue;
+                }
+                var text = JsonNode.Parse(body)?["candidates"]?[0]?["content"]?["parts"]?[0]?["text"]?.GetValue<string>() ?? "";
+                var (parsed, errs) = SemanticClassificationLayer.TryParseClassification(text, model, model);
+                if (parsed is null || errs.Count > 0)
+                {
+                    Console.WriteLine($"SEM_MODEL={model} status=PARSE_ERR ms={sw.ElapsedMilliseconds} errs={string.Join(";", errs)}");
+                    continue;
+                }
+                semResults.Add(parsed);
+
+                // Score wall W1/W2 classification accuracy against matched fixture walls
+                int wTotal = 0, wCorrect = 0;
+                foreach (var cw in detected.Walls)
+                {
+                    bool cwH = cw.Orientation == "H";
+                    double cMid = cwH ? (cw.StartFt.Y + cw.EndFt.Y) * 0.5 : (cw.StartFt.X + cw.EndFt.X) * 0.5;
+                    var exp = fixture.Walls.FirstOrDefault(fw =>
+                    {
+                        bool fwH = Math.Abs(fw.EndFt.Y - fw.StartFt.Y) <= Math.Abs(fw.EndFt.X - fw.StartFt.X);
+                        if (fwH != cwH) return false;
+                        double fMid = fwH ? (fw.StartFt.Y + fw.EndFt.Y) * 0.5 : (fw.StartFt.X + fw.EndFt.X) * 0.5;
+                        return Math.Abs(fMid - cMid) <= 1.0;
+                    });
+                    if (exp is null) continue;
+                    var cls = parsed.Walls.FirstOrDefault(x => x.CandidateId.Equals(cw.CandidateId, StringComparison.OrdinalIgnoreCase));
+                    if (cls is null) continue;
+                    wTotal++;
+                    bool predExt = cls.Kind.Equals("external", StringComparison.OrdinalIgnoreCase) || cls.BfCode.Equals("W1", StringComparison.OrdinalIgnoreCase);
+                    bool expExt = exp.Kind.Equals("external", StringComparison.OrdinalIgnoreCase);
+                    if (predExt == expExt) wCorrect++;
+                }
+
+                int oTotal = 0, oCorrect = 0;
+                foreach (var co in detected.Openings)
+                {
+                    var expO = fixture.Openings.OrderBy(fo => Math.Sqrt(Math.Pow(fo.CenterFt.X - co.CenterFt.X, 2) + Math.Pow(fo.CenterFt.Y - co.CenterFt.Y, 2))).FirstOrDefault();
+                    if (expO is null || Math.Sqrt(Math.Pow(expO.CenterFt.X - co.CenterFt.X, 2) + Math.Pow(expO.CenterFt.Y - co.CenterFt.Y, 2)) > 1.5) continue;
+                    var cls = parsed.Openings.FirstOrDefault(x => x.CandidateId.Equals(co.CandidateId, StringComparison.OrdinalIgnoreCase));
+                    if (cls is null) continue;
+                    oTotal++;
+                    bool predWin = cls.BfCode.StartsWith("W", StringComparison.OrdinalIgnoreCase);
+                    bool expWin = expO.Kind.Equals("window", StringComparison.OrdinalIgnoreCase);
+                    if (predWin == expWin) oCorrect++;
+                }
+
+                var applied = SemanticClassificationLayer.ApplyToLockedGeometry(detected, parsed);
+                Console.WriteLine($"SEM_MODEL={model} status=200 ms={sw.ElapsedMilliseconds} wallsCls={wCorrect}/{wTotal} opsCls={oCorrect}/{oTotal} rooms={parsed.Rooms.Count} beams={applied.Beams.Count} sys='{parsed.ConstructionSystem}'");
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                Console.WriteLine($"SEM_MODEL={model} status=EX ms={sw.ElapsedMilliseconds} err={AiSecretRedactor.Redact(ex.Message, env.GeminiApiKey)}");
+            }
+        }
+
+        if (semResults.Count >= 2)
+        {
+            var dis = LayaDecisionGate.DetectProviderDisagreements(semResults);
+            Console.WriteLine($"CROSS_MODEL_DISAGREEMENTS count={dis.Count}");
+            foreach (var d in dis.Take(12))
+                Console.WriteLine($"  [disagree] {d.ElementId} {d.Field}: {d.Reason}");
+        }
+
+        // Verify Laya offline graceful skip
+        var gate = new LayaDecisionGate(env);
+        var gateReport = await gate.EvaluateAsync(semResults);
+        Console.WriteLine($"LAYA_GATE available={gateReport.LayaAvailable} skipped={gateReport.LayaSkipped} status='{gateReport.StatusMessage}' selectors={gateReport.SelectorItems.Count}");
+        return 0;
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static JsonNode StripAdditionalProps(JsonNode node)
+{
+    if (node is JsonObject obj)
+    {
+        var outObj = new JsonObject();
+        foreach (var kv in obj)
+        {
+            if (kv.Key == "additionalProperties") continue;
+            outObj[kv.Key] = kv.Value is null ? null : StripAdditionalProps(kv.Value);
+        }
+        return outObj;
+    }
+    if (node is JsonArray arr)
+    {
+        var outArr = new JsonArray();
+        foreach (var item in arr)
+            outArr.Add(item is null ? null : StripAdditionalProps(item));
+        return outArr;
+    }
+    return node.DeepClone();
 }
 
 static Task<int> RunDeterministicCvProofAsync(string root)
