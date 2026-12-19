@@ -34,7 +34,11 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("07. Installer: Revit 2024 Check, pyRevit Merge, Curated Cache & Uninstall Preserves Data", () => TestInstallerLifecycleAsync(rootDir)),
     ("08. AutoCAD DWG/DXF/DMG, 2-3 Wall Intersection Columns & Openings", () => TestAutoCadAndIntersectionColumnsAsync(rootDir)),
     ("09. Regressions: Re-Hosted Openings, Layer Filtering, Clean .dyn JSON & No Bare .Name", () => TestBugFixRegressionsAsync(rootDir)),
-    ("10. Round 2: Exact CAD Widths, Noise-Free CAD, PlanContextCache Reuse & Tag Manifest", () => TestRound2ExactCadCacheAndTagsAsync(rootDir))
+    ("10. Round 2: Exact CAD Widths, Noise-Free CAD, PlanContextCache Reuse & Tag Manifest", () => TestRound2ExactCadCacheAndTagsAsync(rootDir)),
+    ("11. Solid Dual-Wall Collapse, Jamb Removal, Enclosed Rooms With Doors & Room Tagging", () => TestSolidWallsRoomsAndTagsAsync(rootDir)),
+    ("12. Linked Revit Library, Progress Tracker & AI Pre-Build Think-and-Verify", () => TestLibraryLinkAndAiProgressAsync(rootDir)),
+    ("13. Multi-Floor ID Isolation, Column-Face Loop Closure & Fresh Preview Cache Headers", () => TestMultiFloorIsolationAndPreviewAsync(rootDir)),
+    ("14. Ground Floor Fixture: Detailed Lines, Nodes, Meta Columns & Beamforge Verification", () => TestGroundFloorFixturePlaytestAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -610,7 +614,10 @@ static async Task TestAutoCadAndIntersectionColumnsAsync(string root)
         Assert(elements.Any(e => e!["category"]!.GetValue<string>() == "column"), "DXF must place 2-3 wall intersection columns");
         Assert(elements.Any(e => e!["category"]!.GetValue<string>() == "door"), "DXF must extract door from swing arc");
         Assert(elements.Any(e => e!["category"]!.GetValue<string>() == "window"), "DXF must extract window from A-GLAZ");
-        Assert(elements.Any(e => e!["category"]!.GetValue<string>() == "opening"), "DXF must extract visible 3ft wall opening gap");
+        Assert(elements.Count(e => e!["category"]!.GetValue<string>() == "door") >= 2,
+            "DXF must classify 3ft doorway wall gaps as doors (not generic OPENING)");
+        Assert(!elements.Any(e => e!["category"]!.GetValue<string>() == "opening"),
+            "DXF must not emit generic raw OPENING elements for wall gaps");
         Assert(elements.Where(e => e!["category"]!.GetValue<string>() == "column").All(c =>
             JsonNode.Parse(c!["parametersJson"]!.GetValue<string>())!["heightFt"]!.GetValue<double>() == 11.0),
             "DXF columns must span floorHeightFt (11 ft)");
@@ -631,6 +638,568 @@ static async Task TestAutoCadAndIntersectionColumnsAsync(string root)
                dwgElements.Any(e => e!["category"]!.GetValue<string>() == "column") &&
                dwgElements.Any(e => e!["category"]!.GetValue<string>() == "door"),
                "Binary DWG extraction via Revit bridge must produce walls, intersection columns, and doors");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static Task TestSolidWallsRoomsAndTagsAsync(string root)
+{
+    // Simulate a thick 500mm (1.64 ft) exterior double-line masonry box + 400mm (1.312 ft) interior partition
+    // dividing the building into two enclosed rooms with NO door arcs drawn — plus perpendicular jamb end-cap stubs.
+    var cad = new ParsedCadDrawing { SourceFormat = "dxf" };
+    // Outer face: 0..30 x 0..20
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(0, 0), new(30, 0)));
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(30, 0), new(30, 20)));
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(30, 20), new(0, 20)));
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(0, 20), new(0, 0)));
+    // Inner face offset by 1.64 ft (500mm / 19.7 in)
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(1.64, 1.64), new(28.36, 1.64)));
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(28.36, 1.64), new(28.36, 18.36)));
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(28.36, 18.36), new(1.64, 18.36)));
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(1.64, 18.36), new(1.64, 1.64)));
+    // Interior double-line partition at x=14.34 / 15.652 (1.312 ft = 400mm / 15.75 in)
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(14.34, 1.64), new(14.34, 18.36)));
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(15.652, 1.64), new(15.652, 18.36)));
+    // Perpendicular doorway jamb end-cap stub (1.312 ft long) across the interior wall
+    cad.Lines.Add(new CadLineEntity("A-WALL", new(14.34, 8.0), new(15.652, 8.0)));
+    // Room text labels inside both enclosed spaces
+    cad.Texts.Add(new CadTextEntity("A-ANNO", "LIVING", new(7.5, 10.0)));
+    cad.Texts.Add(new CadTextEntity("A-ANNO", "BEDROOM", new(22.0, 10.0)));
+
+    var ext = AutoCadPlanParser.BuildExtractionFromCad(cad, "Solid Room Floor", 10.0);
+
+    // 1. Must collapse to exactly 5 solid walls (4 exterior + 1 interior partition) — zero dual walls, zero jamb stubs!
+    // Exterior walls unified to E (~19.5–20"), interior walls unified to EXACTLY E/2!
+    Assert(ext.Walls.Count == 5, $"Expected exactly 5 solid walls (no dual walls or jamb stubs), got {ext.Walls.Count}");
+    var extWall = ext.Walls.First(w => w.Kind == "external");
+    var intWall = ext.Walls.First(w => w.Kind == "internal");
+    Assert(extWall.ThicknessIn >= 19.0 && extWall.ThicknessIn <= 20.5,
+        $"Expected unified exterior wall (~19.5-20\"), got {extWall.ThicknessIn}\"");
+    Assert(Math.Abs(intWall.ThicknessIn - (extWall.ThicknessIn * 0.5)) <= 0.25,
+        $"Interior wall ({intWall.ThicknessIn}\") must be half of exterior wall ({extWall.ThicknessIn}\")");
+    Assert(ext.Walls.Where(w => w.Kind == "external").All(w => Math.Abs(w.ThicknessIn - extWall.ThicknessIn) < 0.01),
+        "All exterior walls must share one unified thickness");
+    Assert(ext.Notes.Any(n => n.StartsWith("CAD_ORIGIN_OFFSET_FT=", StringComparison.OrdinalIgnoreCase)),
+        "Must record CAD_ORIGIN_OFFSET_FT for aligned Revit CAD underlay");
+
+    // 1b. Square columns matching exterior wall width & walls trimmed flush to column faces
+    Assert(ext.Columns.Count >= 4, $"Expected at least 4 corner columns, got {ext.Columns.Count}");
+    Assert(ext.Columns.All(c => Math.Abs(c.WidthIn - extWall.ThicknessIn) < 0.01 && Math.Abs(c.DepthIn - extWall.ThicknessIn) < 0.01),
+        "Columns must be square matching exterior wall width");
+    // Ensure trimmed walls stopped before corner column centers (halfColFt inward)
+    double halfColFt = (extWall.ThicknessIn / 12.0) * 0.5;
+    Assert(ext.Walls.All(w => ext.Columns.All(c =>
+        GeometryValidator.Distance(w.StartFt, c.CenterFt) >= halfColFt - 0.15 &&
+        GeometryValidator.Distance(w.EndFt, c.CenterFt) >= halfColFt - 0.15)),
+        "Walls must finish at the face of square columns instead of crossing column centers");
+
+    // 1c. Side-by-side plan splitter assigns RIGHT -> Level 1 (0), LEFT -> Level 2 (1)
+    var dualCad = new ParsedCadDrawing { SourceFormat = "dxf" };
+    // Left plan (x=0..20)
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(0, 0), new(20, 0)));
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(20, 0), new(20, 15)));
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(20, 15), new(0, 15)));
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(0, 15), new(0, 0)));
+    // Right plan (x=30..50)
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(30, 0), new(50, 0)));
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(50, 0), new(50, 15)));
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(50, 15), new(30, 15)));
+    dualCad.Lines.Add(new CadLineEntity("A-WALL", new(30, 15), new(30, 0)));
+    var split = AutoCadPlanParser.SplitSideBySidePlans(dualCad);
+    Assert(split.Count == 2, $"Expected 2 split plans, got {split.Count}");
+    Assert(split[0].SuggestedName == "Level 1" && split[0].Drawing.Lines.All(l => l.StartFt.X >= 25),
+        "Right plan must be assigned to Level 1");
+    Assert(split[1].SuggestedName == "Level 2" && split[1].Drawing.Lines.All(l => l.EndFt.X <= 25),
+        "Left plan must be assigned to Level 2");
+
+    // 2. Both enclosed rooms must be detected with CAD labels
+    Assert(ext.Rooms.Count == 2, $"Expected 2 enclosed rooms, got {ext.Rooms.Count}");
+    Assert(ext.Rooms.Any(r => r.Name.Contains("LIVING", StringComparison.OrdinalIgnoreCase)), "Expected LIVING room label");
+    Assert(ext.Rooms.Any(r => r.Name.Contains("BEDROOM", StringComparison.OrdinalIgnoreCase)), "Expected BEDROOM room label");
+
+    // 3. Zero trapped rooms: every enclosed room must have at least one door
+    var doors = ext.Openings.Where(o => o.Kind == "door").ToList();
+    Assert(doors.Count >= 1, $"Expected doors automatically placed so no room is enclosed without a door, got {doors.Count}");
+    Assert(!ext.Openings.Any(o => o.Kind == "opening"), "Must not emit generic raw OPENING elements");
+
+    // 4. Verify Revit family_loader & builder support ROOM-TAG + NewRoomTag + CAD underlay + annotations gated off by default
+    var famLoaderPy = File.ReadAllText(Path.Combine(root, "revit/Beamforge.extension/lib/beamforge/family_loader.py"));
+    Assert(famLoaderPy.Contains("OST_RoomTags") && famLoaderPy.Contains("ROOM-TAG"),
+        "family_loader.py must map ROOM-TAG to OST_RoomTags");
+    var builderPy = File.ReadAllText(Path.Combine(root, "revit/Beamforge.extension/lib/beamforge/builder.py"));
+    Assert(builderPy.Contains("NewRoomTag") && builderPy.Contains("_import_cad_underlay") && builderPy.Contains("createAnnotations"),
+        "builder.py must use NewRoomTag, support aligned _import_cad_underlay, and gate annotations off by default");
+
+    // 5. Verify UI app.js expands Bridge HTTP 422 JSON errors and defaults annotations OFF with CAD Plan underlay ON
+    var appJs = File.ReadAllText(Path.Combine(root, "src/Beamforge.Backend/wwwroot/app.js"));
+    Assert(appJs.Contains("parseBuildErrorList") && appJs.Contains("parsed.errors"),
+        "app.js must parse inner errors[] inside Bridge HTTP 422 responses");
+    Assert(appJs.Contains("\"underlay\"") && appJs.Contains("drawTagPill"),
+        "app.js must render CAD underlay and support Revit-style tag toggle");
+    var indexHtml = File.ReadAllText(Path.Combine(root, "src/Beamforge.Backend/wwwroot/index.html"));
+    Assert(indexHtml.Contains("value=\"underlay\" checked") && !indexHtml.Contains("value=\"tags\" checked"),
+        "index.html must default CAD Plan underlay ON and Tags OFF");
+
+    return Task.CompletedTask;
+}
+
+static async Task TestLibraryLinkAndAiProgressAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_lib_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var libDir = Path.Combine(root, "revit libs us");
+    var envFile = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envFile, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        REVIT_LIBRARY_DIR={libDir}
+        GEMINI_API_KEY=
+        BEAMFORGE_BRIDGE_TOKEN=test-token
+        """);
+
+    using var ctx = new BeamforgeAppContext(root, envFile);
+    Assert(string.Equals(ctx.Env.RevitLibraryDir, libDir, StringComparison.OrdinalIgnoreCase), "EnvConfig must load REVIT_LIBRARY_DIR");
+    var resolvedDoor = ctx.Families.ResolveFromLinkedLibrary("revit libs us/US/Doors/Door-Single-Panel.rfa");
+    Assert(resolvedDoor is not null && File.Exists(resolvedDoor), "FamilyManifestService must resolve .rfa directly from linked REVIT_LIBRARY_DIR");
+
+    // Verify ProgressTracker lifecycle 0 -> 100
+    var tracker = new ProgressTracker();
+    tracker.Start("flr_t", "verify", "Checking library...", 10);
+    tracker.Advance("flr_t", "Verifying columns & walls...", 55);
+    tracker.Complete("flr_t", "Verified OK", "ready");
+    var snap = tracker.Get("flr_t");
+    Assert(!snap.Running && snap.Percent == 100 && snap.Verdict == "ready" && snap.Steps.Count == 2,
+        "ProgressTracker must record ordered steps and finish at 100%");
+
+    // Verify backend /api/library/status, /api/floors/{id}/verify-before-build, and /api/floors/{id}/progress
+    var memServer = new InMemoryTestServer();
+    var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b =>
+    {
+        b.Services.AddSingleton<IServer>(memServer);
+    });
+    await app.StartAsync();
+    try
+    {
+        using var client = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8769") };
+        var libResp = await client.GetAsync("/api/library/status");
+        libResp.EnsureSuccessStatusCode();
+        var libNode = JsonNode.Parse(await libResp.Content.ReadAsStringAsync())!;
+        Assert(libNode["linked"]!.GetValue<bool>(), "/api/library/status must report linked=true");
+        Assert(libNode["totalRfaFiles"]!.GetValue<int>() > 1000, "Must count real .rfa files in revit libs us");
+
+        var proj = JsonNode.Parse(await (await client.PostAsync("/api/projects", JsonBody(new { name = "Lib Test", templateName = "US Imperial", revitVersion = 2024 }))).Content.ReadAsStringAsync())!;
+        var flr = JsonNode.Parse(await (await client.PostAsync($"/api/projects/{proj["id"]!.GetValue<string>()}/floors", JsonBody(new { name = "Level 1", levelElevationFt = 0, floorHeightFt = 10 }))).Content.ReadAsStringAsync())!;
+        var flrId = flr["id"]!.GetValue<string>();
+
+        var dxf = """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LINE
+            8
+            A-WALL
+            10
+            0
+            20
+            0
+            11
+            20
+            21
+            0
+            0
+            LINE
+            8
+            A-WALL
+            10
+            20
+            20
+            0
+            11
+            20
+            21
+            15
+            0
+            LINE
+            8
+            A-WALL
+            10
+            20
+            20
+            15
+            11
+            0
+            21
+            15
+            0
+            LINE
+            8
+            A-WALL
+            10
+            0
+            20
+            15
+            11
+            0
+            21
+            0
+            0
+            ENDSEC
+            0
+            EOF
+            """;
+        using var form = new MultipartFormDataContent();
+        form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(dxf)), "file", "verify-test.dxf");
+        var plan = JsonNode.Parse(await (await client.PostAsync($"/api/floors/{flrId}/plans", form)).Content.ReadAsStringAsync())!["plan"]!;
+        (await client.PostAsync($"/api/plans/{plan["id"]!.GetValue<string>()}/extract?force=true", null)).EnsureSuccessStatusCode();
+
+        var verifyResp = await client.PostAsync($"/api/floors/{flrId}/verify-before-build", null);
+        verifyResp.EnsureSuccessStatusCode();
+        var verifyNode = JsonNode.Parse(await verifyResp.Content.ReadAsStringAsync())!;
+        Assert(verifyNode["verdict"] is not null && verifyNode["aiReview"] is not null, "verify-before-build must return verdict and aiReview");
+
+        var progNode = JsonNode.Parse(await (await client.GetAsync($"/api/floors/{flrId}/progress")).Content.ReadAsStringAsync())!;
+        Assert(progNode["percent"]!.GetValue<int>() == 100 && progNode["steps"]!.AsArray().Count >= 4,
+            "Progress endpoint must report completed AI verification steps at 100%");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+
+    // Verify family_loader.py honors REVIT_LIBRARY_DIR and UI includes loading bar + verify button
+    var flPy = File.ReadAllText(Path.Combine(root, "revit/Beamforge.extension/lib/beamforge/family_loader.py"));
+    Assert(flPy.Contains("REVIT_LIBRARY_DIR"), "family_loader.py must check REVIT_LIBRARY_DIR");
+    var html = File.ReadAllText(Path.Combine(root, "src/Beamforge.Backend/wwwroot/index.html"));
+    Assert(html.Contains("extractProgressBar") && html.Contains("buildProgressBar") && html.Contains("btnVerifyBeforeBuild"),
+        "index.html must include AI progress loading bars and pre-build verify button");
+}
+
+static async Task TestMultiFloorIsolationAndPreviewAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_mf_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envFile = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envFile, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=mf-token
+        """);
+
+    using var ctx = new BeamforgeAppContext(root, envFile);
+    var memServer = new InMemoryTestServer();
+    var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b =>
+    {
+        b.Services.AddSingleton<IServer>(memServer);
+    });
+    await app.StartAsync();
+    try
+    {
+        using var client = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8770") };
+        var proj = JsonNode.Parse(await (await client.PostAsync("/api/projects", JsonBody(new { name = "MultiFloor", templateName = "US Imperial", revitVersion = 2024 }))).Content.ReadAsStringAsync())!;
+        var flr1 = JsonNode.Parse(await (await client.PostAsync($"/api/projects/{proj["id"]!.GetValue<string>()}/floors", JsonBody(new { name = "Level 1", levelElevationFt = 0, floorHeightFt = 10 }))).Content.ReadAsStringAsync())!;
+        var flr1Id = flr1["id"]!.GetValue<string>();
+
+        // Side-by-side dual plan DXF (Left x=0..20 -> Level 2, Right x=35..55 -> Level 1)
+        var dualDxf = """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LINE
+            8
+            A-WALL
+            10
+            0
+            20
+            0
+            11
+            20
+            21
+            0
+            0
+            LINE
+            8
+            A-WALL
+            10
+            20
+            20
+            0
+            11
+            20
+            21
+            15
+            0
+            LINE
+            8
+            A-WALL
+            10
+            20
+            20
+            15
+            11
+            0
+            21
+            15
+            0
+            LINE
+            8
+            A-WALL
+            10
+            0
+            20
+            15
+            11
+            0
+            21
+            0
+            0
+            LINE
+            8
+            A-WALL
+            10
+            35
+            20
+            0
+            11
+            55
+            21
+            0
+            0
+            LINE
+            8
+            A-WALL
+            10
+            55
+            20
+            0
+            11
+            55
+            21
+            15
+            0
+            LINE
+            8
+            A-WALL
+            10
+            55
+            20
+            15
+            11
+            35
+            21
+            15
+            0
+            LINE
+            8
+            A-WALL
+            10
+            35
+            20
+            15
+            11
+            35
+            21
+            0
+            0
+            ENDSEC
+            0
+            EOF
+            """;
+
+        using var form = new MultipartFormDataContent();
+        form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(dualDxf)), "file", "dual.dxf");
+        var planId = JsonNode.Parse(await (await client.PostAsync($"/api/floors/{flr1Id}/plans", form)).Content.ReadAsStringAsync())!["plan"]!["id"]!.GetValue<string>();
+
+        var extResp = await client.PostAsync($"/api/plans/{planId}/extract?force=true", null);
+        extResp.EnsureSuccessStatusCode();
+        var extNode = JsonNode.Parse(await extResp.Content.ReadAsStringAsync())!;
+        Assert(extNode["multiLevelDetected"]!.GetValue<bool>(), "Dual side-by-side DXF must split into Level 1 and Level 2");
+        var flr2Id = extNode["level2FloorId"]!.GetValue<string>();
+
+        var l1Elems = ctx.Repo.ListElementsForFloor(flr1Id);
+        var l2Elems = ctx.Repo.ListElementsForFloor(flr2Id);
+
+        Assert(l1Elems.Count(e => e.Category == "wall") == 4, $"Level 1 must keep all 4 walls, got {l1Elems.Count(e => e.Category == "wall")}");
+        Assert(l2Elems.Count(e => e.Category == "wall") == 4, $"Level 2 must keep all 4 walls, got {l2Elems.Count(e => e.Category == "wall")}");
+        Assert(l1Elems.Count(e => e.Category == "column") == 4, $"Level 1 must keep all 4 columns, got {l1Elems.Count(e => e.Category == "column")}");
+        Assert(l2Elems.Count(e => e.Category == "column") == 4, $"Level 2 must keep all 4 columns, got {l2Elems.Count(e => e.Category == "column")}");
+        Assert(l1Elems.Select(e => e.Id).Intersect(l2Elems.Select(e => e.Id), StringComparer.OrdinalIgnoreCase).Count() == 0,
+            "Level 1 and Level 2 element IDs must NEVER collide in SQLite");
+
+        // Column-trimmed walls must NOT produce false EXTERIOR_LOOP_OPEN warnings
+        var p3 = ctx.Repo.ListExtractions(planId).Last(e => e.PassNumber == 3);
+        var p3Issues = JsonSerializer.Deserialize<List<ValidationIssue>>(p3.ResultJson, JsonDefaults.Options) ?? [];
+        Assert(!p3Issues.Any(i => i.Code == "EXTERIOR_LOOP_OPEN"),
+            $"Column-trimmed exterior walls should not raise EXTERIOR_LOOP_OPEN: {string.Join("; ", p3Issues.Where(i => i.Code == "EXTERIOR_LOOP_OPEN").Select(i => i.Message))}");
+
+        // Preview image endpoint must disable browser caching
+        var imgResp = await client.GetAsync($"/api/plans/{planId}/image");
+        imgResp.EnsureSuccessStatusCode();
+        Assert(imgResp.Headers.CacheControl?.NoStore == true, "/api/plans/{id}/image must send Cache-Control: no-store");
+
+        // Defense-in-depth: repository itself renames colliding IDs if caller omits prefixes
+        ctx.Repo.ReplaceFloorElementsFromDraft(proj["id"]!.GetValue<string>(), flr2Id, [
+            new ElementRecord { Id = "L1-WL-01", BfCode = "BF-EXT-9IN", Category = "wall", GeometryJson = "{}", ParametersJson = "{}" }
+        ]);
+        Assert(ctx.Repo.ListElementsForFloor(flr1Id).Any(e => e.Id == "L1-WL-01"),
+            "Inserting colliding ID on Level 2 must NEVER overwrite Level 1's element");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestGroundFloorFixturePlaytestAsync(string root)
+{
+    var jpgPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.jpg");
+    var jsonPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.expected.json");
+    Assert(File.Exists(jpgPath), "Missing tests/fixtures/ground-floor-plan.jpg");
+    Assert(File.Exists(jsonPath), "Missing tests/fixtures/ground-floor-plan.expected.json");
+
+    var ext = JsonSerializer.Deserialize<FloorExtraction>(await File.ReadAllTextAsync(jsonPath), JsonDefaults.Options)
+        ?? throw new InvalidOperationException("Failed to deserialize ground-floor-plan.expected.json");
+
+    // Stage 1: Detailed lines & walls
+    var extWalls = ext.Walls.Where(w => w.Kind == "external").ToList();
+    var intWalls = ext.Walls.Where(w => w.Kind == "internal").ToList();
+    Assert(ext.Grids.Count == 15, $"Expected 15 structural grids, got {ext.Grids.Count}");
+    Assert(extWalls.Count == 15, $"Expected 15 exterior walls, got {extWalls.Count}");
+    Assert(intWalls.Count == 11, $"Expected 11 interior walls, got {intWalls.Count}");
+    Assert(extWalls.All(w => Math.Abs(w.ThicknessIn - 15.0) < 1e-6), "All exterior walls must be unified 15\"");
+    Assert(intWalls.All(w => Math.Abs(w.ThicknessIn - 7.5) < 1e-6), "All interior walls must be exact half (7.5\")");
+
+    // Stage 2: Nodes, edges, meta columns, strictly orthogonal beams, footings & slabs
+    Assert(ext.Columns.Count == 18, $"Expected 18 columns (incl. central pier & terrace column), got {ext.Columns.Count}");
+    Assert(ext.Columns.All(c => Math.Abs(c.HeightFt - 10.0) < 1e-6), "All columns must span floor-to-floor (10 ft)");
+    var squareCols = ext.Columns.Where(c => c.BfId != "GF-COL-07").ToList();
+    Assert(squareCols.All(c => Math.Abs(c.WidthIn - 15.0) < 1e-6 && Math.Abs(c.DepthIn - 15.0) < 1e-6),
+        "All corner/junction/terrace/pilaster columns must be 15\"x15\" matching exterior wall width");
+    var pier = ext.Columns.Single(c => c.BfId == "GF-COL-07");
+    Assert(pier.WidthIn == 29.0 && pier.DepthIn == 10.0, "Central structural pier GF-COL-07 must be 29\"x10\"");
+
+    var colIds = ext.Columns.Select(c => c.BfId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    Assert(ext.Beams.Count == 8, $"Expected 8 structural beams, got {ext.Beams.Count}");
+    foreach (var b in ext.Beams)
+    {
+        bool ortho = Math.Abs(b.StartFt.X - b.EndFt.X) < 1e-6 || Math.Abs(b.StartFt.Y - b.EndFt.Y) < 1e-6;
+        Assert(ortho, $"Beam {b.BfId} must be strictly orthogonal, got ({b.StartFt.X},{b.StartFt.Y})->({b.EndFt.X},{b.EndFt.Y})");
+        Assert(b.StartColumnBfId is not null && colIds.Contains(b.StartColumnBfId), $"Beam {b.BfId} startColumnBfId invalid");
+        Assert(b.EndColumnBfId is not null && colIds.Contains(b.EndColumnBfId), $"Beam {b.BfId} endColumnBfId invalid");
+    }
+    Assert(ext.Footings.Count == 10 && ext.Footings.All(f => f.ColumnBfId is not null && colIds.Contains(f.ColumnBfId)),
+        "All 10 footings must reference valid columns");
+    Assert(ext.Slabs.Count == 2 && ext.Slabs.All(s => Math.Abs(s.ThicknessIn - 5.0) < 1e-6),
+        "Expected 2 slabs (ground + terrace) at 5\" thickness");
+
+    // Stage 3: Openings, rooms, stairs & fixtures
+    var wallsById = ext.Walls.ToDictionary(w => w.BfId, StringComparer.OrdinalIgnoreCase);
+    var doors = ext.Openings.Where(o => o.Kind == "door").ToList();
+    var windows = ext.Openings.Where(o => o.Kind == "window").ToList();
+    Assert(doors.Count == 7, $"Expected 7 doors, got {doors.Count}");
+    Assert(windows.Count == 9, $"Expected 9 exterior-only windows, got {windows.Count}");
+    Assert(!ext.Openings.Any(o => o.Kind == "opening"), "No generic raw OPENING allowed");
+    foreach (var o in ext.Openings)
+    {
+        Assert(wallsById.ContainsKey(o.HostWallBfId), $"Opening {o.BfId} references missing host wall '{o.HostWallBfId}'");
+    }
+    foreach (var wn in windows)
+    {
+        Assert(wallsById[wn.HostWallBfId].Kind == "external", $"Window {wn.BfId} must be hosted on external wall, not '{wn.HostWallBfId}'");
+    }
+    Assert(ext.Stairs.Count == 1 && ext.Rooms.Count == 8 && ext.Furniture.Count == 5 && ext.Fixtures.Count == 6,
+        "Expected 1 stair, 8 rooms, 5 furniture items, 6 fixtures");
+
+    // Pass 3 deterministic geometry validation
+    var issues = GeometryValidator.Validate(ext, floorHeightFt: 10.0, slabThicknessIn: 5.0);
+    var errors = issues.Where(i => i.Severity == "error").ToList();
+    var warnings = issues.Where(i => i.Severity == "warning").ToList();
+    if (errors.Count > 0 || warnings.Count > 0)
+    {
+        var msg = string.Join("\n  ", issues.Select(i => $"[{i.Severity}] {i.Code} ({i.ElementBfId}): {i.Message}"));
+        Assert(errors.Count == 0, $"Ground floor Pass 3 geometry ERRORS:\n  {msg}");
+        Assert(warnings.Count == 0, $"Ground floor Pass 3 geometry WARNINGS:\n  {msg}");
+    }
+
+    // End-to-end Beamforge backend playtest: upload JPG, materialize, approve, verify-before-build, .dyn & mock build
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_gf_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        REVIT_LIBRARY_DIR={Path.Combine(root, "revit libs us")}
+        BEAMFORGE_BRIDGE_TOKEN=gf-token
+        """);
+
+    var mockBridge = new MockPyRevitBridge("gf-token");
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(mockBridge));
+    var memServer = new InMemoryTestServer();
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+    await app.StartAsync();
+
+    try
+    {
+        using var client = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8771") };
+        var projId = JsonNode.Parse(await (await client.PostAsync("/api/projects", JsonBody(new { name = "Ground Floor Playtest", templateName = "US Imperial", revitVersion = 2024 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+        var flrId = JsonNode.Parse(await (await client.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Ground Floor", levelElevationFt = 0, floorHeightFt = 10, ceilingHeightFt = 9, sortOrder = 1 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+        var floor = ctx.Repo.GetFloor(flrId)!;
+
+        // Upload real ground-floor-plan.jpg
+        using var form = new MultipartFormDataContent();
+        form.Add(new ByteArrayContent(await File.ReadAllBytesAsync(jpgPath)), "file", "ground-floor-plan.jpg");
+        var upResp = await client.PostAsync($"/api/floors/{flrId}/plans", form);
+        upResp.EnsureSuccessStatusCode();
+
+        // Materialize all extracted elements & replace floor draft
+        var records = ExtractionPipeline.MaterializeElements(projId, floor, ext);
+        ctx.Repo.ReplaceFloorElementsFromDraft(projId, flrId, records);
+
+        // Approve exact coordinates
+        var appResp = await client.PostAsync($"/api/floors/{flrId}/approve", null);
+        appResp.EnsureSuccessStatusCode();
+
+        // AI Think & Verify Before Build
+        var verifyResp = await client.PostAsync($"/api/floors/{flrId}/verify-before-build", null);
+        verifyResp.EnsureSuccessStatusCode();
+        var verifyNode = JsonNode.Parse(await verifyResp.Content.ReadAsStringAsync())!;
+        Assert(verifyNode["verdict"]!.GetValue<string>() == "ready",
+            $"Expected verify-before-build verdict 'ready', got '{verifyNode["verdict"]}' | warnings={verifyNode["warnings"]} | aiReview={verifyNode["aiReview"]}");
+
+        // Build floor (generates clean Dynamo .dyn and executes mock Revit bridge)
+        var buildResp = await client.PostAsync($"/api/floors/{flrId}/build", null);
+        buildResp.EnsureSuccessStatusCode();
+        var buildNode = JsonNode.Parse(await buildResp.Content.ReadAsStringAsync())!;
+        Assert(buildNode["buildRun"]!["status"]!.GetValue<string>() == "succeeded" &&
+               buildNode["bridgeResponse"]!["ok"]!.GetValue<bool>() == true,
+            $"Expected successful ground floor build, got: {buildNode}");
+
+        var dynPath = buildNode["dynFullPath"]!.GetValue<string>();
+        var dynText = await File.ReadAllTextAsync(dynPath);
+        Assert(dynText.Contains("Beamforge") && !dynText.Contains("\\u0022"),
+            "Generated ground floor .dyn graph must be valid clean JSON without \\u0022 escapes");
+        Assert(mockBridge.LastElementIds.Count == records.Count,
+            $"Bridge must receive all {records.Count} materialized ground floor elements, got {mockBridge.LastElementIds.Count}");
+
+        Console.WriteLine($"    [Ground Floor] Grids={ext.Grids.Count} Walls={ext.Walls.Count} ({extWalls.Count} ext/{intWalls.Count} int) Cols={ext.Columns.Count} Beams={ext.Beams.Count} Footings={ext.Footings.Count} Slabs={ext.Slabs.Count} Doors={doors.Count} Windows={windows.Count} Stairs={ext.Stairs.Count} Rooms={ext.Rooms.Count} Furniture={ext.Furniture.Count} Fixtures={ext.Fixtures.Count} TotalElements={records.Count}");
     }
     finally
     {
@@ -660,10 +1229,8 @@ static async Task TestRound2ExactCadCacheAndTagsAsync(string root)
 
     var extExact = AutoCadPlanParser.BuildExtractionFromCad(cadExact, "Exact CAD Floor", 10.5);
     Assert(extExact.Walls.Count == 2, $"Expected exactly 2 collapsed double-line walls, got {extExact.Walls.Count}");
-    Assert(extExact.Walls.Any(w => Math.Abs(w.ThicknessIn - 5.5) < 1e-6 && w.WallType == "BF-CAD-5.5IN"),
-        $"Expected exact 5.5\" wall (BF-CAD-5.5IN), got: {string.Join(", ", extExact.Walls.Select(w => $"{w.ThicknessIn}:{w.WallType}"))}");
-    Assert(extExact.Walls.Any(w => Math.Abs(w.ThicknessIn - 6.0) < 1e-6 && w.WallType == "BF-CAD-6IN"),
-        $"Expected exact 6\" wall (BF-CAD-6IN), got: {string.Join(", ", extExact.Walls.Select(w => $"{w.ThicknessIn}:{w.WallType}"))}");
+    Assert(extExact.Walls.All(w => Math.Abs(w.ThicknessIn - 6.0) < 1e-6 && w.WallType == "BF-CAD-6IN"),
+        $"Expected unified exterior wall width 6\" (BF-CAD-6IN), got: {string.Join(", ", extExact.Walls.Select(w => $"{w.ThicknessIn}:{w.WallType}"))}");
     Assert(extExact.Rooms.Count == 0, $"CAD extraction must produce 0 rooms from texts, got {extExact.Rooms.Count}");
     Assert(extExact.Furniture.Count == 0, $"CAD extraction must produce 0 furniture items, got {extExact.Furniture.Count}");
     Assert(extExact.Fixtures.Count == 0, $"CAD extraction must produce 0 fixtures, got {extExact.Fixtures.Count}");
@@ -785,7 +1352,7 @@ static async Task TestRound2ExactCadCacheAndTagsAsync(string root)
         Assert(File.Exists(cachePath), "Extraction must write compact cache file under DataDir/gemini-context/{sha256}.json");
         var unapprovedCacheText = await File.ReadAllTextAsync(cachePath);
         Assert(!unapprovedCacheText.Contains("secret-must-never-be-cached"), "PlanContextCache must never store secrets");
-        Assert(unapprovedCacheText.Contains("BF-CAD-5.5IN"), "Cache must preserve exact BF-CAD-5.5IN wallType");
+        Assert(unapprovedCacheText.Contains("BF-CAD-"), "Cache must preserve unified BF-CAD-*IN wallType");
 
         // 2. Approve marks cache approved=true
         var appResp = await client.PostAsync($"/api/floors/{flrId}/approve", null);
@@ -836,7 +1403,8 @@ static Task TestBugFixRegressionsAsync(string root)
     var wallIdSet = extMerge.Walls.Select(w => w.BfId).ToHashSet(StringComparer.OrdinalIgnoreCase);
     Assert(extMerge.Openings.Any(o => o.Kind == "door"), "Expected door hosted on merged wall");
     Assert(extMerge.Openings.Any(o => o.Kind == "window"), "Expected window hosted on merged wall");
-    Assert(extMerge.Openings.Any(o => o.Kind == "opening"), "Expected wall-gap opening(s) created");
+    Assert(extMerge.Openings.Count(o => o.Kind == "door") >= 2, "Expected doorway wall-gap(s) bridged as doors");
+    Assert(!extMerge.Openings.Any(o => o.Kind == "opening"), "Must not emit generic OPENING elements for wall gaps");
     Assert(extMerge.Openings.All(o => !string.IsNullOrWhiteSpace(o.HostWallBfId) && wallIdSet.Contains(o.HostWallBfId)),
         $"Dangling hostWallBfId found after collinear merges: {string.Join(", ", extMerge.Openings.Select(o => $"{o.BfId}->{o.HostWallBfId}"))}");
 

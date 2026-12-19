@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "1.0",
+  "floorName": "Ground Floor",
+  "scale": {
+    "text": "Calibrated from Pianta piano terra (16.5 px/ft, ox=14px, oy=164px, 15\" ext / 7.5\" int)",
+    "pixelsPerFoot": 16.5,
+    "overallWidthFt": 33.39,
+    "overallDepthFt": 44.15,
+    "confidence": 0.98,
+    "evidence": "Pixel-scanned centerline calibration of ground-floor-plan.jpg (709x1050 px): 24px exterior masonry walls unified to 15\", 11px interior partitions unified to 7.5\" (exact half), 54px front entry door D1, 128px garage overhead door."
+  },
+  "constructionSystem": {
+    "system": "masonry-concrete",
+    "wallNotes": [
+      "EXTERIOR SOLID MASONRY 15\" (unified E)",
+      "INTERIOR PARTITIONS 7.5\" (exact E/2)",
+      "SQUARE REINFORCED CONCRETE COLUMNS 15\" x 15\" FLOOR-TO-FLOOR (10'-0\")",
+      "CENTRAL STRUCTURAL PIER COLUMN (29\" x 10\") + NE TERRACE OVERHANG COLUMN",
+      "STRICTLY ORTHOGONAL STRUCTURAL BEAMS (9\" x 12\") UNDER 5\" SLAB"
+    ],
+    "confidence": 0.98,
+    "evidence": "Solid gray poché masonry walls (24px ext, 11px int) with central rectangular structural pier and NE corner terrace overhang column."
+  },
+  "units": "decimal-feet",
+  "imageBoundsPx": { "width": 709, "height": 1050 },
+  "grids": [
+    { "id": "GF-GR-A", "label": "A", "axis": "X", "positionFt": 0.58, "confidence": 0.99, "evidence": "West exterior wall centerline (px 23.5)" },
+    { "id": "GF-GR-B", "label": "B", "axis": "X", "positionFt": 9.85, "confidence": 0.98, "evidence": "Study east / Kitchen west wall centerline (px 176.5)" },
+    { "id": "GF-GR-C", "label": "C", "axis": "X", "positionFt": 13.91, "confidence": 0.98, "evidence": "Garage east / Entry west exterior wall (px 243.5)" },
+    { "id": "GF-GR-D", "label": "D", "axis": "X", "positionFt": 18.91, "confidence": 0.98, "evidence": "Entry foyer east wall (px 326.0)" },
+    { "id": "GF-GR-E", "label": "E", "axis": "X", "positionFt": 22.45, "confidence": 0.98, "evidence": "Kitchen east exterior wall (px 384.5)" },
+    { "id": "GF-GR-F", "label": "F", "axis": "X", "positionFt": 32.64, "confidence": 0.99, "evidence": "Dining/Living east exterior wall (px 552.5)" },
+    { "id": "GF-GR-G", "label": "G", "axis": "X", "positionFt": 33.97, "confidence": 0.98, "evidence": "Living east bump-out & NE terrace column (px 574.5)" },
+    { "id": "GF-GR-1", "label": "1", "axis": "Y", "positionFt": 0.58, "confidence": 0.99, "evidence": "Kitchen north exterior wall & terrace column (px 173.5)" },
+    { "id": "GF-GR-2", "label": "2", "axis": "Y", "positionFt": 1.48, "confidence": 0.98, "evidence": "Study north exterior wall (px 188.5)" },
+    { "id": "GF-GR-3", "label": "3", "axis": "Y", "positionFt": 7.30, "confidence": 0.98, "evidence": "Dining north exterior wall facing terrace (px 284.5)" },
+    { "id": "GF-GR-4", "label": "4", "axis": "Y", "positionFt": 13.15, "confidence": 0.98, "evidence": "Study south wall, central pier & main east-west girder (px 381.0)" },
+    { "id": "GF-GR-5", "label": "5", "axis": "Y", "positionFt": 16.82, "confidence": 0.97, "evidence": "Stair / Bath-Laundry divider wall (px 441.5)" },
+    { "id": "GF-GR-6", "label": "6", "axis": "Y", "positionFt": 25.88, "confidence": 0.98, "evidence": "Garage north fire separation wall (px 591.0)" },
+    { "id": "GF-GR-7", "label": "7", "axis": "Y", "positionFt": 31.73, "confidence": 0.99, "evidence": "Living south & porch south exterior wall (px 687.5)" },
+    { "id": "GF-GR-8", "label": "8", "axis": "Y", "positionFt": 44.73, "confidence": 0.99, "evidence": "Garage south exterior wall (px 902.0)" }
+  ],
+  "walls": [
+    { "bfId": "GF-WL-E01", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 0.58, "y": 1.48 }, "endFt": { "x": 9.85, "y": 1.48 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Study north exterior wall (px y=177..200)" },
+    { "bfId": "GF-WL-E02", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 9.85, "y": 1.48 }, "endFt": { "x": 9.85, "y": 0.58 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.98, "evidence": "North facade step between Study and Kitchen" },
+    { "bfId": "GF-WL-E03", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 9.85, "y": 0.58 }, "endFt": { "x": 22.45, "y": 0.58 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Kitchen north exterior wall (px y=162..185)" },
+    { "bfId": "GF-WL-E04", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 22.45, "y": 0.58 }, "endFt": { "x": 22.45, "y": 7.30 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Kitchen east exterior wall facing terrace (px x=373..396)" },
+    { "bfId": "GF-WL-E05", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 22.45, "y": 7.30 }, "endFt": { "x": 32.64, "y": 7.30 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Dining north exterior wall facing terrace (px y=273..296)" },
+    { "bfId": "GF-WL-E06", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 32.64, "y": 7.30 }, "endFt": { "x": 32.64, "y": 15.15 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.98, "evidence": "Dining east exterior wall (px x=541..564, y=285..414)" },
+    { "bfId": "GF-WL-E07", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 32.64, "y": 15.15 }, "endFt": { "x": 33.97, "y": 15.15 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.97, "evidence": "Living east bump-out north return (px y=402..426)" },
+    { "bfId": "GF-WL-E08", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 33.97, "y": 15.15 }, "endFt": { "x": 33.97, "y": 23.88 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.98, "evidence": "Living east bump-out outer wall (px x=563..586, y=402..570)" },
+    { "bfId": "GF-WL-E09", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 33.97, "y": 23.88 }, "endFt": { "x": 32.64, "y": 23.88 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.97, "evidence": "Living east bump-out south return (px y=547..570)" },
+    { "bfId": "GF-WL-E10", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 32.64, "y": 23.88 }, "endFt": { "x": 32.64, "y": 31.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Living south-east exterior wall (px x=541..564)" },
+    { "bfId": "GF-WL-E11", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 32.64, "y": 31.73 }, "endFt": { "x": 18.91, "y": 31.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Living south exterior wall (px y=676..699)" },
+    { "bfId": "GF-WL-E12", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 18.91, "y": 31.73 }, "endFt": { "x": 13.91, "y": 31.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.98, "evidence": "Entry porch south exterior wall hosting front door D1" },
+    { "bfId": "GF-WL-E13", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 13.91, "y": 31.73 }, "endFt": { "x": 13.91, "y": 44.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Garage east exterior wall (px x=232..255)" },
+    { "bfId": "GF-WL-E14", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 13.91, "y": 44.73 }, "endFt": { "x": 0.58, "y": 44.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Garage south exterior wall hosting overhead door D-GAR (px y=891..913)" },
+    { "bfId": "GF-WL-E15", "bfCode": "BF-EXT-15IN", "kind": "external", "startFt": { "x": 0.58, "y": 44.73 }, "endFt": { "x": 0.58, "y": 1.48 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "West exterior wall continuous from garage to study (px x=12..35)" },
+
+    { "bfId": "GF-WL-I01", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 9.85, "y": 1.48 }, "endFt": { "x": 9.85, "y": 13.15 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Study / Kitchen interior partition hosting Study door (px x=170..183)" },
+    { "bfId": "GF-WL-I02", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 0.58, "y": 13.15 }, "endFt": { "x": 9.85, "y": 13.15 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Study south wall above staircase (px y=374..388)" },
+    { "bfId": "GF-WL-I03", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 9.85, "y": 9.79 }, "endFt": { "x": 13.58, "y": 9.79 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.96, "evidence": "Kitchen lower counter partition return (px y=323..328, x=170..238)" },
+    { "bfId": "GF-WL-I04", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 0.58, "y": 16.82 }, "endFt": { "x": 11.12, "y": 16.82 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Stair / Laundry-Bath north wall (px y=439..444)" },
+    { "bfId": "GF-WL-I05", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 7.97, "y": 16.82 }, "endFt": { "x": 7.97, "y": 25.88 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Laundry / Bathroom wet-wall divider (px x=143..148)" },
+    { "bfId": "GF-WL-I06", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 11.12, "y": 16.82 }, "endFt": { "x": 11.12, "y": 25.88 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Bathroom east wall facing central hall (px x=195..200)" },
+    { "bfId": "GF-WL-I07", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 0.58, "y": 25.88 }, "endFt": { "x": 11.12, "y": 25.88 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Garage north fire separation wall (px y=585..597)" },
+    { "bfId": "GF-WL-I08", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 11.12, "y": 24.09 }, "endFt": { "x": 18.91, "y": 24.09 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Entry foyer north wall (px y=555..568)" },
+    { "bfId": "GF-WL-I09", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 11.12, "y": 24.09 }, "endFt": { "x": 11.12, "y": 31.73 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.97, "evidence": "Entry closet / Garage passage wall (px x=195..200)" },
+    { "bfId": "GF-WL-I10", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 18.91, "y": 24.09 }, "endFt": { "x": 18.91, "y": 31.73 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.98, "evidence": "Entry foyer east wall separating Living room (px x=323..329)" },
+    { "bfId": "GF-WL-I11", "bfCode": "BF-INT-7.5IN", "kind": "internal", "startFt": { "x": 11.12, "y": 31.73 }, "endFt": { "x": 13.91, "y": 31.73 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-7.5IN", "confidence": 0.97, "evidence": "Entry / Garage return wall connecting foyer west to garage east" }
+  ],
+  "columns": [
+    { "bfId": "GF-COL-01", "bfCode": "COL", "centerFt": { "x": 0.58, "y": 1.48 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "NW Study exterior corner (Grid A-2)" },
+    { "bfId": "GF-COL-02", "bfCode": "COL", "centerFt": { "x": 9.85, "y": 0.58 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "North Kitchen bump-out NW corner (Grid B-1)" },
+    { "bfId": "GF-COL-03", "bfCode": "COL", "centerFt": { "x": 22.45, "y": 0.58 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "NE Kitchen exterior corner (Grid E-1)" },
+    { "bfId": "GF-COL-04", "bfCode": "COL", "centerFt": { "x": 33.97, "y": 0.58 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "NE Terrace roof overhang square column (Grid G-1, px 563..586 x 162..185)" },
+    { "bfId": "GF-COL-05", "bfCode": "COL", "centerFt": { "x": 22.45, "y": 7.30 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "Kitchen/Dining inner corner at Terrace (Grid E-3)" },
+    { "bfId": "GF-COL-06", "bfCode": "COL", "centerFt": { "x": 32.64, "y": 7.30 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "NE Dining exterior corner (Grid F-3)" },
+    { "bfId": "GF-COL-07", "bfCode": "COL", "centerFt": { "x": 19.52, "y": 13.15 }, "widthIn": 29.0, "depthIn": 10.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Central interior structural pier column between Kitchen, Dining, and Living (px 316..356 x 374..388)" },
+    { "bfId": "GF-COL-08", "bfCode": "COL", "centerFt": { "x": 32.64, "y": 15.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.97, "evidence": "East Living bump-out north inner corner (Grid F, px y=402..426)" },
+    { "bfId": "GF-COL-09", "bfCode": "COL", "centerFt": { "x": 33.97, "y": 15.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "East Living bump-out NE outer corner (Grid G, px 563..586 x 402..426)" },
+    { "bfId": "GF-COL-10", "bfCode": "COL", "centerFt": { "x": 33.97, "y": 23.88 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "East Living bump-out SE outer corner (Grid G, px 563..586 x 547..570)" },
+    { "bfId": "GF-COL-11", "bfCode": "COL", "centerFt": { "x": 32.64, "y": 31.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "SE Living exterior corner (Grid F-7)" },
+    { "bfId": "GF-COL-12", "bfCode": "COL", "centerFt": { "x": 18.91, "y": 31.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "Entry/Living south intersection (Grid D-7)" },
+    { "bfId": "GF-COL-13", "bfCode": "COL", "centerFt": { "x": 13.91, "y": 31.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "Garage/Entry south intersection (Grid C-7)" },
+    { "bfId": "GF-COL-14", "bfCode": "COL", "centerFt": { "x": 13.91, "y": 44.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "SE Garage exterior corner (Grid C-8)" },
+    { "bfId": "GF-COL-15", "bfCode": "COL", "centerFt": { "x": 0.58, "y": 44.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "SW Garage exterior corner (Grid A-8)" },
+    { "bfId": "GF-COL-16", "bfCode": "COL", "centerFt": { "x": 0.58, "y": 25.88 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "West wall / Garage separation T-junction (Grid A-6)" },
+    { "bfId": "GF-COL-17", "bfCode": "COL", "centerFt": { "x": 0.58, "y": 13.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "West wall / Study south T-junction (Grid A-4)" },
+    { "bfId": "GF-COL-18", "bfCode": "COL", "centerFt": { "x": 32.64, "y": 13.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.97, "evidence": "East wall embedded pilaster receiving main east-west structural girder (Grid F-4)" }
+  ],
+  "beams": [
+    { "bfId": "GF-BM-01", "bfCode": "BM", "startFt": { "x": 9.85, "y": 0.58 }, "endFt": { "x": 22.45, "y": 0.58 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-02", "endColumnBfId": "GF-COL-03", "confidence": 0.96, "evidence": "North kitchen header beam under 5\" slab (orthogonal X)" },
+    { "bfId": "GF-BM-02", "bfCode": "BM", "startFt": { "x": 22.45, "y": 0.58 }, "endFt": { "x": 33.97, "y": 0.58 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-03", "endColumnBfId": "GF-COL-04", "confidence": 0.97, "evidence": "NE terrace roof overhang north perimeter beam (orthogonal X)" },
+    { "bfId": "GF-BM-03", "bfCode": "BM", "startFt": { "x": 33.97, "y": 0.58 }, "endFt": { "x": 33.97, "y": 15.15 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-04", "endColumnBfId": "GF-COL-09", "confidence": 0.97, "evidence": "NE terrace roof overhang east beam aligned along dashed roof line (orthogonal Y)" },
+    { "bfId": "GF-BM-04", "bfCode": "BM", "startFt": { "x": 0.58, "y": 13.15 }, "endFt": { "x": 19.52, "y": 13.15 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-17", "endColumnBfId": "GF-COL-07", "confidence": 0.97, "evidence": "Primary west-to-central structural girder along Grid 4 (orthogonal X)" },
+    { "bfId": "GF-BM-05", "bfCode": "BM", "startFt": { "x": 19.52, "y": 13.15 }, "endFt": { "x": 32.64, "y": 13.15 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-07", "endColumnBfId": "GF-COL-18", "confidence": 0.96, "evidence": "Primary central-to-east structural girder along Grid 4 (orthogonal X)" },
+    { "bfId": "GF-BM-06", "bfCode": "BM", "startFt": { "x": 13.91, "y": 31.73 }, "endFt": { "x": 32.64, "y": 31.73 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-13", "endColumnBfId": "GF-COL-11", "confidence": 0.96, "evidence": "South entry and living header beam along Grid 7 (orthogonal X)" },
+    { "bfId": "GF-BM-07", "bfCode": "BM", "startFt": { "x": 13.91, "y": 31.73 }, "endFt": { "x": 13.91, "y": 44.73 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-13", "endColumnBfId": "GF-COL-14", "confidence": 0.96, "evidence": "Garage east bearing beam along Grid C (orthogonal Y)" },
+    { "bfId": "GF-BM-08", "bfCode": "BM", "startFt": { "x": 0.58, "y": 44.73 }, "endFt": { "x": 13.91, "y": 44.73 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "GF-COL-15", "endColumnBfId": "GF-COL-14", "confidence": 0.96, "evidence": "Garage overhead door lintel beam along Grid 8 (orthogonal X)" }
+  ],
+  "footings": [
+    { "bfId": "GF-FTG-01", "bfCode": "FTG", "centerFt": { "x": 0.58, "y": 1.48 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-01", "confidence": 0.95, "evidence": "Footing under NW corner column" },
+    { "bfId": "GF-FTG-02", "bfCode": "FTG", "centerFt": { "x": 9.85, "y": 0.58 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-02", "confidence": 0.95, "evidence": "Footing under kitchen NW column" },
+    { "bfId": "GF-FTG-03", "bfCode": "FTG", "centerFt": { "x": 22.45, "y": 0.58 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-03", "confidence": 0.95, "evidence": "Footing under kitchen NE column" },
+    { "bfId": "GF-FTG-04", "bfCode": "FTG", "centerFt": { "x": 33.97, "y": 0.58 }, "lengthIn": 60, "widthIn": 60, "depthIn": 18, "columnBfId": "GF-COL-04", "confidence": 0.95, "evidence": "Isolated pad footing under terrace overhang column" },
+    { "bfId": "GF-FTG-05", "bfCode": "FTG", "centerFt": { "x": 19.52, "y": 13.15 }, "lengthIn": 72, "widthIn": 60, "depthIn": 18, "columnBfId": "GF-COL-07", "confidence": 0.97, "evidence": "Primary pad footing under central structural pier" },
+    { "bfId": "GF-FTG-06", "bfCode": "FTG", "centerFt": { "x": 32.64, "y": 7.30 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-06", "confidence": 0.95, "evidence": "Footing under NE dining corner" },
+    { "bfId": "GF-FTG-07", "bfCode": "FTG", "centerFt": { "x": 32.64, "y": 13.15 }, "lengthIn": 60, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-18", "confidence": 0.95, "evidence": "Footing under east girder bearing pilaster" },
+    { "bfId": "GF-FTG-08", "bfCode": "FTG", "centerFt": { "x": 32.64, "y": 31.73 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-11", "confidence": 0.95, "evidence": "Footing under SE living corner" },
+    { "bfId": "GF-FTG-09", "bfCode": "FTG", "centerFt": { "x": 13.91, "y": 44.73 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-14", "confidence": 0.95, "evidence": "Footing under SE garage corner" },
+    { "bfId": "GF-FTG-10", "bfCode": "FTG", "centerFt": { "x": 0.58, "y": 44.73 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "GF-COL-15", "confidence": 0.95, "evidence": "Footing under SW garage corner" }
+  ],
+  "openings": [
+    { "bfId": "GF-DR-01", "bfCode": "D1", "kind": "door", "tag": "01", "hostWallBfId": "GF-WL-E12", "centerFt": { "x": 16.67, "y": 31.73 }, "widthIn": 36.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.98, "evidence": "Main front entry door gap (px x=262..316)" },
+    { "bfId": "GF-DR-02", "bfCode": "D-GAR", "kind": "door", "tag": "02", "hostWallBfId": "GF-WL-E14", "centerFt": { "x": 5.88, "y": 44.73 }, "widthIn": 96.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "overhead", "confidence": 0.98, "evidence": "South garage overhead vehicle door gap (px x=47..175)" },
+    { "bfId": "GF-DR-03", "bfCode": "D2", "kind": "door", "tag": "03", "hostWallBfId": "GF-WL-I07", "centerFt": { "x": 2.61, "y": 25.88 }, "widthIn": 32.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.97, "evidence": "Door between Garage and Laundry/Utility room (px x=35..79)" },
+    { "bfId": "GF-DR-04", "bfCode": "D2", "kind": "door", "tag": "04", "hostWallBfId": "GF-WL-I09", "centerFt": { "x": 11.12, "y": 27.73 }, "widthIn": 30.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.97, "evidence": "Interior door between Entry Foyer and Garage (px y=602..641)" },
+    { "bfId": "GF-DR-05", "bfCode": "D2", "kind": "door", "tag": "05", "hostWallBfId": "GF-WL-I08", "centerFt": { "x": 16.82, "y": 24.09 }, "widthIn": 30.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.97, "evidence": "Interior door between Entry Foyer and Living Room (px x=272..311)" },
+    { "bfId": "GF-DR-06", "bfCode": "D2", "kind": "door", "tag": "06", "hostWallBfId": "GF-WL-I06", "centerFt": { "x": 11.12, "y": 21.61 }, "widthIn": 30.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.97, "evidence": "Bathroom door opening into hall (px y=501..540)" },
+    { "bfId": "GF-DR-07", "bfCode": "D2", "kind": "door", "tag": "07", "hostWallBfId": "GF-WL-I01", "centerFt": { "x": 9.85, "y": 11.27 }, "widthIn": 32.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.97, "evidence": "Study door on east wall opening from hall into Study (px x=177, y=328..372)" },
+
+    { "bfId": "GF-WN-01", "bfCode": "W1", "kind": "window", "tag": "W1", "hostWallBfId": "GF-WL-E01", "centerFt": { "x": 3.94, "y": 1.48 }, "widthIn": 58.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing on Study north exterior wall (px x=39..119)" },
+    { "bfId": "GF-WN-02", "bfCode": "W1", "kind": "window", "tag": "W2", "hostWallBfId": "GF-WL-E03", "centerFt": { "x": 18.76, "y": 0.58 }, "widthIn": 62.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing above Kitchen sink (px x=280..367)" },
+    { "bfId": "GF-WN-03", "bfCode": "W2", "kind": "window", "tag": "W3", "hostWallBfId": "GF-WL-E04", "centerFt": { "x": 22.45, "y": 2.88 }, "widthIn": 31.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing on Kitchen east wall facing terrace (px y=190..233)" },
+    { "bfId": "GF-WN-04", "bfCode": "W1", "kind": "window", "tag": "W4", "hostWallBfId": "GF-WL-E05", "centerFt": { "x": 28.00, "y": 7.30 }, "widthIn": 78.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.96, "evidence": "Terrace sliding window/door on Dining north exterior wall (blue pane + frame)" },
+    { "bfId": "GF-WN-05", "bfCode": "W1", "kind": "window", "tag": "W5", "hostWallBfId": "GF-WL-E06", "centerFt": { "x": 32.64, "y": 9.79 }, "widthIn": 36.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing on Dining east exterior wall (px y=300..351)" },
+    { "bfId": "GF-WN-06", "bfCode": "W1", "kind": "window", "tag": "W6", "hostWallBfId": "GF-WL-E10", "centerFt": { "x": 32.64, "y": 29.24 }, "widthIn": 36.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing on Living east exterior wall (px y=622..671)" },
+    { "bfId": "GF-WN-07", "bfCode": "W1", "kind": "window", "tag": "W7", "hostWallBfId": "GF-WL-E11", "centerFt": { "x": 29.24, "y": 31.73 }, "widthIn": 57.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing on Living south exterior wall (px x=457..536)" },
+    { "bfId": "GF-WN-08", "bfCode": "W2", "kind": "window", "tag": "W8", "hostWallBfId": "GF-WL-E15", "centerFt": { "x": 0.58, "y": 15.09 }, "widthIn": 29.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing on Stair west exterior wall (px y=393..433)" },
+    { "bfId": "GF-WN-09", "bfCode": "W3", "kind": "window", "tag": "W9", "hostWallBfId": "GF-WL-E15", "centerFt": { "x": 0.58, "y": 23.21 }, "widthIn": 30.0, "heightIn": 24.0, "sillIn": 60.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Blue glazing on Laundry west exterior wall (px y=526..568)" }
+  ],
+  "slabs": [
+    { "bfId": "GF-SLB-01", "bfCode": "SLB", "kind": "ground", "polygonFt": [{ "x": 0.58, "y": 1.48 }, { "x": 9.85, "y": 1.48 }, { "x": 9.85, "y": 0.58 }, { "x": 22.45, "y": 0.58 }, { "x": 22.45, "y": 7.30 }, { "x": 32.64, "y": 7.30 }, { "x": 32.64, "y": 15.15 }, { "x": 33.97, "y": 15.15 }, { "x": 33.97, "y": 23.88 }, { "x": 32.64, "y": 23.88 }, { "x": 32.64, "y": 31.73 }, { "x": 13.91, "y": 31.73 }, { "x": 13.91, "y": 44.73 }, { "x": 0.58, "y": 44.73 }], "thicknessIn": 5.0, "elevationOffsetFt": 0.0, "confidence": 0.98, "evidence": "Main interior structural ground floor slab (5\")" },
+    { "bfId": "GF-SLB-02", "bfCode": "SLB", "kind": "terrace", "polygonFt": [{ "x": 22.45, "y": 0.58 }, { "x": 33.97, "y": 0.58 }, { "x": 33.97, "y": 7.30 }, { "x": 22.45, "y": 7.30 }], "thicknessIn": 5.0, "elevationOffsetFt": -0.15, "confidence": 0.96, "evidence": "NE tiled outdoor terrace patio under roof overhang" }
+  ],
+  "stairs": [
+    { "bfId": "GF-STR-01", "bfCode": "STR", "startFt": { "x": 10.50, "y": 14.95 }, "endFt": { "x": 1.25, "y": 14.95 }, "widthIn": 38.0, "riserIn": 7.0, "treadIn": 11.0, "riserCount": 17, "direction": "up", "targetFloor": "Level 2", "confidence": 0.95, "evidence": "Staircase north of Bath/Laundry rising toward Level 2" }
+  ],
+  "ceilings": [
+    { "bfId": "GF-CLG-01", "bfCode": "CLG", "polygonFt": [{ "x": 0.58, "y": 1.48 }, { "x": 22.45, "y": 0.58 }, { "x": 32.64, "y": 7.30 }, { "x": 32.64, "y": 31.73 }, { "x": 0.58, "y": 25.88 }], "heightFt": 9.0, "confidence": 0.93, "evidence": "Standard 9'-0\" living/kitchen/study ceiling height" }
+  ],
+  "rooms": [
+    { "bfId": "GF-RM-STUDY", "bfCode": "ROOM", "name": "Study", "roomType": "study", "polygonFt": [{ "x": 0.58, "y": 1.48 }, { "x": 9.85, "y": 1.48 }, { "x": 9.85, "y": 13.15 }, { "x": 0.58, "y": 13.15 }], "centerFt": { "x": 5.20, "y": 7.30 }, "ceilingHeightFt": 9.0, "confidence": 0.98, "evidence": "Printed label 'Study' in NW room" },
+    { "bfId": "GF-RM-KIT", "bfCode": "ROOM", "name": "Kitchen", "roomType": "kitchen", "polygonFt": [{ "x": 9.85, "y": 0.58 }, { "x": 22.45, "y": 0.58 }, { "x": 22.45, "y": 11.50 }, { "x": 9.85, "y": 11.50 }], "centerFt": { "x": 16.15, "y": 5.80 }, "ceilingHeightFt": 9.0, "confidence": 0.96, "evidence": "L-shaped counter with range, double sink, and breakfast bar" },
+    { "bfId": "GF-RM-LIV", "bfCode": "ROOM", "name": "Living / Dining", "roomType": "living", "polygonFt": [{ "x": 11.12, "y": 7.30 }, { "x": 32.64, "y": 7.30 }, { "x": 32.64, "y": 31.73 }, { "x": 18.91, "y": 31.73 }, { "x": 18.91, "y": 24.09 }, { "x": 11.12, "y": 24.09 }], "centerFt": { "x": 24.50, "y": 19.50 }, "ceilingHeightFt": 9.0, "confidence": 0.96, "evidence": "Open-plan dining table (6 chairs) and L-sofa living area" },
+    { "bfId": "GF-RM-LAUN", "bfCode": "ROOM", "name": "Laundry / Utility", "roomType": "utility", "polygonFt": [{ "x": 0.58, "y": 16.82 }, { "x": 7.97, "y": 16.82 }, { "x": 7.97, "y": 25.88 }, { "x": 0.58, "y": 25.88 }], "centerFt": { "x": 4.25, "y": 21.30 }, "ceilingHeightFt": 9.0, "confidence": 0.95, "evidence": "Utility sink and washer/dryer alcove" },
+    { "bfId": "GF-RM-BATH", "bfCode": "ROOM", "name": "Bathroom", "roomType": "bath", "polygonFt": [{ "x": 7.97, "y": 16.82 }, { "x": 11.12, "y": 16.82 }, { "x": 11.12, "y": 25.88 }, { "x": 7.97, "y": 25.88 }], "centerFt": { "x": 9.55, "y": 21.30 }, "ceilingHeightFt": 9.0, "confidence": 0.96, "evidence": "Shower stall, vanity sink, and WC" },
+    { "bfId": "GF-RM-ENTRY", "bfCode": "ROOM", "name": "Entry Foyer", "roomType": "entry", "polygonFt": [{ "x": 11.12, "y": 24.09 }, { "x": 18.91, "y": 24.09 }, { "x": 18.91, "y": 31.73 }, { "x": 11.12, "y": 31.73 }], "centerFt": { "x": 15.00, "y": 27.88 }, "ceilingHeightFt": 9.0, "confidence": 0.95, "evidence": "Front entry vestibule with closet" },
+    { "bfId": "GF-RM-GAR", "bfCode": "ROOM", "name": "Garage", "roomType": "garage", "polygonFt": [{ "x": 0.58, "y": 25.88 }, { "x": 13.91, "y": 25.88 }, { "x": 13.91, "y": 44.73 }, { "x": 0.58, "y": 44.73 }], "centerFt": { "x": 7.25, "y": 35.30 }, "ceilingHeightFt": 10.0, "confidence": 0.98, "evidence": "1-car garage with vehicle symbol and side storage" },
+    { "bfId": "GF-RM-TERR", "bfCode": "ROOM", "name": "Terrace", "roomType": "deck", "polygonFt": [{ "x": 22.45, "y": 0.58 }, { "x": 33.97, "y": 0.58 }, { "x": 33.97, "y": 7.30 }, { "x": 22.45, "y": 7.30 }], "centerFt": { "x": 28.20, "y": 3.97 }, "ceilingHeightFt": 10.0, "confidence": 0.94, "evidence": "NE tiled patio with round table and overhang" }
+  ],
+  "furniture": [
+    { "bfId": "GF-FRN-01", "bfCode": "TABLE", "itemType": "Desk", "roomBfId": "GF-RM-STUDY", "centerFt": { "x": 4.00, "y": 5.50 }, "rotationDeg": 0, "confidence": 0.93, "evidence": "Study desk against west area" },
+    { "bfId": "GF-FRN-02", "bfCode": "CHAIR", "itemType": "Chair-Task", "roomBfId": "GF-RM-STUDY", "centerFt": { "x": 4.00, "y": 3.80 }, "rotationDeg": 180, "confidence": 0.93, "evidence": "Desk chair in Study" },
+    { "bfId": "GF-FRN-03", "bfCode": "TABLE", "itemType": "Table-Dining", "roomBfId": "GF-RM-LIV", "centerFt": { "x": 26.80, "y": 13.00 }, "rotationDeg": 0, "confidence": 0.95, "evidence": "6-chair rectangular dining table" },
+    { "bfId": "GF-FRN-04", "bfCode": "SOFA", "itemType": "Sofa", "roomBfId": "GF-RM-LIV", "centerFt": { "x": 23.00, "y": 25.50 }, "rotationDeg": 90, "confidence": 0.95, "evidence": "L-shaped living room sofa facing TV wall" },
+    { "bfId": "GF-FRN-05", "bfCode": "TABLE", "itemType": "Patio-Table", "roomBfId": "GF-RM-TERR", "centerFt": { "x": 26.40, "y": 3.80 }, "rotationDeg": 0, "confidence": 0.93, "evidence": "Round 4-chair patio table on terrace" }
+  ],
+  "fixtures": [
+    { "bfId": "GF-FIX-01", "bfCode": "STOVE", "itemType": "Range", "roomBfId": "GF-RM-KIT", "centerFt": { "x": 14.50, "y": 1.90 }, "rotationDeg": 0, "confidence": 0.95, "evidence": "4-burner range on north kitchen wall" },
+    { "bfId": "GF-FIX-02", "bfCode": "KSINK", "itemType": "Sink Kitchen-Double", "roomBfId": "GF-RM-KIT", "centerFt": { "x": 18.50, "y": 1.90 }, "rotationDeg": 0, "confidence": 0.95, "evidence": "Double kitchen sink beneath north window" },
+    { "bfId": "GF-FIX-03", "bfCode": "COUNTER", "itemType": "Counter Top", "roomBfId": "GF-RM-KIT", "centerFt": { "x": 11.40, "y": 5.50 }, "rotationDeg": 90, "confidence": 0.93, "evidence": "Kitchen west counter run" },
+    { "bfId": "GF-FIX-04", "bfCode": "SHOWER", "itemType": "Shower Stall-2D", "roomBfId": "GF-RM-BATH", "centerFt": { "x": 9.55, "y": 18.20 }, "rotationDeg": 0, "confidence": 0.95, "evidence": "Square shower stall at north end of bathroom" },
+    { "bfId": "GF-FIX-05", "bfCode": "BASIN", "itemType": "Sink Vanity-Square", "roomBfId": "GF-RM-BATH", "centerFt": { "x": 8.75, "y": 21.30 }, "rotationDeg": 90, "confidence": 0.95, "evidence": "Bathroom vanity basin on wet wall" },
+    { "bfId": "GF-FIX-06", "bfCode": "WC", "itemType": "Toilet-Domestic-3D", "roomBfId": "GF-RM-BATH", "centerFt": { "x": 9.55, "y": 24.40 }, "rotationDeg": 0, "confidence": 0.95, "evidence": "Toilet at south end of bathroom" }
+  ],
+  "notes": [
+    "Stage 1 (Detailed Lines): 15 grids, 15 solid exterior masonry walls (15\"), 11 solid interior partitions (7.5\" = exact half of exterior).",
+    "Stage 2 (Nodes, Edges & Meta Columns): 18 reinforced concrete columns (15\"x15\" corners/T-junctions/pilaster + 29\"x10\" central structural pier + NE terrace overhang column), 8 strictly orthogonal structural beams under 5\" slab, 10 footings, 2 slabs.",
+    "Stage 3 (Openings, Rooms, Stairs & Fixtures): 7 doors (Study door fixed onto GF-WL-I01, front D1, garage D-GAR, Bath, Foyer-Living, Foyer-Garage, Garage-Laundry), 9 exterior-only windows (W1/W2/W3), 1 stair to Level 2, 8 rooms, 5 furniture items, 6 plumbing/kitchen fixtures."
+  ]
+}
