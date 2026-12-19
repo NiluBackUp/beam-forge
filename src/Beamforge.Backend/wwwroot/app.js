@@ -1063,15 +1063,16 @@ function renderBuildStatus(builds) {
   const total = state.elements.length;
   const unapproved = state.elements.filter((e) => e.status === "planned" || e.status === "error").length;
   const banner = $("approvalGateBanner");
+  const buildBtn = $("btnBuildFloor");
   if (total === 0) {
     banner.textContent = "No elements extracted yet.";
-    $("btnBuildFloor").disabled = true;
+    if (buildBtn) buildBtn.disabled = true;
   } else if (unapproved > 0) {
-    banner.textContent = `Build locked: ${unapproved} of ${total} elements still require explicit coordinate approval on the Overlay tab.`;
-    $("btnBuildFloor").disabled = true;
+    banner.textContent = `Build locked: ${unapproved} of ${total} elements still require explicit coordinate approval in the Revit 2024 panel.`;
+    if (buildBtn) buildBtn.disabled = true;
   } else {
-    banner.textContent = `Ready to build: all ${total} elements approved.`;
-    $("btnBuildFloor").disabled = false;
+    banner.textContent = `Ready in Revit 2024 panel: all ${total} elements approved.`;
+    if (buildBtn) buildBtn.disabled = false;
   }
 
   $("buildRunsList").innerHTML = (builds || []).map((b, idx) => {
@@ -1173,15 +1174,17 @@ $("btnRunExtract").onclick = async () => {
   }
 };
 
-$("btnApproveFloor").onclick = async () => {
-  try {
-    const res = await api(`/api/floors/${state.activeFloorId}/approve`, { method: "POST" });
-    toast(`Approved ${res.approvedCount} elements.`);
-    await loadFloorState();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+if ($("btnApproveFloor")) {
+  $("btnApproveFloor").onclick = async () => {
+    try {
+      const res = await api(`/api/floors/${state.activeFloorId}/approve`, { method: "POST" });
+      toast(`Approved ${res.approvedCount} elements.`);
+      await loadFloorState();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
 
 if ($("btnVerifyBeforeBuild")) {
   $("btnVerifyBeforeBuild").onclick = async () => {
@@ -1217,24 +1220,26 @@ if ($("btnVerifyBeforeBuild")) {
   };
 }
 
-$("btnBuildFloor").onclick = async () => {
-  $("btnBuildFloor").disabled = true;
-  startProgressPolling(state.activeFloorId, "build", "Starting Revit 2024 build (Columns → Walls → Doors & Windows)...");
-  try {
-    const res = await api(`/api/floors/${state.activeFloorId}/build`, { method: "POST" });
-    stopProgressPolling();
-    try { renderProgressSnapshot("build", await api(`/api/floors/${state.activeFloorId}/progress`)); } catch {}
-    toast(res.bridgeResponse?.ok ? "Floor built in Revit 2024!" : "Build returned errors — check Build Runs.");
-    const dynText = await (await fetch(`/api/floors/${state.activeFloorId}/dyn`)).text();
-    $("dynPreview").textContent = formatDynPreview(dynText);
-    await loadFloorState();
-  } catch (err) {
-    stopProgressPolling();
-    toast(err.message, true);
-  } finally {
-    $("btnBuildFloor").disabled = false;
-  }
-};
+if ($("btnBuildFloor")) {
+  $("btnBuildFloor").onclick = async () => {
+    $("btnBuildFloor").disabled = true;
+    startProgressPolling(state.activeFloorId, "build", "Starting Revit 2024 build (Columns → Walls → Doors & Windows)...");
+    try {
+      const res = await api(`/api/floors/${state.activeFloorId}/build`, { method: "POST" });
+      stopProgressPolling();
+      try { renderProgressSnapshot("build", await api(`/api/floors/${state.activeFloorId}/progress`)); } catch {}
+      toast(res.bridgeResponse?.ok ? "Floor built in Revit 2024!" : "Build returned errors — check Build Runs.");
+      const dynText = await (await fetch(`/api/floors/${state.activeFloorId}/dyn`)).text();
+      $("dynPreview").textContent = formatDynPreview(dynText);
+      await loadFloorState();
+    } catch (err) {
+      stopProgressPolling();
+      toast(err.message, true);
+    } finally {
+      $("btnBuildFloor").disabled = false;
+    }
+  };
+}
 
 $("btnDownloadDyn").onclick = async () => {
   try {
