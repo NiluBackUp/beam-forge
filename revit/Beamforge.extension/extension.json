@@ -1,0 +1,12 @@
+{
+  "builtin": "False",
+  "type": "extension",
+  "name": "Beamforge",
+  "description": "Beamforge by Jodiac: AI-assisted floor plan extraction with human coordinate approval and Revit 2024 building.",
+  "author": "Jodiac / Beamforge Contributors",
+  "author_profile": "https://github.com/NiluBackUp/beam-forge",
+  "url": "https://github.com/NiluBackUp/beam-forge",
+  "website": "https://github.com/NiluBackUp/beam-forge",
+  "license": "MIT",
+  "dependencies": []
+}
