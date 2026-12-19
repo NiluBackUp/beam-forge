@@ -107,19 +107,26 @@ public sealed class InstallerEngine
         var extTarget = Path.Combine(opts.InstallDir, "revit", "Beamforge.extension");
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "revit", "Beamforge.extension"), extTarget);
 
-        // Copy compiled executables if present
-        foreach (var projSub in new[]
+        // Copy compiled executables from packaged app root or dev build output
+        if (File.Exists(Path.Combine(opts.SourceRoot, "Beamforge.exe")))
         {
-            Path.Combine("src", "Beamforge.Backend", "bin", "Release", "net8.0"),
-            Path.Combine("src", "Beamforge.Backend", "bin", "Debug", "net8.0"),
-            Path.Combine("src", "Beamforge.Desktop", "bin", "Release", "net8.0-windows"),
-            Path.Combine("src", "Beamforge.Desktop", "bin", "Debug", "net8.0-windows")
-        })
+            CopyDirectoryIfPresent(opts.SourceRoot, opts.InstallDir);
+        }
+        else
         {
-            var srcBin = Path.Combine(opts.SourceRoot, projSub);
-            if (Directory.Exists(srcBin))
+            foreach (var projSub in new[]
             {
-                CopyDirectoryIfPresent(srcBin, opts.InstallDir);
+                Path.Combine("src", "Beamforge.Backend", "bin", "Release", "net8.0"),
+                Path.Combine("src", "Beamforge.Backend", "bin", "Debug", "net8.0"),
+                Path.Combine("src", "Beamforge.Desktop", "bin", "Release", "net8.0-windows"),
+                Path.Combine("src", "Beamforge.Desktop", "bin", "Debug", "net8.0-windows")
+            })
+            {
+                var srcBin = Path.Combine(opts.SourceRoot, projSub);
+                if (Directory.Exists(srcBin))
+                {
+                    CopyDirectoryIfPresent(srcBin, opts.InstallDir);
+                }
             }
         }
 
@@ -158,7 +165,7 @@ public sealed class InstallerEngine
         // 4. pyRevit check / download / safe config merge
         bool installedPyRevit = false;
         var pyRevitExe = FindPyRevitCli(opts.PyRevitInstallDir);
-        if (pyRevitExe is not null && !opts.RepairMode)
+        if (pyRevitExe is not null)
         {
             log($"Reusing existing pyRevit installation at {opts.PyRevitInstallDir}.");
         }

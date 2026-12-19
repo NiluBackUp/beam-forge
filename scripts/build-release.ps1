@@ -21,12 +21,14 @@ dotnet publish (Join-Path $Root "src\Beamforge.Backend\Beamforge.Backend.csproj"
 dotnet publish (Join-Path $Root "src\Beamforge.Desktop\Beamforge.Desktop.csproj") -c $Configuration -o (Join-Path $OutputDir "app")
 dotnet publish (Join-Path $Root "src\Beamforge.Installer\Beamforge.Installer.csproj") -c $Configuration -o $OutputDir
 
-# Copy runtime payload
-Copy-Item -Recurse -Force (Join-Path $Root "config") (Join-Path $OutputDir "app\config")
-Copy-Item -Recurse -Force (Join-Path $Root "migrations") (Join-Path $OutputDir "app\migrations")
-Copy-Item -Recurse -Force (Join-Path $Root "contracts") (Join-Path $OutputDir "app\contracts")
-Copy-Item -Recurse -Force (Join-Path $Root "assets") (Join-Path $OutputDir "app\assets")
-Copy-Item -Recurse -Force (Join-Path $Root "revit") (Join-Path $OutputDir "app\revit")
+# Copy runtime payload cleanly (avoid PowerShell nesting into existing folders)
+foreach ($folder in @("config", "migrations", "contracts", "assets", "revit")) {
+    $dstFolder = Join-Path $OutputDir "app\$folder"
+    if (Test-Path $dstFolder) {
+        Remove-Item -Recurse -Force $dstFolder
+    }
+    Copy-Item -Recurse -Force (Join-Path $Root $folder) $dstFolder
+}
 Copy-Item -Force (Join-Path $Root ".env.example") (Join-Path $OutputDir "app\.env.example")
 Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $OutputDir "app\LICENSE")
 

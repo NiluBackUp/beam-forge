@@ -57,6 +57,11 @@ internal static class Program
 
     private static string ResolveSourceRoot()
     {
+        var bundledApp = Path.Combine(AppContext.BaseDirectory, "app");
+        if (File.Exists(Path.Combine(bundledApp, ".env.example")) &&
+            Directory.Exists(Path.Combine(bundledApp, "migrations")))
+            return bundledApp;
+
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
@@ -122,13 +127,14 @@ internal sealed class InstallerForm : Form
         var btnPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom,
-            Height = 48,
-            Padding = new Padding(10, 8, 10, 8)
+            Height = 56,
+            Padding = new Padding(12, 10, 12, 10),
+            BackColor = Color.FromArgb(23, 31, 41)
         };
 
-        _btnInstall = new Button { Text = "Install Beamforge", Width = 140, Height = 30 };
-        _btnRepair = new Button { Text = "Repair", Width = 100, Height = 30 };
-        _btnUninstall = new Button { Text = "Uninstall (Keep Data)", Width = 160, Height = 30 };
+        _btnInstall = new Button { Text = "Install Beamforge", AutoSize = true, MinimumSize = new Size(140, 34), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(2, 132, 199), ForeColor = Color.White };
+        _btnRepair = new Button { Text = "Repair", AutoSize = true, MinimumSize = new Size(100, 34), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(31, 42, 55), ForeColor = Color.White };
+        _btnUninstall = new Button { Text = "Uninstall (Keep Data)", AutoSize = true, MinimumSize = new Size(160, 34), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(153, 27, 27), ForeColor = Color.White };
 
         _btnInstall.Click += async (_, _) => await RunActionAsync(repairMode: false);
         _btnRepair.Click += async (_, _) => await RunActionAsync(repairMode: true);

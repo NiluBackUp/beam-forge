@@ -16,9 +16,19 @@ public sealed class EnvConfig
     public EnvConfig(string rootDirectory, string? envFilePath = null)
     {
         RootDirectory = Path.GetFullPath(rootDirectory);
-        EnvFilePath = envFilePath is not null
-            ? Path.GetFullPath(envFilePath)
-            : Path.Combine(RootDirectory, ".env");
+        if (envFilePath is not null)
+        {
+            EnvFilePath = Path.GetFullPath(envFilePath);
+        }
+        else
+        {
+            var rootEnv = Path.Combine(RootDirectory, ".env");
+            var appDataEnv = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Beamforge",
+                ".env");
+            EnvFilePath = (!File.Exists(rootEnv) && File.Exists(appDataEnv)) ? appDataEnv : rootEnv;
+        }
         Reload();
     }
 

@@ -109,7 +109,7 @@ public sealed class FamilyManifestService(EnvConfig env, HttpClient? httpClient 
     private async Task EnsureSingleFileAsync(string repoRelativePath, string expectedSha256, bool forceRepair, CancellationToken ct)
     {
         var dest = GetCachedPath(env.FamilyCacheDir, repoRelativePath);
-        if (!forceRepair && File.Exists(dest) && VerifySha256(dest, expectedSha256))
+        if (File.Exists(dest) && VerifySha256(dest, expectedSha256))
             return;
 
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
