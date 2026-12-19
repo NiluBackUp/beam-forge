@@ -337,6 +337,54 @@
       "typeCatalogPath": null,
       "typeCatalogSha256": null,
       "typeCatalogBytes": null
+    },
+    {
+      "code": "TAG-DOOR",
+      "category": "Door Tags",
+      "familyName": "Door Tag",
+      "defaultTypeName": "Door Tag",
+      "rfaPath": "revit libs us/US/Annotations/Architectural/Door Tag.rfa",
+      "rfaSha256": "765201c23316a1d233cc65f68b31bb3aed8ee0f1dae2c11c4145e16c55babe56",
+      "rfaBytes": 925696,
+      "typeCatalogPath": null,
+      "typeCatalogSha256": null,
+      "typeCatalogBytes": null
+    },
+    {
+      "code": "TAG-WINDOW",
+      "category": "Window Tags",
+      "familyName": "Window Tag",
+      "defaultTypeName": "Window Tag",
+      "rfaPath": "revit libs us/US/Annotations/Architectural/Window Tag.rfa",
+      "rfaSha256": "9c83d969c2fa325a2648b679eb7f4cdd8d34e228b37ef224c8962261e4668fa1",
+      "rfaBytes": 929792,
+      "typeCatalogPath": null,
+      "typeCatalogSha256": null,
+      "typeCatalogBytes": null
+    },
+    {
+      "code": "TAG-WALL",
+      "category": "Wall Tags",
+      "familyName": "Wall Tag",
+      "defaultTypeName": "Wall Tag",
+      "rfaPath": "revit libs us/US/Annotations/Architectural/Wall Tag.rfa",
+      "rfaSha256": "54791fa7704c3c82314d043bdd559441bf17f13a48ccf05e1813c74add479beb",
+      "rfaBytes": 925696,
+      "typeCatalogPath": null,
+      "typeCatalogSha256": null,
+      "typeCatalogBytes": null
+    },
+    {
+      "code": "TAG-COL",
+      "category": "Structural Column Tags",
+      "familyName": "Structural Column Tag",
+      "defaultTypeName": "Structural Column Tag",
+      "rfaPath": "revit libs us/US/Annotations/Structural/Structural Column Tag.rfa",
+      "rfaSha256": "7fbf3990c7194e7b959f2c78a3f8301193797293bf11c694d11d715152eddaf5",
+      "rfaBytes": 331776,
+      "typeCatalogPath": null,
+      "typeCatalogSha256": null,
+      "typeCatalogBytes": null
     }
   ]
 }

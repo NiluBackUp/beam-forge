@@ -17,14 +17,19 @@ from beamforge import config as bf_config
 from pyrevit import forms
 
 env = bf_config.load_env()
-bridge_url = "http://{0}:{1}/beamforge/health".format(env.get("PYREVIT_ROUTES_HOST", "127.0.0.1"), env.get("PYREVIT_ROUTES_PORT", "48884"))
+bridge_ping_url = "http://{0}:{1}/beamforge/ping".format(env.get("PYREVIT_ROUTES_HOST", "127.0.0.1"), env.get("PYREVIT_ROUTES_PORT", "48884"))
 backend_url = "http://{0}:{1}/api/health".format(env.get("BEAMFORGE_HOST", "127.0.0.1"), env.get("BEAMFORGE_PORT", "8765"))
 
+uidoc = __revit__.ActiveUIDocument
+doc = uidoc.Document if uidoc else None
 lines = ["Beamforge Health Check (Revit {0})".format(__revit__.Application.VersionNumber)]
 try:
-    req = Request(bridge_url, headers={"X-Beamforge-Token": env.get("BEAMFORGE_BRIDGE_TOKEN", "")})
+    req = Request(bridge_ping_url, headers={"X-Beamforge-Token": env.get("BEAMFORGE_BRIDGE_TOKEN", "")})
     b_res = json.loads(urlopen(req).read().decode("utf-8"))
-    lines.append("pyRevit Bridge: OK (docOpen={0})".format(b_res.get("documentOpen")))
+    lines.append("pyRevit Bridge: {0} (docOpen={1}, doc={2})".format(
+        "OK" if b_res.get("ok") else "NOT READY",
+        doc is not None,
+        doc.Title if doc else "None"))
 except Exception as ex:
     lines.append("pyRevit Bridge: ERROR - " + str(ex))
 

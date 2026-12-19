@@ -28,8 +28,15 @@ def load_env():
     root = find_root_dir()
     values = {"BEAMFORGE_ROOT": root}
 
-    for fname in (".env.example", ".env"):
-        path = os.path.join(root, fname)
+    candidates = [os.path.join(root, ".env.example")]
+    local_app_env = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Beamforge", ".env")
+    if local_app_env and os.path.isfile(local_app_env):
+        candidates.append(local_app_env)
+    root_env = os.path.join(root, ".env")
+    if os.path.isfile(root_env):
+        candidates.append(root_env)
+
+    for path in candidates:
         if not os.path.isfile(path):
             continue
         with open(path, "r") as f:

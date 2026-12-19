@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Thread-safe ExternalEvent queue ensuring all Revit mutations run in valid Revit API context."""
-import Queue
+try:
+    import Queue
+except ImportError:
+    import queue as Queue
 import threading
 from beamforge import builder
 
@@ -49,6 +52,8 @@ if HAS_UI:
                         }
                     elif item.kind == "sync":
                         item.result = builder.sync_elements(doc, item.payload.get("expectedUniqueIds", []))
+                    elif item.kind == "cad_extract":
+                        item.result = builder.extract_cad_entities(doc, item.payload.get("filePath"))
                     else:
                         item.result = builder.execute_job(doc, item.env, item.payload)
                 except Exception as ex:

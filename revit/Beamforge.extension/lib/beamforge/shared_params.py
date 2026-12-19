@@ -4,17 +4,26 @@ import os
 import tempfile
 
 try:
+    _STR_TYPES = (basestring,)
+except NameError:
+    _STR_TYPES = (str,)
+
+try:
     from Autodesk.Revit.DB import (
         BuiltInCategory,
         BuiltInParameterGroup,
         CategorySet,
         ExternalDefinitionCreationOptions,
-        InstanceBinding,
         SpecTypeId,
     )
     HAS_REVIT = True
 except ImportError:
     HAS_REVIT = False
+
+try:
+    from Autodesk.Revit.DB import GroupTypeId
+except ImportError:
+    GroupTypeId = None
 
 
 PARAM_NAMES = ("BF_ID", "BF_Code", "BF_Floor")
@@ -23,6 +32,51 @@ PARAM_GUIDS = {
     "BF_Code": "8f5c7e11-4a9b-4a3e-9a4b-100000000002",
     "BF_Floor": "8f5c7e11-4a9b-4a3e-9a4b-100000000003",
 }
+
+_EMPTY_SP_HEADER = (
+    "# This is a Revit shared parameter file.\r\n"
+    "# Do not edit manually.\r\n"
+    "*META\tVERSION\tMINVERSION\r\n"
+    "META\t2\t1\r\n"
+    "*GROUP\tID\tNAME\r\n"
+    "*PARAM\tGUID\tNAME\tDATATYPE\tDATACATEGORY\tGROUP\tVISIBLE\tDESCRIPTION\tUSERMODIFIABLE\tHIDEWHENNOVALUE\r\n"
+)
+
+
+def _to_text(val):
+    if val is None:
+        return ""
+    if isinstance(val, _STR_TYPES):
+        return val
+    try:
+        return str(val)
+    except Exception:
+        return repr(val)
+
+
+def _bound_param_names(doc):
+    names = set()
+    try:
+        it = doc.ParameterBindings.ForwardIterator()
+        it.Reset()
+        while it.MoveNext():
+            key = it.Key
+            if key is not None:
+                n = getattr(key, "Name", None)
+                if n:
+                    names.add(n)
+    except Exception:
+        pass
+    return names
+
+
+def _insert_binding(doc, defn, binding):
+    if GroupTypeId is not None and hasattr(GroupTypeId, "IdentityData"):
+        try:
+            return doc.ParameterBindings.Insert(defn, binding, GroupTypeId.IdentityData)
+        except Exception:
+            pass
+    return doc.ParameterBindings.Insert(defn, binding, BuiltInParameterGroup.PG_IDENTITY_DATA)
 
 
 def ensure_shared_parameters(doc, data_dir=None):
@@ -35,10 +89,15 @@ def ensure_shared_parameters(doc, data_dir=None):
         os.makedirs(sp_dir)
     sp_path = os.path.join(sp_dir, "beamforge_shared_params.txt")
     if not os.path.isfile(sp_path):
-        with open(sp_path, "w") as f:
-            f.write("# Beamforge Shared Parameters\n")
+        with open(sp_path, "wb") as f:
+            f.write(_EMPTY_SP_HEADER.encode("utf-8"))
 
-    prev_sp = app.SharedParametersFilename
+    prev_sp = ""
+    try:
+        prev_sp = app.SharedParametersFilename or ""
+    except Exception:
+        prev_sp = ""
+
     app.SharedParametersFilename = sp_path
     try:
         def_file = app.OpenSharedParameterFile()
@@ -67,29 +126,41 @@ def ensure_shared_parameters(doc, data_dir=None):
             BuiltInCategory.OST_SpecialityEquipment,
         ]
         for bic in target_cats:
-            cat = doc.Settings.Categories.get_Item(bic)
-            if cat is not None and cat.AllowsBoundParameters:
-                cat_set.Insert(cat)
+            try:
+                cat = doc.Settings.Categories.get_Item(bic)
+                if cat is not None and cat.AllowsBoundParameters:
+                    cat_set.Insert(cat)
+            except Exception:
+                pass
 
+        existing_names = _bound_param_names(doc)
         binding = app.Create.NewInstanceBinding(cat_set)
         for name in PARAM_NAMES:
+            if name in existing_names:
+                continue
             defn = group.Definitions.get_Item(name)
             if defn is None:
                 opts = ExternalDefinitionCreationOptions(name, SpecTypeId.String.Text)
                 opts.Visible = True
                 defn = group.Definitions.Create(opts)
             if not doc.ParameterBindings.Contains(defn):
-                doc.ParameterBindings.Insert(defn, binding, BuiltInParameterGroup.PG_IDENTITY_DATA)
+                _insert_binding(doc, defn, binding)
         return True
     finally:
-        if prev_sp:
-            app.SharedParametersFilename = prev_sp
+        try:
+            if prev_sp:
+                app.SharedParametersFilename = prev_sp
+        except Exception:
+            pass
 
 
 def tag_element(elem, bf_id, bf_code, bf_floor):
     if elem is None:
         return
     for pname, val in (("BF_ID", bf_id), ("BF_Code", bf_code), ("BF_Floor", bf_floor)):
-        p = elem.LookupParameter(pname)
-        if p and not p.IsReadOnly:
-            p.Set(str(val or ""))
+        try:
+            p = elem.LookupParameter(pname)
+            if p is not None and not p.IsReadOnly:
+                p.Set(_to_text(val))
+        except Exception:
+            pass

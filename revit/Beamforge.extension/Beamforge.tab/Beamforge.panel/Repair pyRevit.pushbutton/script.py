@@ -20,7 +20,16 @@ setup_candidates = [
 ]
 setup_exe = next((p for p in setup_candidates if os.path.isfile(p)), None)
 if setup_exe:
-    subprocess.Popen([setup_exe, "--repair"], cwd=root)
+    try:
+        from System.Diagnostics import Process, ProcessStartInfo
+        psi = ProcessStartInfo()
+        psi.FileName = setup_exe
+        psi.Arguments = "--repair"
+        psi.WorkingDirectory = root
+        psi.UseShellExecute = True
+        Process.Start(psi)
+    except Exception:
+        subprocess.Popen([setup_exe, "--repair"], cwd=root)
     forms.alert("Launched Beamforge Repair flow.")
 else:
     forms.alert("Run BeamforgeSetup.exe --repair to repair pyRevit config and curated family cache.")

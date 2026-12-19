@@ -20,7 +20,15 @@ candidates = [
 ]
 exe = next((p for p in candidates if os.path.isfile(p)), None)
 if exe:
-    subprocess.Popen([exe], cwd=root)
+    try:
+        from System.Diagnostics import Process, ProcessStartInfo
+        psi = ProcessStartInfo()
+        psi.FileName = exe
+        psi.WorkingDirectory = root
+        psi.UseShellExecute = True
+        Process.Start(psi)
+    except Exception:
+        subprocess.Popen([exe], cwd=root)
 else:
     host = env.get("BEAMFORGE_HOST", "127.0.0.1")
     port = env.get("BEAMFORGE_PORT", "8765")
