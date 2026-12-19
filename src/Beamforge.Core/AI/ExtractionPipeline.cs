@@ -65,7 +65,14 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
         var body = await resp.Content.ReadAsStringAsync(cts.Token);
         var code = (int)resp.StatusCode;
         if (resp.IsSuccessStatusCode)
+        {
+            if (model.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ModelCheckResult(true, code, model,
+                    $"Gemini model '{model}' verified (WARNING: Flash-Lite is weaker for plan classification; prefer full Flash such as 'gemini-2.5-flash').");
+            }
             return new ModelCheckResult(true, code, model, $"Gemini model '{model}' verified.");
+        }
 
         // Fail fast on 400/404 with clear message naming the configured model (never retry).
         return new ModelCheckResult(false, code, model,

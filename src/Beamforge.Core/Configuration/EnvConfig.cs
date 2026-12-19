@@ -124,6 +124,12 @@ public sealed class EnvConfig
         Path.Combine(DataDir, "backups"));
 
     public string AiProvider => Get("AI_PROVIDER", "gemini").Trim().ToLowerInvariant();
+    public IReadOnlyList<string> AiFallbackChain =>
+        Get("AI_FALLBACK_CHAIN", "gemini,groq,openrouter,zai,ollama")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => s.ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     public string GeminiApiKey => Get("GEMINI_API_KEY");
     public string GeminiModel => Get("GEMINI_MODEL", "gemini-2.5-flash");
@@ -133,6 +139,26 @@ public sealed class EnvConfig
     public int GeminiRunDeadlineSeconds => GetInt("GEMINI_RUN_DEADLINE_SECONDS", 300);
     public int GeminiHeartbeatSeconds => GetInt("GEMINI_HEARTBEAT_SECONDS", 2);
     public int GeminiWatchdogTimeoutSeconds => GetInt("GEMINI_WATCHDOG_TIMEOUT_SECONDS", 30);
+
+    public string GroqApiKey => Get("GROQ_API_KEY");
+    public string GroqApiBaseUrl => Get("GROQ_API_BASE_URL", "https://api.groq.com/openai/v1").TrimEnd('/');
+    public string GroqModel => Get("GROQ_MODEL", "qwen-2.5-vl-72b-instruct");
+
+    public string OpenRouterApiKey => Get("OPENROUTER_API_KEY");
+    public string OpenRouterApiBaseUrl => Get("OPENROUTER_API_BASE_URL", "https://openrouter.ai/api/v1").TrimEnd('/');
+    public string OpenRouterModel => Get("OPENROUTER_MODEL", "qwen/qwen2.5-vl-32b-instruct:free");
+
+    public string ZaiApiKey => Get("ZAI_API_KEY");
+    public string ZaiApiBaseUrl => Get("ZAI_API_BASE_URL", "https://api.z.ai/api/paas/v4").TrimEnd('/');
+    public string ZaiModel => Get("ZAI_MODEL", "glm-4.6v-flash");
+
+    public string OllamaBaseUrl => Get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").TrimEnd('/');
+    public string OllamaModel => Get("OLLAMA_MODEL", "qwen2.5vl:7b");
+
+    public string LayaBaseUrl => Get("LAYA_BASE_URL", Get("LAYA_SERVE_URL", "http://127.0.0.1:8791")).TrimEnd('/');
+    public double LayaProbabilityThreshold => double.TryParse(Get("LAYA_PROBABILITY_THRESHOLD", "0.70"),
+        System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var th)
+        ? Math.Clamp(th, 0.05, 0.99) : 0.70;
 
     public string ModelApiKey => Get("MODEL_API_KEY");
     public string MuseApiBaseUrl => Get("MUSE_API_BASE_URL", "https://api.meta.ai/v1").TrimEnd('/');

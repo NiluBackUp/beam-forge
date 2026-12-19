@@ -54,7 +54,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("18. Component 5: Interpret-Instruction Guard, Detail-Line Fallback API & Next-Floor Auth", () => TestComponent5EndpointsAsync(rootDir)),
     ("19. Component 6: Structure Defaults Runtime Win, Lessons API & Confirmed History Clear", () => TestComponent6EndpointsAndDefaultsAsync(rootDir)),
     ("20. Optional Muse Provider: Switch, Schema Translation, Vision Probe, Fail-Fast, 429 Retry & Key Redaction", () => TestMuseProviderAdapterAsync(rootDir)),
-    ("21. Deterministic CV Geometry + Offline Windows OCR + Calibration Lock", () => TestDeterministicCvGeometryAsync(rootDir))
+    ("21. Deterministic CV Geometry + Offline Windows OCR + Calibration Lock", () => TestDeterministicCvGeometryAsync(rootDir)),
+    ("22. Free AI Semantic Layer, Fallback Chain, Crops, Count Sanity & Key Redaction", () => TestFreeAiSemanticAndFallbackAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -1665,6 +1666,99 @@ static async Task TestComponent5EndpointsAsync(string root)
     {
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestFreeAiSemanticAndFallbackAsync(string root)
+{
+    var fakeGroqKey = "grq-TEST-SECRET-123456";
+    var fakeOrKey = "or-TEST-SECRET-654321";
+    var fakeZaiKey = "zai-TEST-SECRET-abcdef";
+    var tmpEnv = Path.Combine(Path.GetTempPath(), $"bf_free_env_{Guid.NewGuid():N}.env");
+    File.WriteAllText(tmpEnv,
+        $"AI_PROVIDER=groq\nAI_FALLBACK_CHAIN=gemini,groq,openrouter,zai,ollama,muse\n" +
+        $"GEMINI_API_KEY=fake_gem_test_key_0001\nGEMINI_MODEL=gemini-3.5-flash-lite\nGROQ_API_KEY={fakeGroqKey}\n" +
+        $"OPENROUTER_API_KEY={fakeOrKey}\nZAI_API_KEY={fakeZaiKey}\n" +
+        $"OLLAMA_BASE_URL=http://127.0.0.1:11434\nOLLAMA_MODEL=qwen2.5vl:7b\n");
+    var env = new EnvConfig(root, tmpEnv);
+    try
+    {
+
+    // 1. Flash-not-Flash-Lite warning on Gemini VerifyModelAsync
+    var flashLiteHandler = new ScriptedGeminiHandler();
+    flashLiteHandler.Enqueue(HttpStatusCode.OK, """{"name":"models/gemini-3.5-flash-lite"}""");
+    var gemClient = new HttpGeminiClient(env, new HttpClient(flashLiteHandler));
+    var gemCheck = await gemClient.VerifyModelAsync();
+    Assert(gemCheck.Ok && gemCheck.Message.Contains("Flash-Lite", StringComparison.OrdinalIgnoreCase),
+        $"Expected Flash-Lite warning, got: {gemCheck.Message}");
+
+    // 2. Fallback chain order keeps Muse dormant when AI_PROVIDER != muse
+    var chain = AiProviderFactory.CreateFallbackChain(env);
+    Assert(chain.OrderedProviderNames[0] == "groq", "Primary provider must come first in chain");
+    Assert(!chain.OrderedProviderNames.Contains("muse"), "Muse must stay dormant in fallback chain when AI_PROVIDER != muse");
+    Assert(chain.OrderedProviderNames.Contains("ollama"), "Ollama offline fallback must be present in chain");
+
+    // 3. Fallback logs every 429 transition & succeeds on next provider without leaking keys
+    var fallbackEvents = new List<FallbackEvent>();
+    var p1Handler = new ScriptedGeminiHandler();
+    p1Handler.Enqueue(HttpStatusCode.TooManyRequests, $"{{\"error\":\"rate limit {fakeGroqKey}\"}}");
+    p1Handler.Enqueue(HttpStatusCode.TooManyRequests, $"{{\"error\":\"rate limit {fakeGroqKey}\"}}");
+    p1Handler.Enqueue(HttpStatusCode.TooManyRequests, $"{{\"error\":\"rate limit {fakeGroqKey}\"}}");
+    var p2Handler = new ScriptedGeminiHandler();
+    p2Handler.Enqueue(HttpStatusCode.OK, """{"choices":[{"message":{"content":"[{\"scope\":\"project\",\"target\":\"walls\",\"parameter\":\"exteriorThicknessIn\",\"oldValue\":10,\"newValue\":9}]"}}]}""");
+    var groq = OpenAiCompatibleFreeProvider.CreateGroq(env, new HttpClient(p1Handler));
+    var or = OpenAiCompatibleFreeProvider.CreateOpenRouter(env, new HttpClient(p2Handler));
+    var fbChain = new FallbackProviderChain([groq, or], ev => fallbackEvents.Add(ev));
+    var patchJson = await fbChain.InterpretInstructionAsync("make ext wall 9in", new JsonObject(), CancellationToken.None);
+    Assert(patchJson.Contains("exteriorThicknessIn"), "Fallback provider should return valid patch JSON");
+    Assert(fallbackEvents.Count == 1 && fallbackEvents[0].FailedProvider == "groq" && fallbackEvents[0].NextProvider == "openrouter",
+        "Fallback event must record groq -> openrouter transition");
+    Assert(!fallbackEvents[0].Reason.Contains(fakeGroqKey), "Fallback log must NEVER contain API keys");
+    Assert(fbChain.ActiveProvider == "openrouter", "ActiveProvider must update to succeeding fallback");
+
+    // 4. Semantic layer locks coordinates to CV geometry & ignores hallucinated IDs
+    var cv = new CandidatePlanGeometry(
+        "Ground Floor", 709, 1050, 14, 164, 16.5,
+        [new CandidateWall("CV-WL-E01", "H", new(0.58, 1.48), new(9.85, 1.48), 22, 16.0, "external", 0.95, new(14, 177, 176, 199), 0.9, "cv")],
+        [new CandidateColumn("CV-COL-01", "corner_junction", new(0.58, 1.48), 15, 15, 0.95, new(14, 177, 36, 199), "cv")],
+        [new CandidateOpening("CV-WN-01", "window", "CV-WL-E01", new(3.94, 1.48), 58, 0.95, new(39, 180, 119, 194), false, "blue")],
+        [],
+        [new OcrToken("Study", "Study", "room_label", new(5.2, 8.1), new(82, 291, 117, 305), 0.85)],
+        []);
+    var semJson = """
+    {"constructionSystem":"masonry-concrete","wallNotes":["15in ext"],"walls":[{"candidateId":"CV-WL-E01","kind":"external","bfCode":"W1","isStructural":true,"confidence":0.97,"reason":"perimeter"},{"candidateId":"GHOST-WL-99","kind":"external","bfCode":"W1","isStructural":true,"confidence":0.99,"reason":"hallucinated"}],"openings":[{"candidateId":"CV-WN-01","bfCode":"WIN1","roomAssignment":"Study","confidence":0.96,"reason":"north glazing"}],"rooms":[{"roomId":"RM-1","name":"Study","roomType":"study","confidence":0.95,"evidence":"OCR Study"}],"inferredBeams":[{"id":"BM-1","fromColumnId":"CV-COL-01","toColumnId":"GHOST-COL-99","reason":"bad"}]}
+    """;
+    var (sem, semErrs) = SemanticClassificationLayer.TryParseClassification(semJson, "groq", "qwen");
+    Assert(sem is not null && semErrs.Count == 0, "Semantic classification parse must succeed");
+    var merged = SemanticClassificationLayer.ApplyToLockedGeometry(cv, sem!);
+    Assert(merged.Walls.Count == 1 && merged.Walls[0].StartFt == cv.Walls[0].StartFt && merged.Walls[0].EndFt == cv.Walls[0].EndFt,
+        "Semantic layer MUST preserve exact CV coordinates and drop hallucinated IDs");
+    Assert(merged.Beams.Count == 0, "Inferred beams referencing non-existent ghost columns must be dropped");
+    Assert(merged.Openings[0].BfCode == "WIN1", "Semantic opening label should apply cleanly");
+
+    // 5. Overlapping crop planner & merge/dedup
+    var tiles = CropTilePlanner.PlanOverlappingTiles(709, 1050, 2, 2, 0.20);
+    Assert(tiles.Count == 4 && tiles[0].Width > 709 / 2, "Tiles must overlap by 20%");
+    var tf = new PlanTransform(16.5, new Point2D(14, 164), new ImageBoundsPx(709, 1050));
+    var mergedTiles = CropTilePlanner.MergeAndDeduplicate([cv, cv], "Ground Floor", 709, 1050, tf);
+    Assert(mergedTiles.Walls.Count == 1 && mergedTiles.Columns.Count == 1 && mergedTiles.Openings.Count == 1,
+        "Duplicate candidates across overlapping crops must dedup to 1 each");
+
+    // 6. Count sanity validator rejects low-count results (e.g. 8/26 walls)
+    var lowExt = new FloorExtraction { FloorName = "Low" };
+    for (int i = 0; i < 8; i++)
+        lowExt.Walls.Add(new ExtractedWall($"W{i}", "W1", "external", new(0, i), new(10, i), 10, 10, true, "W1", 0.5, "weak"));
+    var sanity = CountSanityValidator.Check(lowExt, cvBaseline: null, minWalls: 12);
+    Assert(!sanity.Ok && sanity.Errors.Any(e => e.Contains("LOW_WALL_COUNT")), "Count sanity must catch low wall count");
+
+    // 7. Key redaction check for free providers
+    var redacted = AiSecretRedactor.Redact($"boom {fakeGroqKey} {fakeOrKey} {fakeZaiKey}", fakeGroqKey, fakeOrKey, fakeZaiKey);
+    Assert(!redacted.Contains(fakeGroqKey) && !redacted.Contains(fakeOrKey) && !redacted.Contains(fakeZaiKey),
+        "Redactor must scrub all free provider API keys");
+    }
+    finally
+    {
+        try { File.Delete(tmpEnv); } catch { }
     }
 }
 

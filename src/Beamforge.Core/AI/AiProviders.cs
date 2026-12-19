@@ -105,17 +105,56 @@ public static class AiSecretRedactor
 
 public static class AiProviderFactory
 {
-    public static IGeminiClient Create(EnvConfig env, HttpClient? httpClient = null)
+    public static IGeminiClient Create(EnvConfig env, HttpClient? httpClient = null) =>
+        CreateByName(env.AiProvider, env, httpClient);
+
+    public static IGeminiClient CreateByName(string providerName, EnvConfig env, HttpClient? httpClient = null)
     {
-        var provider = env.AiProvider;
-        return provider switch
+        var p = (providerName ?? "gemini").Trim().ToLowerInvariant();
+        return p switch
         {
             "" or "gemini" => new HttpGeminiClient(env, httpClient),
-            "muse" => new HttpMuseClient(env, httpClient),
+            "groq" => OpenAiCompatibleFreeProvider.CreateGroq(env, httpClient),
+            "openrouter" => OpenAiCompatibleFreeProvider.CreateOpenRouter(env, httpClient),
+            "zai" => OpenAiCompatibleFreeProvider.CreateZai(env, httpClient),
+            "ollama" => OpenAiCompatibleFreeProvider.CreateOllama(env, httpClient),
+            "muse" => new HttpMuseClient(env, httpClient), // dormant unless explicitly selected
             _ => throw new InvalidOperationException(
-                $"Unsupported AI_PROVIDER='{provider}'. Expected 'gemini' or 'muse' in .env.")
+                $"Unsupported AI_PROVIDER='{p}'. Expected one of: gemini, groq, openrouter, zai, ollama, muse.")
         };
     }
+
+    public static FallbackProviderChain CreateFallbackChain(
+        EnvConfig env,
+        HttpClient? httpClient = null,
+        Action<FallbackEvent>? onFallback = null)
+    {
+        var ordered = new List<string>();
+        var primary = string.IsNullOrWhiteSpace(env.AiProvider) ? "gemini" : env.AiProvider.Trim().ToLowerInvariant();
+        ordered.Add(primary);
+        foreach (var item in env.AiFallbackChain)
+        {
+            // Keep Muse dormant in automatic fallback unless user explicitly selected AI_PROVIDER=muse
+            if (item == "muse" && primary != "muse") continue;
+            if (!ordered.Contains(item, StringComparer.OrdinalIgnoreCase))
+                ordered.Add(item);
+        }
+        var providers = ordered
+            .Select(name => (IExtractionProvider)CreateByName(name, env, httpClient))
+            .ToList();
+        return new FallbackProviderChain(providers, onFallback);
+    }
+
+    public static bool IsProviderConfigured(string name, EnvConfig env) => name.ToLowerInvariant() switch
+    {
+        "gemini" => !string.IsNullOrWhiteSpace(env.GeminiApiKey),
+        "groq" => !string.IsNullOrWhiteSpace(env.GroqApiKey),
+        "openrouter" => !string.IsNullOrWhiteSpace(env.OpenRouterApiKey),
+        "zai" => !string.IsNullOrWhiteSpace(env.ZaiApiKey),
+        "ollama" => !string.IsNullOrWhiteSpace(env.OllamaBaseUrl),
+        "muse" => !string.IsNullOrWhiteSpace(env.ModelApiKey),
+        _ => false
+    };
 }
 
 /// <summary>
