@@ -3,11 +3,11 @@
 Revit 2024 Model Builder executed inside Revit API ExternalEvent context.
 Builds in named transactions per element group so one group failure never rolls back an entire floor.
 """
+import math
 from beamforge import family_loader, shared_params
 
 try:
     import clr
-    import math
     from System.Collections.Generic import List
     from Autodesk.Revit.DB import (
         Arc,
@@ -1059,3 +1059,77 @@ def _layer_name(doc, geom_obj, layer_cache):
     except Exception:
         pass
     return "0"
+
+
+def check_exterior_verify_gate(built_ids, approved_elements):
+    """Verify W1 exterior walls and C1 columns built cleanly before placing W2 interior partitions."""
+    built_set = set(built_ids or [])
+    missing = []
+    for el in approved_elements or []:
+        cat = (el.get("category") or "").lower()
+        geom = el.get("geometry") or {}
+        is_ext_wall = (cat == "wall" and (geom.get("kind") or "").lower() == "external")
+        if is_ext_wall or cat == "column":
+            if el.get("id") not in built_set:
+                missing.append(el.get("id"))
+    return {"ok": len(missing) == 0, "missingExteriorOrColumns": missing}
+
+
+def verify_readback_records(approved_elements, readback_elements, loc_tol_in=0.5):
+    """Compare read-back Revit elements against approved extraction; return mismatch list."""
+    approved_map = dict((e.get("id"), e) for e in (approved_elements or []) if e.get("id"))
+    actual_map = dict((e.get("id"), e) for e in (readback_elements or []) if e.get("id"))
+    mismatches = []
+
+    for bf_id, exp in approved_map.items():
+        if bf_id not in actual_map:
+            mismatches.append({"bfId": bf_id, "kind": "missing", "message": "Missing in Revit read-back."})
+            continue
+        act = actual_map[bf_id]
+        if (act.get("bfCode") or "") != (exp.get("bfCode") or ""):
+            mismatches.append({
+                "bfId": bf_id,
+                "kind": "type_mismatch",
+                "expected": exp.get("bfCode"),
+                "actual": act.get("bfCode"),
+            })
+        ec = (exp.get("geometry") or {}).get("centerFt") or (exp.get("geometry") or {}).get("startFt")
+        ac = (act.get("geometry") or {}).get("centerFt") or (act.get("geometry") or {}).get("startFt")
+        if ec and ac:
+            dist_in = math.hypot(float(ac.get("x", 0)) - float(ec.get("x", 0)), float(ac.get("y", 0)) - float(ec.get("y", 0))) * 12.0
+            if dist_in > float(loc_tol_in):
+                mismatches.append({
+                    "bfId": bf_id,
+                    "kind": "location_drift",
+                    "driftIn": round(dist_in, 3),
+                })
+
+    for bf_id in actual_map:
+        if bf_id not in approved_map:
+            mismatches.append({"bfId": bf_id, "kind": "extra", "message": "Present in Revit but not in approved extraction."})
+
+    return {"ok": len(mismatches) == 0, "mismatches": mismatches}
+
+
+def plan_copy_to_next_floor(prev_floor_elements, next_floor_name, next_elev_ft, next_floor_ht_ft):
+    """Copy aligned W1 exterior walls and C1 columns up to the next floor (interior W2 comes from new plan)."""
+    copied = []
+    for el in prev_floor_elements or []:
+        cat = (el.get("category") or "").lower()
+        geom = dict(el.get("geometry") or {})
+        parms = dict(el.get("parameters") or {})
+        is_ext_wall = (cat == "wall" and (geom.get("kind") or "").lower() == "external")
+        if not (is_ext_wall or cat == "column"):
+            continue
+        geom["baseElevationFt"] = float(next_elev_ft)
+        geom["topElevationFt"] = float(next_elev_ft) + float(next_floor_ht_ft)
+        parms["heightFt"] = float(next_floor_ht_ft)
+        copied.append({
+            "sourceBfId": el.get("id"),
+            "bfCode": el.get("bfCode"),
+            "category": cat,
+            "targetFloor": next_floor_name,
+            "geometry": geom,
+            "parameters": parms,
+        })
+    return copied
