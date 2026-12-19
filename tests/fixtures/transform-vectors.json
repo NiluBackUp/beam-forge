@@ -1,0 +1,45 @@
+{
+  "$comment": "Shared test vectors verifying exact forward/inverse parity across PlanTransform.cs, transform.js, and transform.py.",
+  "cases": [
+    {
+      "name": "ground-floor-rot0-noyflip",
+      "pixelsPerFoot": 16.5,
+      "originPx": { "x": 14.0, "y": 164.0 },
+      "imageSizePx": { "width": 709, "height": 1050 },
+      "rotationDeg": 0.0,
+      "flipY": false,
+      "imagePx": { "x": 179.0, "y": 329.0 },
+      "expectedWorldFt": { "x": 10.0, "y": 10.0 }
+    },
+    {
+      "name": "ground-floor-rot0-flipy",
+      "pixelsPerFoot": 16.5,
+      "originPx": { "x": 14.0, "y": 164.0 },
+      "imageSizePx": { "width": 709, "height": 1050 },
+      "rotationDeg": 0.0,
+      "flipY": true,
+      "imagePx": { "x": 179.0, "y": 329.0 },
+      "expectedWorldFt": { "x": 10.0, "y": -10.0 }
+    },
+    {
+      "name": "plan-rot90-noyflip",
+      "pixelsPerFoot": 20.0,
+      "originPx": { "x": 100.0, "y": 200.0 },
+      "imageSizePx": { "width": 800, "height": 600 },
+      "rotationDeg": 90.0,
+      "flipY": false,
+      "imagePx": { "x": 140.0, "y": 260.0 },
+      "expectedWorldFt": { "x": 3.0, "y": -2.0 }
+    },
+    {
+      "name": "plan-rot90-flipy",
+      "pixelsPerFoot": 20.0,
+      "originPx": { "x": 100.0, "y": 200.0 },
+      "imageSizePx": { "width": 800, "height": 600 },
+      "rotationDeg": 90.0,
+      "flipY": true,
+      "imagePx": { "x": 140.0, "y": 260.0 },
+      "expectedWorldFt": { "x": -3.0, "y": -2.0 }
+    }
+  ]
+}
