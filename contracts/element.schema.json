@@ -28,6 +28,7 @@
         "slab",
         "door",
         "window",
+        "opening",
         "stair",
         "ceiling",
         "room",

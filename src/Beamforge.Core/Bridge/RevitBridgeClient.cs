@@ -43,7 +43,7 @@ public sealed record BridgeSyncResponse(
 /// </summary>
 public sealed class RevitBridgeClient(EnvConfig env, HttpClient? httpClient = null)
 {
-    private readonly HttpClient _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+    private readonly HttpClient _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
 
     public string BaseUrl => $"http://{env.PyRevitRoutesHost}:{env.PyRevitRoutesPort}";
 
@@ -51,9 +51,11 @@ public sealed class RevitBridgeClient(EnvConfig env, HttpClient? httpClient = nu
     {
         try
         {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
             using var req = CreateRequest(HttpMethod.Get, "/beamforge/health");
-            using var resp = await _http.SendAsync(req, ct);
-            var body = await resp.Content.ReadAsStringAsync(ct);
+            using var resp = await _http.SendAsync(req, cts.Token);
+            var body = await resp.Content.ReadAsStringAsync(cts.Token);
             if (!resp.IsSuccessStatusCode)
                 return new BridgeHealthResult(false, null, false, null, $"Bridge returned HTTP {(int)resp.StatusCode}: {body}");
 
@@ -112,6 +114,24 @@ public sealed class RevitBridgeClient(EnvConfig env, HttpClient? httpClient = nu
         }
         return JsonSerializer.Deserialize<BridgeSyncResponse>(body, JsonDefaults.Options)
             ?? new BridgeSyncResponse(false, [], [], "Empty sync response");
+    }
+
+    public async Task<(bool Ok, string? Json, string? Error)> ExtractCadEntitiesAsync(string filePath, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, "/beamforge/cad/extract");
+            req.Content = new StringContent(JsonSerializer.Serialize(new { filePath }, JsonDefaults.Options), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return (false, null, $"Bridge HTTP {(int)resp.StatusCode}: {body}");
+            return (true, body, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, null, ex.Message);
+        }
     }
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)

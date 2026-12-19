@@ -103,7 +103,7 @@
         "properties": {
           "bfId": { "type": "string" },
           "bfCode": { "type": "string" },
-          "kind": { "type": "string", "enum": ["door", "window"] },
+          "kind": { "type": "string", "enum": ["door", "window", "opening"] },
           "tag": { "type": "string" },
           "hostWallBfId": { "type": "string" },
           "centerFt": { "$ref": "#/$defs/point2d" },

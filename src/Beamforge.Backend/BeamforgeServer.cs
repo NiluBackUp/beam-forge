@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Beamforge.Core.AI;
 using Beamforge.Core.Bridge;
+using Beamforge.Core.Cad;
 using Beamforge.Core.Configuration;
 using Beamforge.Core.Dynamo;
 using Beamforge.Core.EnvironmentCheck;
@@ -304,6 +305,30 @@ public static class BeamforgeServer
                 return Results.Created($"/api/floors/{floor.Id}/plans", new { renderedFromPdf = true, pages = createdPlans });
             }
 
+            if (AutoCadPlanParser.IsAutoCadExtension(fileName))
+            {
+                if (AutoCadPlanParser.IsAppleDiskImage(bytes))
+                {
+                    return Results.BadRequest(new { error = "Only AutoCAD DWG/DXF CAD files, PDFs, or plan images are supported; this .dmg is not an AutoCAD drawing." });
+                }
+
+                var cadExt = Path.GetExtension(fileName).ToLowerInvariant();
+                var cadBlob = ctx.Blobs.PutBytes(bytes, cadExt);
+                var cadMime = cadExt == ".dxf" ? "image/vnd.dxf" : "application/acad";
+                var cadPlan = ctx.Repo.CreatePlanFile(floor.ProjectId, floor.Id, fileName, cadBlob, cadMime, 1);
+
+                if (AutoCadPlanParser.IsAsciiDxf(bytes))
+                {
+                    var parsed = AutoCadPlanParser.ParseAsciiDxf(bytes, cadExt.TrimStart('.'));
+                    var extPreview = AutoCadPlanParser.BuildExtractionFromCad(parsed, floor.Name, floor.FloorHeightFt);
+                    var pngBytes = AutoCadPlanParser.RenderCadPreviewPng(extPreview);
+                    var previewBlob = ctx.Blobs.PutBytes(pngBytes, ".png");
+                    ctx.Repo.SetSetting($"planPreview.{cadPlan.Id}", previewBlob.RelativePath);
+                }
+
+                return Results.Created($"/api/plans/{cadPlan.Id}", new { renderedFromPdf = false, cadPlan = true, plan = cadPlan, pages = new[] { cadPlan } });
+            }
+
             var ext = Path.GetExtension(fileName);
             var blob = ctx.Blobs.PutBytes(bytes, string.IsNullOrEmpty(ext) ? ".webp" : ext);
             var plan = ctx.Repo.CreatePlanFile(floor.ProjectId, floor.Id, fileName, blob, mimeType, 1);
@@ -317,13 +342,26 @@ public static class BeamforgeServer
         {
             var plan = ctx.Repo.GetPlanFile(planId);
             if (plan is null) return Results.NotFound();
+
+            var previewJson = ctx.Repo.GetSettingJson($"planPreview.{planId}");
+            if (!string.IsNullOrWhiteSpace(previewJson))
+            {
+                var rel = JsonSerializer.Deserialize<string>(previewJson);
+                if (!string.IsNullOrWhiteSpace(rel))
+                {
+                    var previewFull = ctx.Blobs.ResolveFullPath(rel);
+                    if (File.Exists(previewFull))
+                        return Results.File(previewFull, "image/png");
+                }
+            }
+
             var fullPath = ctx.Blobs.ResolveFullPath(plan.BlobPath);
             if (!File.Exists(fullPath)) return Results.NotFound();
             return Results.File(fullPath, plan.MimeType);
         });
 
-        // --- Three-Pass AI Extraction ---
-        api.MapPost("/plans/{planId}/extract", async (string planId, BeamforgeAppContext ctx, CancellationToken ct) =>
+        // --- Three-Pass AI Extraction (or Vector CAD Extraction for DWG/DXF/DMG) ---
+        api.MapPost("/plans/{planId}/extract", async (string planId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
         {
             var plan = ctx.Repo.GetPlanFile(planId);
             if (plan is null) return Results.NotFound(new { error = "Plan file not found" });
@@ -331,10 +369,68 @@ public static class BeamforgeServer
 
             var floor = ctx.Repo.GetFloor(plan.FloorId)!;
             var project = ctx.Repo.GetProject(plan.ProjectId)!;
-            var fullPath = ctx.Blobs.ResolveFullPath(plan.BlobPath);
-            var imageBytes = await File.ReadAllBytesAsync(fullPath, ct);
+            var force = req.Query["force"].ToString().Equals("true", StringComparison.OrdinalIgnoreCase);
 
-            var bundle = await ctx.Pipeline.RunThreePassVerificationAsync(plan, imageBytes, floor, project, ct);
+            // Reuse approved compact plan context cache immediately unless ?force=true is requested
+            if (!force)
+            {
+                var cached = ctx.Pipeline.ContextCache.TryLoadApproved(plan.BlobSha256);
+                if (cached is not null)
+                {
+                    var cachedBundle = ctx.Pipeline.RunFromCachedApprovedContext(plan, cached, floor, project);
+                    if (AutoCadPlanParser.IsAutoCadExtension(plan.OriginalName))
+                    {
+                        var cachedPreviewPng = AutoCadPlanParser.RenderCadPreviewPng(cachedBundle.Extraction);
+                        var cachedPreviewBlob = ctx.Blobs.PutBytes(cachedPreviewPng, ".png");
+                        ctx.Repo.SetSetting($"planPreview.{plan.Id}", cachedPreviewBlob.RelativePath);
+                    }
+                    var cachedElements = ctx.Repo.ListElementsForFloor(floor.Id);
+                    return Results.Ok(new { verification = cachedBundle, elements = cachedElements, fromCache = true });
+                }
+            }
+
+            var fullPath = ctx.Blobs.ResolveFullPath(plan.BlobPath);
+            var fileBytes = await File.ReadAllBytesAsync(fullPath, ct);
+
+            if (AutoCadPlanParser.IsAutoCadExtension(plan.OriginalName))
+            {
+                var defaults = ctx.Parameters.ResolveForFloor(ctx.Repo, project, floor);
+                ParsedCadDrawing parsedCad;
+                var cadExt = Path.GetExtension(plan.OriginalName).TrimStart('.').ToLowerInvariant();
+
+                if (AutoCadPlanParser.IsAsciiDxf(fileBytes))
+                {
+                    parsedCad = AutoCadPlanParser.ParseAsciiDxf(fileBytes, cadExt);
+                }
+                else if (AutoCadPlanParser.IsBinaryDwgHeader(fileBytes))
+                {
+                    var (cadOk, bridgeJson, bridgeErr) = await ctx.Bridge.ExtractCadEntitiesAsync(fullPath, ct);
+                    if (!cadOk || string.IsNullOrWhiteSpace(bridgeJson))
+                    {
+                        return Results.UnprocessableEntity(new
+                        {
+                            error = $"Binary DWG extraction failed via Revit 2024 bridge: {bridgeErr ?? "empty response"}"
+                        });
+                    }
+                    parsedCad = AutoCadPlanParser.ParseFromBridgeJson(bridgeJson, cadExt);
+                }
+                else
+                {
+                    return Results.BadRequest(new { error = "File is not a recognized AutoCAD DWG or DXF drawing." });
+                }
+
+                var cadExtResult = AutoCadPlanParser.BuildExtractionFromCad(parsedCad, floor.Name, floor.FloorHeightFt, defaults);
+                var cadBundle = ctx.Pipeline.RunCadExtractionVerification(plan, cadExtResult, floor, project);
+
+                var previewPng = AutoCadPlanParser.RenderCadPreviewPng(cadBundle.Extraction);
+                var previewBlob = ctx.Blobs.PutBytes(previewPng, ".png");
+                ctx.Repo.SetSetting($"planPreview.{plan.Id}", previewBlob.RelativePath);
+
+                var cadElements = ctx.Repo.ListElementsForFloor(floor.Id);
+                return Results.Ok(new { verification = cadBundle, elements = cadElements });
+            }
+
+            var bundle = await ctx.Pipeline.RunThreePassVerificationAsync(plan, fileBytes, floor, project, ct);
             var elements = ctx.Repo.ListElementsForFloor(floor.Id);
             return Results.Ok(new { verification = bundle, elements });
         });
@@ -460,11 +556,38 @@ public static class BeamforgeServer
                 return Results.BadRequest(new { error = "Cannot approve an empty floor with no extracted or placed elements." });
 
             var approvedCount = ctx.Repo.ApproveFloorElements(floorId);
-            foreach (var p in ctx.Repo.ListPlanFilesForFloor(floorId))
+            var floorPlans = ctx.Repo.ListPlanFilesForFloor(floorId);
+            foreach (var p in floorPlans)
             {
                 ctx.Repo.UpdateExtractionStatus(p.Id, "approved");
             }
-            return Results.Ok(new { floorId, approvedCount, totalElements = elements.Count });
+
+            bool contextCached = false;
+            var latestPlan = floorPlans.FirstOrDefault();
+            if (latestPlan is not null && !string.IsNullOrWhiteSpace(latestPlan.BlobSha256))
+            {
+                ScaleInfo? scale = null;
+                var pass1 = ctx.Repo.ListExtractions(latestPlan.Id).FirstOrDefault(x => x.PassNumber == 1);
+                if (pass1 is not null && !string.IsNullOrWhiteSpace(pass1.ResultJson))
+                {
+                    try
+                    {
+                        scale = JsonSerializer.Deserialize<FloorExtraction>(pass1.ResultJson, JsonDefaults.Options)?.Scale;
+                    }
+                    catch { }
+                }
+
+                var updatedElements = ctx.Repo.ListElementsForFloor(floorId);
+                contextCached = ctx.Pipeline.ContextCache.SaveFromElements(
+                    latestPlan.BlobSha256,
+                    floor.Name,
+                    floor.FloorHeightFt,
+                    updatedElements,
+                    scale,
+                    approved: true) is not null;
+            }
+
+            return Results.Ok(new { floorId, approvedCount, totalElements = elements.Count, contextCached });
         });
 
         // --- Build Approved Floor (Generates .dyn + sends bridge job) ---
@@ -688,6 +811,8 @@ public static class BeamforgeServer
         ".png" => "image/png",
         ".jpg" or ".jpeg" => "image/jpeg",
         ".pdf" => "application/pdf",
+        ".dwg" or ".dmg" => "application/acad",
+        ".dxf" => "image/vnd.dxf",
         _ => "application/octet-stream"
     };
 

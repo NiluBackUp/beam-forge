@@ -15,9 +15,24 @@ public static class GeometryValidator
     public static List<ValidationIssue> Validate(FloorExtraction plan, double floorHeightFt = 10.0, double slabThicknessIn = 5.0)
     {
         var issues = new List<ValidationIssue>();
-        var wallsById = plan.Walls.ToDictionary(w => w.BfId, StringComparer.OrdinalIgnoreCase);
-        var colsById = plan.Columns.ToDictionary(c => c.BfId, StringComparer.OrdinalIgnoreCase);
-        var roomsById = plan.Rooms.ToDictionary(r => r.BfId, StringComparer.OrdinalIgnoreCase);
+        var wallsById = new Dictionary<string, ExtractedWall>(StringComparer.OrdinalIgnoreCase);
+        foreach (var w in plan.Walls)
+        {
+            if (!string.IsNullOrWhiteSpace(w.BfId))
+                wallsById.TryAdd(w.BfId, w);
+        }
+        var colsById = new Dictionary<string, ExtractedColumn>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in plan.Columns)
+        {
+            if (!string.IsNullOrWhiteSpace(c.BfId))
+                colsById.TryAdd(c.BfId, c);
+        }
+        var roomsById = new Dictionary<string, ExtractedRoom>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in plan.Rooms)
+        {
+            if (!string.IsNullOrWhiteSpace(r.BfId))
+                roomsById.TryAdd(r.BfId, r);
+        }
 
         // 1. Scale check
         if (plan.Scale.PixelsPerFoot <= 0)
@@ -26,7 +41,7 @@ public static class GeometryValidator
         }
 
         // 2. Wall lengths and exterior loop closure
-        var exteriorWalls = plan.Walls.Where(w => w.Kind.Equals("external", StringComparison.OrdinalIgnoreCase)).ToList();
+        var exteriorWalls = plan.Walls.Where(w => string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var w in plan.Walls)
         {
             var len = Distance(w.StartFt, w.EndFt);
@@ -72,7 +87,7 @@ public static class GeometryValidator
         // 3. Openings hosted on walls + sill/lintel checks
         foreach (var op in plan.Openings)
         {
-            if (!wallsById.TryGetValue(op.HostWallBfId, out var host))
+            if (string.IsNullOrWhiteSpace(op.HostWallBfId) || !wallsById.TryGetValue(op.HostWallBfId, out var host))
             {
                 issues.Add(new("OPENING_UNHOSTED", "error", op.Kind, op.BfId,
                     $"Opening {op.BfId} ({op.BfCode}) references missing host wall '{op.HostWallBfId}'."));
@@ -111,8 +126,8 @@ public static class GeometryValidator
         {
             var nearWall = plan.Walls.Any(w => PointToSegmentDistance(col.CenterFt, w.StartFt, w.EndFt, out _) <= 1.5);
             var nearGrid = plan.Grids.Any(g =>
-                (g.Axis.Equals("X", StringComparison.OrdinalIgnoreCase) && Math.Abs(col.CenterFt.X - g.PositionFt) <= 0.75) ||
-                (g.Axis.Equals("Y", StringComparison.OrdinalIgnoreCase) && Math.Abs(col.CenterFt.Y - g.PositionFt) <= 0.75));
+                (string.Equals(g.Axis, "X", StringComparison.OrdinalIgnoreCase) && Math.Abs(col.CenterFt.X - g.PositionFt) <= 0.75) ||
+                (string.Equals(g.Axis, "Y", StringComparison.OrdinalIgnoreCase) && Math.Abs(col.CenterFt.Y - g.PositionFt) <= 0.75));
             if (plan.Walls.Count > 0 && !nearWall && !nearGrid)
             {
                 issues.Add(new("COLUMN_OFF_GRID_OR_WALL", "warning", "column", col.BfId,
@@ -188,10 +203,10 @@ public static class GeometryValidator
         }
 
         // 8. Furniture & fixtures inside assigned room + clear of door swing zones
-        var doorList = plan.Openings.Where(o => o.Kind.Equals("door", StringComparison.OrdinalIgnoreCase)).ToList();
+        var doorList = plan.Openings.Where(o => string.Equals(o.Kind, "door", StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var item in plan.Furniture.Concat(plan.Fixtures))
         {
-            if (!roomsById.TryGetValue(item.RoomBfId, out var room))
+            if (string.IsNullOrWhiteSpace(item.RoomBfId) || !roomsById.TryGetValue(item.RoomBfId, out var room))
             {
                 issues.Add(new("ITEM_MISSING_ROOM", "warning", "furniture", item.BfId,
                     $"{item.ItemType} ({item.BfId}) references unknown room '{item.RoomBfId}'."));
@@ -222,7 +237,8 @@ public static class GeometryValidator
         {
             if (i == selfIdx) continue;
             if (Distance(pt, walls[i].StartFt) <= EndpointSnapToleranceFt ||
-                Distance(pt, walls[i].EndFt) <= EndpointSnapToleranceFt)
+                Distance(pt, walls[i].EndFt) <= EndpointSnapToleranceFt ||
+                PointToSegmentDistance(pt, walls[i].StartFt, walls[i].EndFt, out _) <= EndpointSnapToleranceFt)
             {
                 return true;
             }

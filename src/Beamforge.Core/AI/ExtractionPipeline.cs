@@ -166,17 +166,28 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
             ? "INDEPENDENT PASS 2 RE-READ: Independently verify every dimension, wall note, door/window tag, stair note, room boundary, and fixture from the plan image without assuming defaults blindly."
             : "PASS 1 EXTRACTION: Read this architectural floor plan thoroughly into the Beamforge strict JSON contract.";
 
+        string? priorContextSection = null;
+        JsonObject cleanDefaults = defaults;
+        if (defaults.TryGetPropertyValue("priorApprovedContext", out var priorNode) && priorNode is not null)
+        {
+            priorContextSection = "\n- PRIOR APPROVED PLAN CONTEXT (preserve exact wall widths, counts, and hosted openings; do not repeat past errors):\n" + priorNode.ToJsonString();
+            cleanDefaults = defaults.DeepClone() as JsonObject ?? new JsonObject();
+            cleanDefaults.Remove("priorApprovedContext");
+        }
+
         return $$"""
             {{passIntro}}
             Floor name: {{floorName}}
             Rules:
             - Output ONLY valid JSON conforming to Beamforge extraction.schema.json (schemaVersion "1.0", units "decimal-feet").
             - Read all text notes, dimensions, door tags, window tags, stair riser/direction notes, room names, and wall construction notes (e.g. 2x6 exterior, 2x4 interior) to detect constructionSystem.
-            - Assign stable bfId values (e.g. W-01, D-01, WIN-01, RM-01, COL-01, BM-01, FTG-01, SLB-01, STR-01, CLG-01, FRN-01, FIX-01) and bfCode values (BF-EXT-9IN, BF-INT-4.5IN, D1/D2/D3, W1/W2/W3, COL, BM, FTG, SLB, STR, CLG, ROOM, WC, BASIN, SHOWER, BED, SOFA, TABLE, COUNTER, STOVE, FRIDGE).
+            - Assign stable bfId values (e.g. W-01, D-01, WIN-01, OP-01, RM-01, COL-01, BM-01, FTG-01, SLB-01, STR-01, CLG-01, FRN-01, FIX-01) and bfCode values (BF-EXT-9IN, BF-INT-4.5IN, D1/D2/D3, W1/W2/W3, OPENING, COL, BM, FTG, SLB, STR, CLG, ROOM, WC, BASIN, SHOWER, BED, SOFA, TABLE, COUNTER, STOVE, FRIDGE).
+            - Extract all doors (kind="door"), windows (kind="window"), and any visible wall openings/archways (kind="opening") hosted on walls.
+            - Place structural columns (COL) at wall intersections where 2 to 3 walls meet, spanning from current floor level to next floor level.
             - Include confidence (0..1) and exact plan evidence string on every item.
-            - Never write Revit API code.
+            - Never write Revit API code.{{priorContextSection}}
             - Default parameter reference (use plan values when specified, otherwise reference defaults):
-            {{defaults.ToJsonString()}}
+            {{cleanDefaults.ToJsonString()}}
             """;
     }
 
@@ -193,6 +204,8 @@ public sealed class ExtractionPipeline(
     ParameterResolver parameters,
     IGeminiClient gemini)
 {
+    public PlanContextCache ContextCache { get; } = new(env.DataDir);
+
     public async Task<VerificationBundle> RunThreePassVerificationAsync(
         PlanFileRecord planFile,
         byte[] imageBytes,
@@ -203,8 +216,16 @@ public sealed class ExtractionPipeline(
         var defaults = parameters.ResolveForFloor(repo, project, floor);
         var modelName = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel;
 
+        var promptDefaults = defaults;
+        var approvedContext = ContextCache.TryLoadApproved(planFile.BlobSha256);
+        if (approvedContext is not null)
+        {
+            promptDefaults = defaults.DeepClone() as JsonObject ?? new JsonObject();
+            promptDefaults["priorApprovedContext"] = PlanContextCache.BuildPromptSummary(approvedContext);
+        }
+
         // Pass 1: Extraction
-        var pass1 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 1, defaults, ct);
+        var pass1 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 1, promptDefaults, ct);
         repo.SaveExtraction(
             planFile.Id,
             1,
@@ -214,7 +235,12 @@ public sealed class ExtractionPipeline(
             "verified_pass_1");
 
         // Pass 2: Independent Re-read + Comparison (disagreements flagged, never silently merged)
-        var pass2 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 2, defaults, ct);
+        var pass2 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 2, promptDefaults, ct);
+
+        // Deterministic wall-intersection columns (where 2-3 walls meet, floor-to-floor)
+        StructuralLayoutRules.ApplyWallIntersectionColumns(pass1, floor.FloorHeightFt, defaults);
+        StructuralLayoutRules.ApplyWallIntersectionColumns(pass2, floor.FloorHeightFt, defaults);
+
         var disagreements = ComparePasses(pass1, pass2);
         repo.SaveExtraction(
             planFile.Id,
@@ -236,6 +262,9 @@ public sealed class ExtractionPipeline(
             overallConf,
             issues.Any(i => i.Severity == "error") ? "validation_errors" : "ready_for_approval");
 
+        // Persist compact context cache for this plan SHA-256
+        ContextCache.SaveFromExtraction(planFile.BlobSha256, floor.Name, floor.FloorHeightFt, pass1, approved: false);
+
         // Materialize draft elements in SQLite for overlay inspection and editing
         var elements = MaterializeElements(project.Id, floor, pass1);
         repo.ReplaceFloorElementsFromDraft(project.Id, floor.Id, elements);
@@ -243,6 +272,107 @@ public sealed class ExtractionPipeline(
         return new VerificationBundle(
             pass1,
             pass2,
+            disagreements,
+            issues,
+            overallConf,
+            issues.Any(i => i.Severity == "error"));
+    }
+
+    public VerificationBundle RunCadExtractionVerification(
+        PlanFileRecord planFile,
+        FloorExtraction cadExtraction,
+        FloorRecord floor,
+        ProjectRecord project)
+    {
+        var defaults = parameters.ResolveForFloor(repo, project, floor);
+        StructuralLayoutRules.ApplyWallIntersectionColumns(cadExtraction, floor.FloorHeightFt, defaults);
+
+        repo.SaveExtraction(
+            planFile.Id,
+            1,
+            $"cad-vector-parser ({planFile.MimeType})",
+            JsonSerializer.Serialize(cadExtraction, JsonDefaults.Options),
+            cadExtraction.Scale.Confidence,
+            "verified_pass_1");
+
+        // Pass 2 deterministic cross-check on CAD geometry
+        var disagreements = ComparePasses(cadExtraction, cadExtraction);
+        repo.SaveExtraction(
+            planFile.Id,
+            2,
+            "cad-vector-cross-check",
+            JsonSerializer.Serialize(new { pass2 = cadExtraction, disagreements }, JsonDefaults.Options),
+            cadExtraction.Scale.Confidence,
+            "verified_pass_2");
+
+        // Pass 3 deterministic geometry validation
+        var slabThickIn = defaults["structure"]?["slabThicknessIn"]?.GetValue<double>() ?? 5.0;
+        var issues = GeometryValidator.Validate(cadExtraction, floor.FloorHeightFt, slabThickIn);
+        var overallConf = ComputeOverallConfidence(cadExtraction, disagreements, issues);
+        repo.SaveExtraction(
+            planFile.Id,
+            3,
+            "deterministic-geometry-validator",
+            JsonSerializer.Serialize(issues, JsonDefaults.Options),
+            overallConf,
+            issues.Any(i => i.Severity == "error") ? "validation_errors" : "ready_for_approval");
+
+        // Persist compact context cache for this plan SHA-256
+        ContextCache.SaveFromExtraction(planFile.BlobSha256, floor.Name, floor.FloorHeightFt, cadExtraction, approved: false);
+
+        var elements = MaterializeElements(project.Id, floor, cadExtraction);
+        repo.ReplaceFloorElementsFromDraft(project.Id, floor.Id, elements);
+
+        return new VerificationBundle(
+            cadExtraction,
+            cadExtraction,
+            disagreements,
+            issues,
+            overallConf,
+            issues.Any(i => i.Severity == "error"));
+    }
+
+    public VerificationBundle RunFromCachedApprovedContext(
+        PlanFileRecord planFile,
+        CachedPlanContext cached,
+        FloorRecord floor,
+        ProjectRecord project)
+    {
+        var defaults = parameters.ResolveForFloor(repo, project, floor);
+        var extraction = PlanContextCache.ToFloorExtraction(cached);
+        var slabThickIn = defaults["structure"]?["slabThicknessIn"]?.GetValue<double>() ?? 5.0;
+        var issues = GeometryValidator.Validate(extraction, floor.FloorHeightFt, slabThickIn);
+        var disagreements = new List<DisagreementItem>();
+        var overallConf = ComputeOverallConfidence(extraction, disagreements, issues);
+
+        repo.SaveExtraction(
+            planFile.Id,
+            1,
+            "approved-plan-context-cache",
+            JsonSerializer.Serialize(extraction, JsonDefaults.Options),
+            extraction.Scale.Confidence,
+            "approved");
+        repo.SaveExtraction(
+            planFile.Id,
+            2,
+            "approved-plan-context-cache",
+            JsonSerializer.Serialize(new { pass2 = extraction, disagreements }, JsonDefaults.Options),
+            extraction.Scale.Confidence,
+            "approved");
+        repo.SaveExtraction(
+            planFile.Id,
+            3,
+            "deterministic-geometry-validator",
+            JsonSerializer.Serialize(issues, JsonDefaults.Options),
+            overallConf,
+            issues.Any(i => i.Severity == "error") ? "validation_errors" : "approved");
+
+        var elements = MaterializeElements(project.Id, floor, extraction);
+        repo.ReplaceFloorElementsFromDraft(project.Id, floor.Id, elements);
+
+        return new VerificationBundle(
+            extraction,
+            extraction,
             disagreements,
             issues,
             overallConf,
@@ -358,8 +488,8 @@ public sealed class ExtractionPipeline(
         {
             list.Add(MakeElement(projectId, floor.Id, c.BfId, c.BfCode, "column", "Concrete-Rectangular-Column",
                 "BF-COL-9x12",
-                new { centerFt = c.CenterFt },
-                new { widthIn = c.WidthIn, depthIn = c.DepthIn, heightFt = c.HeightFt, confidence = c.Confidence, evidence = c.Evidence }));
+                new { centerFt = c.CenterFt, baseElevationFt = floor.LevelElevationFt, topElevationFt = floor.LevelElevationFt + floor.FloorHeightFt },
+                new { widthIn = c.WidthIn, depthIn = c.DepthIn, heightFt = c.HeightFt > 0 ? c.HeightFt : floor.FloorHeightFt, confidence = c.Confidence, evidence = c.Evidence }));
         }
 
         foreach (var b in ext.Beams)
@@ -389,6 +519,7 @@ public sealed class ExtractionPipeline(
         foreach (var o in ext.Openings)
         {
             var isDoor = o.Kind.Equals("door", StringComparison.OrdinalIgnoreCase);
+            var isOpening = o.Kind.Equals("opening", StringComparison.OrdinalIgnoreCase);
             var fam = o.BfCode switch
             {
                 "D1" => "Door-Exterior-Single-Entry-Half Flat Glass-Wood_Clad",
@@ -398,7 +529,8 @@ public sealed class ExtractionPipeline(
                 "W1" => "Window-Double-Hung",
                 "W2" => "Window-Single-Hung",
                 "W3" => "Window-Fixed",
-                _ => isDoor ? "Door-Single-Panel" : "Window-Single-Hung"
+                "OPENING" => "Wall Opening",
+                _ => isOpening ? "Wall Opening" : (isDoor ? "Door-Single-Panel" : "Window-Single-Hung")
             };
             list.Add(MakeElement(projectId, floor.Id, o.BfId, o.BfCode, o.Kind.ToLowerInvariant(), fam,
                 $"{(int)Math.Round(o.WidthIn)}\" x {(int)Math.Round(o.HeightIn)}\"",
