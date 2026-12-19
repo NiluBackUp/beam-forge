@@ -12,8 +12,12 @@ except ImportError:
 DEFAULT_LAYA_URL = "http://127.0.0.1:8791"
 
 
+def _resolve_url(base_url=None):
+    return (base_url or os.environ.get("LAYA_BASE_URL") or os.environ.get("LAYA_SERVE_URL") or DEFAULT_LAYA_URL).rstrip("/")
+
+
 def check_sidecar(base_url=None, timeout_sec=1.5):
-    url = (base_url or os.environ.get("LAYA_SERVE_URL") or DEFAULT_LAYA_URL).rstrip("/") + "/health"
+    url = _resolve_url(base_url) + "/health"
     try:
         resp = urllib2.urlopen(url, timeout=timeout_sec)
         raw = resp.read().decode("utf-8")
@@ -23,7 +27,7 @@ def check_sidecar(base_url=None, timeout_sec=1.5):
 
 
 def decide(task, features, base_url=None, timeout_sec=3.0):
-    url = (base_url or os.environ.get("LAYA_SERVE_URL") or DEFAULT_LAYA_URL).rstrip("/") + "/decide"
+    url = _resolve_url(base_url) + "/decide"
     payload = json.dumps({"task": task, "features": features}).encode("utf-8")
     try:
         req = urllib2.Request(url, data=payload, headers={"Content-Type": "application/json"})

@@ -55,7 +55,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("19. Component 6: Structure Defaults Runtime Win, Lessons API & Confirmed History Clear", () => TestComponent6EndpointsAndDefaultsAsync(rootDir)),
     ("20. Optional Muse Provider: Switch, Schema Translation, Vision Probe, Fail-Fast, 429 Retry & Key Redaction", () => TestMuseProviderAdapterAsync(rootDir)),
     ("21. Deterministic CV Geometry + Offline Windows OCR + Calibration Lock", () => TestDeterministicCvGeometryAsync(rootDir)),
-    ("22. Free AI Semantic Layer, Fallback Chain, Crops, Count Sanity & Key Redaction", () => TestFreeAiSemanticAndFallbackAsync(rootDir))
+    ("22. Free AI Semantic Layer, Fallback Chain, Crops, Count Sanity & Key Redaction", () => TestFreeAiSemanticAndFallbackAsync(rootDir)),
+    ("23. Laya Decision Gate: Offline Graceful Skip, Threshold Selector & Disagreement Flagging", () => TestLayaDecisionGateAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -1760,6 +1761,45 @@ static async Task TestFreeAiSemanticAndFallbackAsync(string root)
     {
         try { File.Delete(tmpEnv); } catch { }
     }
+}
+
+static async Task TestLayaDecisionGateAsync(string root)
+{
+    // 1. Offline graceful skip (unreachable port/mock error)
+    var offlineHandler = new ScriptedGeminiHandler();
+    offlineHandler.Enqueue(HttpStatusCode.ServiceUnavailable, """{"error":"offline"}""");
+    var offlineGate = new LayaDecisionGate("http://127.0.0.1:8791", 0.70, new HttpClient(offlineHandler));
+    var r1 = new SemanticClassificationResult(
+        "gemini", "gemini-2.5-flash", "masonry-concrete", [],
+        [new SemanticWallClassification("CV-WL-E01", "external", "W1", true, 0.95, "perimeter")],
+        [new SemanticOpeningClassification("CV-WN-01", "WIN1", "Study", 0.95, "blue")], [], [], []);
+    var r2 = new SemanticClassificationResult(
+        "groq", "qwen", "masonry-concrete", [],
+        [new SemanticWallClassification("CV-WL-E01", "internal", "W2", false, 0.65, "guess")],
+        [new SemanticOpeningClassification("CV-WN-01", "WIN2", "Study", 0.80, "blue")], [], [], []);
+
+    var offlineReport = await offlineGate.EvaluateAsync([r1, r2]);
+    Assert(!offlineReport.LayaAvailable && offlineReport.LayaSkipped, "Offline Laya must gracefully skip");
+    Assert(offlineReport.SelectorItems.Count == 2, "Provider disagreements on wall & opening must both pop user selector");
+    Assert(!offlineReport.CanAutoApprove, "Disagreements must block silent auto-approve");
+
+    // 2. Low-probability Laya response triggers user selector (never silent guess)
+    var lowProbHandler = new ScriptedGeminiHandler();
+    lowProbHandler.Enqueue(HttpStatusCode.OK, """{"status":"ok"}""");
+    lowProbHandler.Enqueue(HttpStatusCode.OK, """{"choice":"approve","probability":0.52}""");
+    var onlineGate = new LayaDecisionGate("http://127.0.0.1:8791", 0.70, new HttpClient(lowProbHandler));
+    var lowReport = await onlineGate.EvaluateAsync([r1]);
+    Assert(lowReport.LayaAvailable && !lowReport.LayaSkipped, "Online Laya must evaluate");
+    Assert(lowReport.SelectorItems.Any(s => s.Source == "laya_low_confidence" && s.ElementId == "FLOOR"),
+        "Probability 0.52 < threshold 0.70 must emit user selector item");
+
+    // 3. High-probability agreeing response allows auto-approve
+    var hiHandler = new ScriptedGeminiHandler();
+    hiHandler.Enqueue(HttpStatusCode.OK, """{"status":"ok"}""");
+    hiHandler.Enqueue(HttpStatusCode.OK, """{"choice":"approve","probability":0.93}""");
+    var hiGate = new LayaDecisionGate("http://127.0.0.1:8791", 0.70, new HttpClient(hiHandler));
+    var hiReport = await hiGate.EvaluateAsync([r1]);
+    Assert(hiReport.CanAutoApprove && hiReport.SelectorItems.Count == 0, "High-confidence agreeing result should allow auto-approve");
 }
 
 static Task<int> RunDeterministicCvProofAsync(string root)
