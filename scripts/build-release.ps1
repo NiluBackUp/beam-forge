@@ -30,10 +30,35 @@ Copy-Item -Recurse -Force (Join-Path $Root "revit") (Join-Path $OutputDir "app\r
 Copy-Item -Force (Join-Path $Root ".env.example") (Join-Path $OutputDir "app\.env.example")
 Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $OutputDir "app\LICENSE")
 
-# Optional Authenticode signing from .env / environment
-$certPath = $env:CODE_SIGN_CERT_PATH
-$certPass = $env:CODE_SIGN_CERT_PASSWORD
-$tsUrl = $env:CODE_SIGN_TIMESTAMP_URL
+# Optional Authenticode signing from process environment or local .env
+$envFile = Join-Path $Root ".env"
+$dotEnv = @{}
+if (Test-Path $envFile) {
+    foreach ($rawLine in Get-Content $envFile) {
+        $line = $rawLine.Trim()
+        if ([string]::IsNullOrEmpty($line) -or $line.StartsWith("#")) { continue }
+        $eq = $line.IndexOf("=")
+        if ($eq -le 0) { continue }
+        $k = $line.Substring(0, $eq).Trim()
+        $v = $line.Substring($eq + 1).Trim()
+        if (($v.StartsWith('"') -and $v.EndsWith('"') -and $v.Length -ge 2) -or
+            ($v.StartsWith("'") -and $v.EndsWith("'") -and $v.Length -ge 2)) {
+            $v = $v.Substring(1, $v.Length - 2)
+        }
+        $dotEnv[$k] = $v
+    }
+}
+
+function Get-BuildSetting([string]$name) {
+    $fromEnv = [Environment]::GetEnvironmentVariable($name)
+    if (-not [string]::IsNullOrWhiteSpace($fromEnv)) { return $fromEnv }
+    if ($dotEnv.ContainsKey($name)) { return $dotEnv[$name] }
+    return ""
+}
+
+$certPath = Get-BuildSetting "CODE_SIGN_CERT_PATH"
+$certPass = Get-BuildSetting "CODE_SIGN_CERT_PASSWORD"
+$tsUrl = Get-BuildSetting "CODE_SIGN_TIMESTAMP_URL"
 if (-not [string]::IsNullOrWhiteSpace($certPath) -and (Test-Path $certPath)) {
     $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
@@ -44,7 +69,10 @@ if (-not [string]::IsNullOrWhiteSpace($certPath) -and (Test-Path $certPath)) {
         if ($tsUrl) { $signArgs += @("/tr", $tsUrl, "/td", "SHA256") }
         $signArgs += $setupExe
         & $signtool.FullName @signArgs
+        if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
         Write-Host "Signed $setupExe"
+    } else {
+        Write-Warning "CODE_SIGN_CERT_PATH is set, but signtool.exe was not found under Windows Kits 10."
     }
 }
 
