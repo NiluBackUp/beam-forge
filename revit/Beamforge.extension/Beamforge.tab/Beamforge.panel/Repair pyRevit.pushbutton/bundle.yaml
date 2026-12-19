@@ -1,0 +1,4 @@
+title: "Repair\npyRevit"
+tooltip: "Verify and repair Beamforge extension registration, config keys, and curated family cache."
+author: "Jodiac"
+context: zero-doc
