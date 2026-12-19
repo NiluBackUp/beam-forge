@@ -1,0 +1,61 @@
+{
+  "$comment": "Beamforge default parameters. Every value is a default only: the user can change any parameter per project, per floor, per element type, or per single element in the app. Units are feet/inches as decimal feet internally, displayed as ft-in.",
+  "furniture": {
+    "bath": ["water-closet", "wash-basin", "shower"],
+    "bedrooms": ["bed", "side-table", "wardrobe"],
+    "kitchen": ["counter", "sink", "stove", "refrigerator"],
+    "living": ["sofa", "chair", "table"],
+    "placeByRoom": true
+  },
+  "levels": {
+    "ceilingHeightFt": 9.0,
+    "floorHeightFt": 10.0,
+    "foundationDepthFt": 4.0,
+    "plinthHeightFt": 1.5
+  },
+  "openings": {
+    "D1": { "heightIn": 84, "label": "Main door", "sillIn": 0, "widthIn": 36 },
+    "D2": { "heightIn": 84, "label": "Internal door", "sillIn": 0, "widthIn": 30 },
+    "D3": { "heightIn": 84, "label": "Bath/WC door", "sillIn": 0, "widthIn": 27 },
+    "W1": { "heightIn": 48, "label": "Large window", "sillIn": 36, "widthIn": 48 },
+    "W2": { "heightIn": 48, "label": "Standard window", "sillIn": 36, "widthIn": 36 },
+    "W3": { "heightIn": 24, "label": "Ventilator / bath window", "sillIn": 60, "widthIn": 24 },
+    "lintelHeightIn": 84
+  },
+  "stairs": {
+    "headroomIn": 80,
+    "riserIn": 7,
+    "treadIn": 11,
+    "widthIn": 36
+  },
+  "structure": {
+    "beamDepthIn": 12,
+    "beamPosition": "under-slab-connecting-columns",
+    "beamWidthIn": 9,
+    "columnDepthIn": 12,
+    "columnWidthIn": 9,
+    "footingDepthIn": 18,
+    "footingLengthIn": 72,
+    "footingWidthIn": 48,
+    "foundationSlabThicknessIn": 6,
+    "slabThicknessIn": 5
+  },
+  "units": {
+    "display": "feet-inches",
+    "internal": "decimal-feet",
+    "template": "US Imperial"
+  },
+  "verification": {
+    "maxAiRepairRetries": 3,
+    "passes": 3,
+    "requireHumanApproval": true
+  },
+  "walls": {
+    "externalThicknessIn": 9.0,
+    "externalType": "BF-EXT-9IN",
+    "internalThicknessIn": 4.5,
+    "internalType": "BF-INT-4.5IN",
+    "structuralThicknessIn": 9.0,
+    "structuralType": "BF-STR-9IN"
+  }
+}
