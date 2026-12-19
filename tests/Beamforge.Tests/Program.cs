@@ -56,7 +56,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("20. Optional Muse Provider: Switch, Schema Translation, Vision Probe, Fail-Fast, 429 Retry & Key Redaction", () => TestMuseProviderAdapterAsync(rootDir)),
     ("21. Deterministic CV Geometry + Offline Windows OCR + Calibration Lock", () => TestDeterministicCvGeometryAsync(rootDir)),
     ("22. Free AI Semantic Layer, Fallback Chain, Crops, Count Sanity & Key Redaction", () => TestFreeAiSemanticAndFallbackAsync(rootDir)),
-    ("23. Laya Decision Gate: Offline Graceful Skip, Threshold Selector & Disagreement Flagging", () => TestLayaDecisionGateAsync(rootDir))
+    ("23. Laya Decision Gate: Offline Graceful Skip, Threshold Selector & Disagreement Flagging", () => TestLayaDecisionGateAsync(rootDir)),
+    ("24. Learning Loop Exporter & /api/ai/providers Key-Safe Matrix", () => TestLearningLoopAndProviderMatrixAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -1800,6 +1801,62 @@ static async Task TestLayaDecisionGateAsync(string root)
     var hiGate = new LayaDecisionGate("http://127.0.0.1:8791", 0.70, new HttpClient(hiHandler));
     var hiReport = await hiGate.EvaluateAsync([r1]);
     Assert(hiReport.CanAutoApprove && hiReport.SelectorItems.Count == 0, "High-confidence agreeing result should allow auto-approve");
+}
+
+static async Task TestLearningLoopAndProviderMatrixAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_learn_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        // 1. Export approved floor elements into DataDir/training/approved-decisions.jsonl
+        var els = new List<ElementRecord>
+        {
+            new() { Id = "WL-1", FloorId = "flr_t", Category = "walls", BfCode = "W1", TypeName = "W1", GeometryJson = """{"kind":"external"}""" },
+            new() { Id = "WL-2", FloorId = "flr_t", Category = "walls", BfCode = "W2", TypeName = "W2", GeometryJson = """{"kind":"internal"}""" },
+            new() { Id = "COL-1", FloorId = "flr_t", Category = "columns", BfCode = "C1", GeometryJson = "{}" },
+            new() { Id = "FTG-1", FloorId = "flr_t", Category = "footings", BfCode = "F1", GeometryJson = """{"columnBfId":"COL-1"}""" },
+            new() { Id = "WN-1", FloorId = "flr_t", Category = "openings", BfCode = "WIN1", GeometryJson = "{}" }
+        };
+        int count = LearningLoopExporter.ExportApprovedFloor(tmp, "flr_t", "Ground Floor", els, "sha_test");
+        Assert(count == 5, $"Expected 5 training pairs (4 elements + 1 approve_readiness), got {count}");
+        var jsonlPath = Path.Combine(tmp, "training", "approved-decisions.jsonl");
+        Assert(File.Exists(jsonlPath), "approved-decisions.jsonl must be written");
+        var lines = File.ReadAllLines(jsonlPath);
+        Assert(lines.Length == 5 && lines.Any(l => l.Contains("is_exterior_wall")) && lines.Any(l => l.Contains("column_has_footing")),
+            "JSONL must contain typed decision pairs");
+
+        // 2. /api/ai/providers returns boolean matrix and NEVER leaks API keys
+        const string secretGroq = "grq-NEVER-EXPOSE-999888";
+        var envPath = Path.Combine(tmp, "test.env");
+        File.WriteAllText(envPath,
+            $"BEAMFORGE_DATA_DIR={tmp}\nBEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}\nBEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}\nBEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}\nFAMILY_CACHE_DIR={Path.Combine(tmp, "fc")}\nBEAMFORGE_BRIDGE_TOKEN=t24-tok\nAI_PROVIDER=gemini\nGROQ_API_KEY={secretGroq}\nGEMINI_API_KEY=fake_gem_secret_777666\n");
+        using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("t24-tok")));
+        var memServer = new InMemoryTestServer();
+        await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+        await app.StartAsync();
+        try
+        {
+            using var http = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8784") };
+            var body = await http.GetStringAsync("/api/ai/providers");
+            Assert(!body.Contains(secretGroq) && !body.Contains("fake_gem_secret_777666"),
+                "/api/ai/providers must NEVER expose API keys");
+            var node = JsonNode.Parse(body)!;
+            Assert(node["activeProvider"]?.GetValue<string>() == "gemini", "Default activeProvider must be gemini");
+            var providers = node["providers"] as JsonArray;
+            Assert(providers is not null && providers.Count == 6, "Expected 6 providers in matrix");
+            var muse = providers!.OfType<JsonObject>().First(p => p["name"]?.GetValue<string>() == "muse");
+            Assert(muse["dormant"]?.GetValue<bool>() == true, "Muse must be reported dormant when AI_PROVIDER=gemini");
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
 }
 
 static Task<int> RunDeterministicCvProofAsync(string root)

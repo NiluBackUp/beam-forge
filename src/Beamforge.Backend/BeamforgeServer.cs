@@ -663,7 +663,16 @@ public static class BeamforgeServer
                     approved: true) is not null;
             }
 
-            return Results.Ok(new { floorId, approvedCount, totalElements = elements.Count, contextCached });
+            int trainingPairsExported = 0;
+            try
+            {
+                var approvedEls = ctx.Repo.ListElementsForFloor(floorId);
+                trainingPairsExported = LearningLoopExporter.ExportApprovedFloor(
+                    ctx.Env.DataDir, floorId, floor.Name, approvedEls, latestPlan?.BlobSha256);
+            }
+            catch { /* non-blocking learning loop export */ }
+
+            return Results.Ok(new { floorId, approvedCount, totalElements = elements.Count, contextCached, trainingPairsExported });
         });
 
         // --- Build Approved Floor (Generates .dyn + sends bridge job) ---
@@ -1000,6 +1009,36 @@ public static class BeamforgeServer
         {
             var result = await ctx.Gemini.VerifyModelAsync(ct);
             return Results.Ok(result);
+        });
+
+        // Read-only provider matrix (boolean configuration status ONLY — never returns API keys)
+        api.MapGet("/ai/providers", (BeamforgeAppContext ctx) =>
+        {
+            string[] names = ["gemini", "groq", "openrouter", "zai", "ollama", "muse"];
+            var list = names.Select(n => new
+            {
+                name = n,
+                configured = AiProviderFactory.IsProviderConfigured(n, ctx.Env),
+                dormant = n == "muse" && ctx.Env.AiProvider != "muse",
+                model = n switch
+                {
+                    "gemini" => ctx.Env.GeminiModel,
+                    "groq" => ctx.Env.GroqModel,
+                    "openrouter" => ctx.Env.OpenRouterModel,
+                    "zai" => ctx.Env.ZaiModel,
+                    "ollama" => ctx.Env.OllamaModel,
+                    "muse" => ctx.Env.MuseModel,
+                    _ => ""
+                }
+            }).ToList();
+            return Results.Ok(new
+            {
+                activeProvider = ctx.Env.AiProvider,
+                fallbackChain = ctx.Env.AiFallbackChain,
+                layaBaseUrl = ctx.Env.LayaBaseUrl,
+                layaThreshold = ctx.Env.LayaProbabilityThreshold,
+                providers = list
+            });
         });
 
         api.MapPost("/runs/{runId}/cancel", (string runId, HttpRequest req, BeamforgeAppContext ctx) =>
