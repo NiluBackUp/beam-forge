@@ -16,7 +16,7 @@ const state = {
   overlayViewport: { width: 1200, height: 820, dpr: 1 },
   needsFit: true,
   dragging: null,
-  visibleLayers: new Set(["wall", "door", "window", "opening", "column", "beam", "footing", "slab", "stair", "room", "furniture", "fixture"])
+  visibleLayers: new Set(["underlay", "wall", "door", "window", "opening", "column", "beam", "footing", "slab", "stair", "furniture", "fixture"])
 };
 
 const $ = (id) => document.getElementById(id);
@@ -86,6 +86,72 @@ async function loadSettings() {
   $("setGeminiUrl").value = s.geminiApiBaseUrl || "";
   $("setRoutesHost").value = s.pyRevitRoutesHost || "";
   $("setRoutesPort").value = s.pyRevitRoutesPort || 48884;
+  if ($("setRevitLibraryDir")) $("setRevitLibraryDir").value = s.revitLibraryDir || "";
+  await refreshLibraryLink();
+}
+
+async function refreshLibraryLink() {
+  const box = $("libraryLinkBox");
+  if (!box) return null;
+  try {
+    const lib = await api("/api/library/status");
+    box.innerHTML = lib.linked
+      ? `<strong>Linked:</strong> <code>${escapeHtml(lib.effectivePath)}</code> · ${lib.totalRfaFiles} .rfa families · Curated SHA-256 valid: <strong>${lib.curatedValid}/${lib.curatedTotal}</strong>`
+      : `<strong>Not Linked:</strong> Set <code>Revit Family Library Folder</code> to <code>D:\\New folder (2)\\beam-forge\\revit libs us</code> and save.`;
+    return lib;
+  } catch (err) {
+    box.textContent = `Library check error: ${err.message}`;
+    return null;
+  }
+}
+
+let _progressTimer = null;
+function stopProgressPolling() {
+  if (_progressTimer) { clearInterval(_progressTimer); _progressTimer = null; }
+}
+
+function renderProgressSnapshot(prefix, snap) {
+  const panel = $(`${prefix}ProgressPanel`);
+  const phaseEl = $(`${prefix}ProgressPhase`);
+  const pctEl = $(`${prefix}ProgressPct`);
+  const barEl = $(`${prefix}ProgressBar`);
+  const stepsEl = $(`${prefix}ProgressSteps`);
+  if (!panel || !phaseEl || !pctEl || !barEl || !stepsEl) return;
+
+  panel.classList.remove("hidden");
+  phaseEl.textContent = snap.phase || "Working...";
+  const pct = Math.max(0, Math.min(100, Number(snap.percent) || 0));
+  pctEl.textContent = `${pct}%`;
+  barEl.style.width = `${pct}%`;
+  barEl.className = "ai-progress-bar";
+  if (!snap.running) {
+    if (snap.verdict === "error") barEl.classList.add("error");
+    else if (snap.verdict === "warnings") barEl.classList.add("warn");
+    else barEl.classList.add("done");
+  }
+
+  const iconFor = (st) => st === "done" ? "✓" : st === "warn" ? "⚠" : st === "error" ? "✕" : "⏳";
+  stepsEl.innerHTML = (snap.steps || []).map((st) =>
+    `<li class="step-${escapeHtml(st.status || "running")}"><span>${iconFor(st.status)}</span><span>${escapeHtml(st.label)}${st.timestamp ? ` <span class="muted">(${escapeHtml(st.timestamp)})</span>` : ""}</span></li>`
+  ).join("");
+}
+
+function startProgressPolling(floorId, prefix, initialLabel) {
+  stopProgressPolling();
+  renderProgressSnapshot(prefix, {
+    running: true,
+    phase: initialLabel,
+    percent: 6,
+    verdict: "running",
+    steps: [{ label: initialLabel, status: "running", timestamp: "" }]
+  });
+  _progressTimer = setInterval(async () => {
+    try {
+      const snap = await api(`/api/floors/${floorId}/progress`);
+      renderProgressSnapshot(prefix, snap);
+      if (!snap.running) stopProgressPolling();
+    } catch { /* ignore transient poll failure */ }
+  }, 300);
 }
 
 async function loadProjects() {
@@ -155,7 +221,7 @@ async function loadFloorState() {
         drawOverlay();
       }
     };
-    img.src = `/api/plans/${state.activePlan.id}/image`;
+    img.src = `/api/plans/${state.activePlan.id}/image?v=${encodeURIComponent(state.activePlan.id)}_${Date.now()}`;
   }
 
   state.elements = elemItems.map((x) => ({
@@ -175,10 +241,12 @@ async function loadFloorState() {
 }
 
 function hydrateVerification(extRes) {
-  const exts = extRes.extractions || [];
-  const p1 = exts.find((e) => e.passNumber === 1);
-  const p2 = exts.find((e) => e.passNumber === 2);
-  const p3 = exts.find((e) => e.passNumber === 3);
+  const exts = (extRes.extractions || []).slice().sort((a, b) =>
+    String(a.createdAt || "").localeCompare(String(b.createdAt || ""))
+  );
+  const p1 = exts.filter((e) => e.passNumber === 1).pop();
+  const p2 = exts.filter((e) => e.passNumber === 2).pop();
+  const p3 = exts.filter((e) => e.passNumber === 3).pop();
 
   let parsed1 = null, diffs = [], issues = [];
   if (p1) parsed1 = JSON.parse(p1.resultJson);
@@ -359,22 +427,25 @@ function drawOverlay() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  if (state.planImage) {
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillRect(0, 0, width, height);
+
+  if (state.planImage && state.visibleLayers.has("underlay")) {
     const imgW = state.planImage.naturalWidth || state.planImage.width;
     const imgH = state.planImage.naturalHeight || state.planImage.height;
     const tl = worldToScreen(-PLAN_IMAGE_PAD_PX / pxPerFt, -PLAN_IMAGE_PAD_PX / pxPerFt);
     const drawW = (imgW / pxPerFt) * scale;
     const drawH = (imgH / pxPerFt) * scale;
     ctx.save();
-    ctx.globalAlpha = 0.65;
+    ctx.globalAlpha = 0.92;
     ctx.drawImage(state.planImage, tl.x, tl.y, drawW, drawH);
     ctx.restore();
-    ctx.strokeStyle = "rgba(148,163,184,0.28)";
+    ctx.strokeStyle = "rgba(71,85,105,0.45)";
     ctx.lineWidth = 1;
     ctx.strokeRect(tl.x, tl.y, drawW, drawH);
   } else {
     const step = 32;
-    ctx.strokeStyle = "#1a2330";
+    ctx.strokeStyle = "#e2e8f0";
     ctx.lineWidth = 1;
     for (let x = 0; x < width; x += step) {
       ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
@@ -384,16 +455,34 @@ function drawOverlay() {
     }
   }
 
-  for (const el of state.elements) {
-    const cat = el.category;
-    const layerKey = cat === "fixture" ? "furniture" : cat;
-    if (!state.visibleLayers.has(layerKey)) continue;
-    const selected = el.id === state.selectedElementId;
-    const g = el.geometry || {};
+  const showTags = state.visibleLayers.has("tags");
+  const wallsById = new Map();
+  let bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
+  const activeElements = state.elements.filter((el) => !el.floorId || el.floorId === state.activeFloorId);
+  for (const el of activeElements) {
+    if (el.category === "wall") {
+      wallsById.set(el.id, el);
+      const wg = el.geometry || {};
+      if (wg.startFt && wg.endFt) {
+        bMinX = Math.min(bMinX, wg.startFt.x, wg.endFt.x);
+        bMaxX = Math.max(bMaxX, wg.startFt.x, wg.endFt.x);
+        bMinY = Math.min(bMinY, wg.startFt.y, wg.endFt.y);
+        bMaxY = Math.max(bMaxY, wg.startFt.y, wg.endFt.y);
+      }
+    }
+  }
+  const bCx = Number.isFinite(bMinX) ? (bMinX + bMaxX) * 0.5 : 0;
+  const bCy = Number.isFinite(bMinY) ? (bMinY + bMaxY) * 0.5 : 0;
 
-    if (cat === "room" && Array.isArray(g.polygonFt)) {
-      ctx.fillStyle = selected ? "rgba(56,189,248,0.22)" : "rgba(56,189,248,0.08)";
-      ctx.strokeStyle = selected ? "#38bdf8" : "rgba(56,189,248,0.4)";
+  // Pass 1: Optional room fills (hidden by default — annotations removed until toggled on)
+  if (state.visibleLayers.has("room")) {
+    for (const el of activeElements) {
+      if (el.category !== "room") continue;
+      const selected = el.id === state.selectedElementId;
+      const g = el.geometry || {};
+      if (!Array.isArray(g.polygonFt) || g.polygonFt.length < 3) continue;
+      ctx.fillStyle = selected ? "rgba(56,189,248,0.20)" : "rgba(14,165,233,0.06)";
+      ctx.strokeStyle = selected ? "#0284c7" : "rgba(14,165,233,0.32)";
       ctx.lineWidth = selected ? 2 : 1;
       ctx.beginPath();
       g.polygonFt.forEach((pt, idx) => {
@@ -403,30 +492,219 @@ function drawOverlay() {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      if (g.centerFt) {
-        const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
-        ctx.fillStyle = "#bae6fd";
-        ctx.font = "11px Segoe UI";
-        ctx.fillText(el.parameters?.name || el.id, sc.x - 22, sc.y);
-      }
-    } else if ((cat === "wall" || cat === "beam" || cat === "stair") && g.startFt && g.endFt) {
-      const s = worldToScreen(g.startFt.x, g.startFt.y);
-      const e = worldToScreen(g.endFt.x, g.endFt.y);
-      ctx.strokeStyle = selected ? "#f59e0b" : cat === "wall" ? "#e2e8f0" : cat === "beam" ? "#a855f7" : "#22d3ee";
-      ctx.lineWidth = selected ? 5 : cat === "wall" ? 3.5 : 2.5;
+    }
+  }
+
+  // Pass 2: Revit Basic Wall graphics (butt-ended flush to column faces, crisp cut lines, semi-transparent poché so CAD underlay shows through!)
+  for (const el of activeElements) {
+    const cat = el.category;
+    if ((cat !== "wall" && cat !== "beam" && cat !== "stair") || !state.visibleLayers.has(cat)) continue;
+    const selected = el.id === state.selectedElementId;
+    const g = el.geometry || {};
+    if (!g.startFt || !g.endFt) continue;
+    const s = worldToScreen(g.startFt.x, g.startFt.y);
+    const e = worldToScreen(g.endFt.x, g.endFt.y);
+
+    if (cat === "wall") {
+      const thickIn = Number(el.parameters?.thicknessIn || (g.kind === "external" ? 10 : 5));
+      const pxThick = Math.max(3, (thickIn / 12) * scale);
+      ctx.save();
+      ctx.lineCap = "butt";
+      ctx.strokeStyle = selected ? "#d97706" : "#0f172a";
+      ctx.lineWidth = pxThick;
+      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+
+      ctx.strokeStyle = selected ? "rgba(254,243,199,0.88)" : g.kind === "external" ? "rgba(180,192,208,0.68)" : "rgba(214,221,230,0.68)";
+      ctx.lineWidth = Math.max(1.2, pxThick - 2.2);
+      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.strokeStyle = selected ? "#d97706" : cat === "beam" ? "#7e22ce" : "#0891b2";
+      ctx.lineWidth = selected ? 4 : 2;
+      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+    }
+  }
+
+  // Pass 3: Exact Revit library family plan symbols (Square Concrete Columns, Single-Panel Doors, Double/Single-Hung/Fixed Windows)
+  for (const el of activeElements) {
+    const cat = el.category;
+    const layerKey = cat === "fixture" ? "furniture" : cat;
+    if (cat === "wall" || cat === "beam" || cat === "stair" || cat === "room") continue;
+    if (!state.visibleLayers.has(layerKey)) continue;
+    const selected = el.id === state.selectedElementId;
+    const g = el.geometry || {};
+    if (!g.centerFt) continue;
+    const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
+
+    if (cat === "column") {
+      // Revit Concrete-Rectangular-Column (square matching exterior wall width, dark cut border + diagonal cross hatch)
+      const wPx = Math.max(6, (Number(el.parameters?.widthIn || 10) / 12) * scale);
+      const dPx = Math.max(6, (Number(el.parameters?.depthIn || 10) / 12) * scale);
+      const x0 = sc.x - wPx / 2, y0 = sc.y - dPx / 2;
+      ctx.save();
+      ctx.fillStyle = selected ? "#fef3c7" : "#64748b";
+      ctx.strokeStyle = selected ? "#d97706" : "#0f172a";
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(x0, y0, wPx, dPx);
+      ctx.strokeRect(x0, y0, wPx, dPx);
+      // Subtle concrete/structural X diagonal inside square column
+      ctx.strokeStyle = "rgba(15,23,42,0.45)";
+      ctx.lineWidth = 0.8;
       ctx.beginPath();
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(e.x, e.y);
+      ctx.moveTo(x0, y0); ctx.lineTo(x0 + wPx, y0 + dPx);
+      ctx.moveTo(x0 + wPx, y0); ctx.lineTo(x0, y0 + dPx);
       ctx.stroke();
-    } else if (g.centerFt) {
-      const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
-      ctx.fillStyle = selected ? "#f59e0b" : cat === "door" ? "#22c55e" : cat === "window" ? "#38bdf8" : cat === "opening" ? "#fb923c" : cat === "column" || cat === "footing" ? "#f43f5e" : "#eab308";
+      ctx.restore();
+    } else if (cat === "door" || cat === "window" || cat === "opening") {
+      const host = wallsById.get(g.hostWallBfId);
+      const openFt = Math.max(1.5, Number(el.parameters?.widthIn || 36) / 12);
+      const widthPx = openFt * scale;
+      const halfPx = widthPx / 2;
+      let ux = 1, uy = 0;
+      if (host?.geometry?.startFt && host?.geometry?.endFt) {
+        const hs = host.geometry.startFt, he = host.geometry.endFt;
+        const hLen = Math.hypot(he.x - hs.x, he.y - hs.y) || 1;
+        ux = (he.x - hs.x) / hLen;
+        uy = (he.y - hs.y) / hLen;
+      }
+      const nx = -uy, ny = ux;
+      const wallThickPx = Math.max(4, (Number(host?.parameters?.thicknessIn || 10) / 12) * scale);
+      const halfWall = wallThickPx / 2;
+      const a = { x: sc.x - ux * halfPx, y: sc.y - uy * halfPx };
+      const b = { x: sc.x + ux * halfPx, y: sc.y + uy * halfPx };
+
+      ctx.save();
+      // Cut clean opening gap through the host wall (white break erasing wall poché)
+      ctx.strokeStyle = "#f8fafc";
+      ctx.lineWidth = wallThickPx + 1.2;
+      ctx.lineCap = "butt";
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+
+      // Draw thin wall jamb cap lines at both edges of the opening
+      ctx.strokeStyle = selected ? "#d97706" : "#0f172a";
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(sc.x, sc.y, selected ? 7 : 5, 0, Math.PI * 2);
+      ctx.moveTo(a.x - nx * halfWall, a.y - ny * halfWall); ctx.lineTo(a.x + nx * halfWall, a.y + ny * halfWall);
+      ctx.moveTo(b.x - nx * halfWall, b.y - ny * halfWall); ctx.lineTo(b.x + nx * halfWall, b.y + ny * halfWall);
+      ctx.stroke();
+
+      if (cat === "window") {
+        // Authentic Revit Window plan symbol (Window-Double-Hung / Single-Hung / Fixed): sill lines + double glazing lines
+        ctx.strokeStyle = selected ? "#d97706" : "#0f172a";
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        // Outer & inner sill lines
+        ctx.moveTo(a.x - nx * halfWall, a.y - ny * halfWall); ctx.lineTo(b.x - nx * halfWall, b.y - ny * halfWall);
+        ctx.moveTo(a.x + nx * halfWall, a.y + ny * halfWall); ctx.lineTo(b.x + nx * halfWall, b.y + ny * halfWall);
+        ctx.stroke();
+        // Center double glazing glass panes
+        ctx.strokeStyle = selected ? "#d97706" : "#0284c7";
+        ctx.lineWidth = 1.1;
+        const paneOff = Math.max(1.2, wallThickPx * 0.14);
+        ctx.beginPath();
+        ctx.moveTo(a.x - nx * paneOff, a.y - ny * paneOff); ctx.lineTo(b.x - nx * paneOff, b.y - ny * paneOff);
+        ctx.moveTo(a.x + nx * paneOff, a.y + ny * paneOff); ctx.lineTo(b.x + nx * paneOff, b.y + ny * paneOff);
+        ctx.stroke();
+      } else if (cat === "door") {
+        // Authentic Revit Door plan symbol: orient swing arc INWARD toward building centroid so exterior doors never swing outside!
+        const toCenterX = bCx - g.centerFt.x;
+        const toCenterY = bCy - g.centerFt.y;
+        const inwardSign = (nx * toCenterX + ny * toCenterY) >= 0 ? 1 : -1;
+        const snx = nx * inwardSign;
+        const sny = ny * inwardSign;
+
+        const hinge = { x: a.x + snx * halfWall, y: a.y + sny * halfWall };
+        const tip = { x: hinge.x + snx * widthPx, y: hinge.y + sny * widthPx };
+        const leafThick = Math.max(2.0, (1.75 / 12) * scale);
+
+        // Door leaf panel rectangle
+        ctx.fillStyle = selected ? "#fef3c7" : "#f1f5f9";
+        ctx.strokeStyle = selected ? "#d97706" : "#0f172a";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(hinge.x, hinge.y);
+        ctx.lineTo(hinge.x + ux * leafThick, hinge.y + uy * leafThick);
+        ctx.lineTo(tip.x + ux * leafThick, tip.y + uy * leafThick);
+        ctx.lineTo(tip.x, tip.y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Thin Revit 90° door swing arc
+        const startAng = Math.atan2(uy, ux);
+        const endAng = Math.atan2(sny, snx);
+        let diff = endAng - startAng;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        ctx.strokeStyle = selected ? "#d97706" : "rgba(15,23,42,0.55)";
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.arc(hinge.x, hinge.y, widthPx, startAng, endAng, diff < 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      ctx.fillStyle = selected ? "#d97706" : cat === "footing" ? "#dc2626" : "#ca8a04";
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, selected ? 6 : 4, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#f8fafc";
-      ctx.font = "10px Consolas";
-      ctx.fillText(el.bfCode || el.id, sc.x + 7, sc.y + 3);
+    }
+  }
+
+  // Pass 4: Revit-library style annotation tag badges (Room Tag, Door Tag, Window Tag, Wall Tag, Column Tag)
+  if (showTags) {
+    const drawTagPill = (x, y, text, bg, border, fg, subText = null) => {
+      ctx.save();
+      ctx.font = "bold 9px Segoe UI, sans-serif";
+      const tw = ctx.measureText(text).width;
+      const sw = subText ? (ctx.font = "8px Consolas, monospace", ctx.measureText(subText).width) : 0;
+      const bw = Math.max(tw, sw) + 10;
+      const bh = subText ? 23 : 14;
+      const rx = x - bw / 2;
+      const ry = y - bh / 2;
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(rx, ry, bw, bh, 3) : ctx.rect(rx, ry, bw, bh);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 9px Segoe UI, sans-serif";
+      ctx.fillText(text, x, subText ? y - 4.5 : y + 0.5);
+      if (subText) {
+        ctx.font = "8px Consolas, monospace";
+        ctx.fillText(subText, x, y + 6);
+      }
+      ctx.restore();
+    };
+
+    for (const el of activeElements) {
+      const cat = el.category;
+      const g = el.geometry || {};
+      if (cat === "room" && state.visibleLayers.has("room") && g.centerFt) {
+        const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
+        drawTagPill(sc.x, sc.y, el.parameters?.name || el.id, "rgba(255,255,255,0.92)", "#0284c7", "#0f172a", el.id);
+      } else if (cat === "door" && state.visibleLayers.has("door") && g.centerFt) {
+        const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
+        drawTagPill(sc.x, sc.y - 10, el.bfCode || "D", "rgba(240,253,244,0.95)", "#16a34a", "#14532d");
+      } else if (cat === "window" && state.visibleLayers.has("window") && g.centerFt) {
+        const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
+        drawTagPill(sc.x, sc.y + 10, el.bfCode || "W", "rgba(240,249,255,0.95)", "#0284c7", "#0c4a6e");
+      } else if (cat === "wall" && state.visibleLayers.has("wall") && g.startFt && g.endFt && scale >= 10) {
+        const s = worldToScreen(g.startFt.x, g.startFt.y);
+        const e = worldToScreen(g.endFt.x, g.endFt.y);
+        if (Math.hypot(e.x - s.x, e.y - s.y) >= 85) {
+          const mx = (s.x + e.x) / 2, my = (s.y + e.y) / 2;
+          const thk = Number(el.parameters?.thicknessIn || 0);
+          if (thk > 0) drawTagPill(mx, my, `${thk}"`, "rgba(15,23,42,0.82)", "#64748b", "#f8fafc");
+        }
+      } else if (cat === "column" && state.visibleLayers.has("column") && g.centerFt && scale >= 11) {
+        const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
+        drawTagPill(sc.x + 12, sc.y - 8, "C", "rgba(254,242,242,0.92)", "#dc2626", "#7f1d1d");
+      }
     }
   }
   ctx.restore();
@@ -558,7 +836,7 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
-function parseBuildErrorInfo(err) {
+function parseBuildErrorList(err) {
   let group = err?.group || "";
   let bfId = err?.elementId || err?.bfId || "";
   let message = String(err?.message ?? "");
@@ -572,46 +850,59 @@ function parseBuildErrorInfo(err) {
   }
 
   const trimmed = message.trim();
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+  const jsonStart = trimmed.indexOf("{");
+  if (jsonStart >= 0 && trimmed.endsWith("}")) {
+    const jsonSlice = trimmed.slice(jsonStart);
     try {
-      const parsed = JSON.parse(trimmed);
+      const parsed = JSON.parse(jsonSlice);
       if (parsed && typeof parsed === "object") {
+        if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+          return parsed.errors.map((inner) => ({
+            group: String(inner?.group || group || "bridge"),
+            bfId: String(inner?.bfId || inner?.elementId || ""),
+            message: String(inner?.message || "Bridge error")
+          }));
+        }
         if (!group && parsed.group) group = String(parsed.group);
         if (!bfId && (parsed.bfId || parsed.elementId)) bfId = String(parsed.bfId || parsed.elementId);
         if (parsed.message) message = String(parsed.message);
+        else if (parsed.error) message = String(parsed.error);
       }
     } catch { /* keep original message */ }
   }
 
-  return {
+  return [{
     group: group || "general",
     bfId: bfId || "",
     message: message || "Unknown error"
-  };
+  }];
 }
 
 function groupBuildErrors(errors) {
   const map = new Map();
+  let totalCount = 0;
   for (const raw of errors || []) {
-    const info = parseBuildErrorInfo(raw);
-    const key = `${info.group}\0${info.message}`;
-    let entry = map.get(key);
-    if (!entry) {
-      entry = { group: info.group, message: info.message, count: 0, ids: [], idSet: new Set() };
-      map.set(key, entry);
-    }
-    entry.count += 1;
-    if (info.bfId && !entry.idSet.has(info.bfId)) {
-      entry.idSet.add(info.bfId);
-      entry.ids.push(info.bfId);
+    for (const info of parseBuildErrorList(raw)) {
+      totalCount += 1;
+      const key = `${info.group}\0${info.message}`;
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { group: info.group, message: info.message, count: 0, ids: [], idSet: new Set() };
+        map.set(key, entry);
+      }
+      entry.count += 1;
+      if (info.bfId && !entry.idSet.has(info.bfId)) {
+        entry.idSet.add(info.bfId);
+        entry.ids.push(info.bfId);
+      }
     }
   }
-  return Array.from(map.values()).sort((a, b) => b.count - a.count || a.group.localeCompare(b.group));
+  return { totalCount, groups: Array.from(map.values()).sort((a, b) => b.count - a.count || a.group.localeCompare(b.group)) };
 }
 
 function renderGroupedErrors(errors, openByDefault = false) {
   if (!errors || errors.length === 0) return "";
-  const groups = groupBuildErrors(errors);
+  const { totalCount, groups } = groupBuildErrors(errors);
   const rowsHtml = groups.map((g) => {
     const sampleIds = g.ids.slice(0, 6);
     const remaining = g.ids.length - sampleIds.length;
@@ -623,7 +914,7 @@ function renderGroupedErrors(errors, openByDefault = false) {
 
   return `
     <details class="error-groups-details"${openByDefault ? " open" : ""}>
-      <summary>${errors.length} error${errors.length === 1 ? "" : "s"} across ${groups.length} group${groups.length === 1 ? "" : "s"}</summary>
+      <summary>${totalCount} error${totalCount === 1 ? "" : "s"} across ${groups.length} group${groups.length === 1 ? "" : "s"}</summary>
       <div class="error-groups-scroll">${rowsHtml}</div>
     </details>
   `;
@@ -801,15 +1092,30 @@ $("btnUploadPlan").onclick = async () => {
 
 $("btnRunExtract").onclick = async () => {
   if (!state.activePlan) return;
+  $("btnRunExtract").disabled = true;
+  startProgressPolling(state.activeFloorId, "extract", "Starting plan extraction & AI checks...");
   try {
-    $("extractProgress").textContent = "Running Pass 1 extraction, Pass 2 re-read diff, and Pass 3 geometry check...";
-    await api(`/api/plans/${state.activePlan.id}/extract`, { method: "POST" });
-    toast("Three-pass verification complete.");
-    await loadFloorState();
+    $("extractProgress").textContent = "Running extraction, solid-wall unification, square columns, rooms & geometry checks...";
+    const res = await api(`/api/plans/${state.activePlan.id}/extract?force=true`, { method: "POST" });
+    stopProgressPolling();
+    try { renderProgressSnapshot("extract", await api(`/api/floors/${state.activeFloorId}/progress`)); } catch {}
+    if (res.multiLevelDetected) {
+      $("extractProgress").textContent = "Split side-by-side CAD plan: Right -> Level 1 (0'-0\"), Left -> Level 2.";
+      toast("Multi-plan CAD split: Right -> Level 1, Left -> Level 2.");
+      await loadFloors();
+    } else {
+      $("extractProgress").textContent = "Extraction and verification complete.";
+      toast("Three-pass verification complete.");
+      await loadFloorState();
+    }
     switchTab("overlay");
   } catch (err) {
+    stopProgressPolling();
+    try { renderProgressSnapshot("extract", await api(`/api/floors/${state.activeFloorId}/progress`)); } catch {}
     $("extractProgress").textContent = `Extraction error: ${err.message}`;
     toast(err.message, true);
+  } finally {
+    $("btnRunExtract").disabled = false;
   }
 };
 
@@ -823,15 +1129,56 @@ $("btnApproveFloor").onclick = async () => {
   }
 };
 
+if ($("btnVerifyBeforeBuild")) {
+  $("btnVerifyBeforeBuild").onclick = async () => {
+    if (!state.activeFloorId) return;
+    $("btnVerifyBeforeBuild").disabled = true;
+    const summaryEl = $("buildVerifySummary");
+    if (summaryEl) { summaryEl.classList.add("hidden"); summaryEl.innerHTML = ""; }
+    startProgressPolling(state.activeFloorId, "build", "Checking linked Revit library & build sequence...");
+    try {
+      const res = await api(`/api/floors/${state.activeFloorId}/verify-before-build`, { method: "POST" });
+      stopProgressPolling();
+      try { renderProgressSnapshot("build", await api(`/api/floors/${state.activeFloorId}/progress`)); } catch {}
+      if (summaryEl) {
+        const ai = res.aiReview || {};
+        const steps = Array.isArray(ai.thinkingSteps) ? ai.thinkingSteps : [];
+        const warns = Array.isArray(res.warnings) ? res.warnings : [];
+        const recs = Array.isArray(ai.recommendations) ? ai.recommendations : [];
+        summaryEl.innerHTML = `
+          <div><strong>AI Pre-Build Verdict:</strong> ${escapeHtml(String(res.verdict || "ready").toUpperCase())} ${ai.confidence != null ? `(${Math.round(ai.confidence * 100)}% confidence)` : ""}</div>
+          ${steps.length ? `<div style="margin-top:4px"><strong>AI Thinking:</strong><ul>${steps.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul></div>` : ""}
+          ${warns.length ? `<div style="margin-top:4px;color:#fde047"><strong>Warnings:</strong><ul>${warns.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul></div>` : ""}
+          ${recs.length ? `<div style="margin-top:4px;color:#7dd3fc"><strong>Recommendations:</strong><ul>${recs.map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul></div>` : ""}
+        `;
+        summaryEl.classList.remove("hidden");
+      }
+      toast(res.verdict === "ready" ? "AI pre-build verification passed!" : "Verification finished with warnings.");
+    } catch (err) {
+      stopProgressPolling();
+      toast(err.message, true);
+    } finally {
+      $("btnVerifyBeforeBuild").disabled = false;
+    }
+  };
+}
+
 $("btnBuildFloor").onclick = async () => {
+  $("btnBuildFloor").disabled = true;
+  startProgressPolling(state.activeFloorId, "build", "Starting Revit 2024 build (Columns → Walls → Doors & Windows)...");
   try {
     const res = await api(`/api/floors/${state.activeFloorId}/build`, { method: "POST" });
+    stopProgressPolling();
+    try { renderProgressSnapshot("build", await api(`/api/floors/${state.activeFloorId}/progress`)); } catch {}
     toast(res.bridgeResponse?.ok ? "Floor built in Revit 2024!" : "Build returned errors — check Build Runs.");
     const dynText = await (await fetch(`/api/floors/${state.activeFloorId}/dyn`)).text();
     $("dynPreview").textContent = formatDynPreview(dynText);
     await loadFloorState();
   } catch (err) {
+    stopProgressPolling();
     toast(err.message, true);
+  } finally {
+    $("btnBuildFloor").disabled = false;
   }
 };
 
@@ -904,12 +1251,14 @@ $("btnSaveSettings").onclick = async () => {
       geminiModel: $("setGeminiModel").value,
       geminiApiBaseUrl: $("setGeminiUrl").value,
       pyRevitRoutesHost: $("setRoutesHost").value,
-      pyRevitRoutesPort: Number($("setRoutesPort").value)
+      pyRevitRoutesPort: Number($("setRoutesPort").value),
+      revitLibraryDir: $("setRevitLibraryDir") ? $("setRevitLibraryDir").value.trim() : ""
     };
     if ($("setGeminiKey").value.trim()) payload.geminiApiKey = $("setGeminiKey").value.trim();
     await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     $("setGeminiKey").value = "";
     toast("Settings saved locally to .env");
+    await refreshLibraryLink();
     await refreshHealth();
   } catch (err) {
     toast(err.message, true);
@@ -917,6 +1266,12 @@ $("btnSaveSettings").onclick = async () => {
 };
 
 $("btnRefreshHealth").onclick = refreshHealth;
+if ($("btnCheckLibrary")) {
+  $("btnCheckLibrary").onclick = async () => {
+    const lib = await refreshLibraryLink();
+    if (lib) $("healthOutput").textContent = JSON.stringify(lib, null, 2);
+  };
+}
 $("btnRepairFamilies").onclick = async () => {
   try {
     const res = await api("/api/families/repair", { method: "POST" });

@@ -28,6 +28,7 @@ public sealed class BeamforgeAppContext : IDisposable
     public RevitBridgeClient Bridge { get; }
     public IGeminiClient Gemini { get; }
     public ExtractionPipeline Pipeline { get; }
+    public ProgressTracker Progress { get; }
     public IReadOnlyList<string> AppliedMigrations { get; }
 
     public BeamforgeAppContext(
@@ -52,6 +53,7 @@ public sealed class BeamforgeAppContext : IDisposable
         Bridge = new RevitBridgeClient(Env, bridgeHttpClient);
         Gemini = geminiClient ?? new HttpGeminiClient(Env);
         Pipeline = new ExtractionPipeline(Env, Repo, Parameters, Gemini);
+        Progress = new ProgressTracker();
     }
 
     public void Dispose() => Db.Dispose();
@@ -157,6 +159,7 @@ public static class BeamforgeServer
             MapIfPresent(body, "pyRevitRoutesPort", "PYREVIT_ROUTES_PORT", updates);
             MapIfPresent(body, "updateCheckOnStart", "UPDATE_CHECK_ON_START", updates);
             MapIfPresent(body, "familyCacheDir", "FAMILY_CACHE_DIR", updates);
+            MapIfPresent(body, "revitLibraryDir", "REVIT_LIBRARY_DIR", updates);
 
             if (updates.Count > 0)
             {
@@ -338,10 +341,13 @@ public static class BeamforgeServer
         api.MapGet("/floors/{floorId}/plans", (string floorId, BeamforgeAppContext ctx) =>
             Results.Ok(ctx.Repo.ListPlanFilesForFloor(floorId)));
 
-        api.MapGet("/plans/{planId}/image", (string planId, BeamforgeAppContext ctx) =>
+        api.MapGet("/plans/{planId}/image", (string planId, HttpResponse resp, BeamforgeAppContext ctx) =>
         {
             var plan = ctx.Repo.GetPlanFile(planId);
             if (plan is null) return Results.NotFound();
+
+            resp.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+            resp.Headers.Pragma = "no-cache";
 
             var previewJson = ctx.Repo.GetSettingJson($"planPreview.{planId}");
             if (!string.IsNullOrWhiteSpace(previewJson))
@@ -392,6 +398,8 @@ public static class BeamforgeServer
             var fullPath = ctx.Blobs.ResolveFullPath(plan.BlobPath);
             var fileBytes = await File.ReadAllBytesAsync(fullPath, ct);
 
+            ctx.Progress.Start(floor.Id, "extract", "Reading uploaded floor plan...", 10);
+
             if (AutoCadPlanParser.IsAutoCadExtension(plan.OriginalName))
             {
                 var defaults = ctx.Parameters.ResolveForFloor(ctx.Repo, project, floor);
@@ -400,13 +408,16 @@ public static class BeamforgeServer
 
                 if (AutoCadPlanParser.IsAsciiDxf(fileBytes))
                 {
+                    ctx.Progress.Advance(floor.Id, "Parsing ASCII DXF vector entities...", 25);
                     parsedCad = AutoCadPlanParser.ParseAsciiDxf(fileBytes, cadExt);
                 }
                 else if (AutoCadPlanParser.IsBinaryDwgHeader(fileBytes))
                 {
+                    ctx.Progress.Advance(floor.Id, "Extracting binary DWG entities via Revit 2024 RealDWG bridge...", 25);
                     var (cadOk, bridgeJson, bridgeErr) = await ctx.Bridge.ExtractCadEntitiesAsync(fullPath, ct);
                     if (!cadOk || string.IsNullOrWhiteSpace(bridgeJson))
                     {
+                        ctx.Progress.Complete(floor.Id, bridgeErr ?? "DWG extraction failed.", "error");
                         return Results.UnprocessableEntity(new
                         {
                             error = $"Binary DWG extraction failed via Revit 2024 bridge: {bridgeErr ?? "empty response"}"
@@ -416,21 +427,83 @@ public static class BeamforgeServer
                 }
                 else
                 {
+                    ctx.Progress.Complete(floor.Id, "Unrecognized AutoCAD drawing format.", "error");
                     return Results.BadRequest(new { error = "File is not a recognized AutoCAD DWG or DXF drawing." });
                 }
 
-                var cadExtResult = AutoCadPlanParser.BuildExtractionFromCad(parsedCad, floor.Name, floor.FloorHeightFt, defaults);
+                ctx.Progress.Advance(floor.Id, "Splitting multi-plan sheets (Right → Level 1, Left → Level 2)...", 42);
+                var splitPlans = AutoCadPlanParser.SplitSideBySidePlans(parsedCad);
+                var primaryCad = splitPlans[0]; // Right plan -> Level 1 (or single plan if not split)
+
+                ctx.Progress.Advance(floor.Id, "Collapsing solid walls, unifying widths (E / E÷2), squaring columns & trimming faces...", 62);
+                var cadExtResult = AutoCadPlanParser.BuildExtractionFromCad(primaryCad.Drawing, floor.Name, floor.FloorHeightFt, defaults);
+                AutoCadPlanParser.ApplyFloorIdPrefix(cadExtResult, "L1");
                 var cadBundle = ctx.Pipeline.RunCadExtractionVerification(plan, cadExtResult, floor, project);
 
-                var previewPng = AutoCadPlanParser.RenderCadPreviewPng(cadBundle.Extraction);
+                ctx.Progress.Advance(floor.Id, "Rendering aligned AutoCAD underlay & caching plan context...", 80);
+                var (originX, originY) = ParseCadOriginOffset(cadBundle.Extraction.Notes);
+                ctx.Repo.SetSetting($"cadOrigin.{plan.Id}", JsonSerializer.Serialize(new { x = originX, y = originY }));
+
+                var previewPng = AutoCadPlanParser.RenderCadPreviewPng(cadBundle.Extraction, primaryCad.Drawing, originX, originY);
                 var previewBlob = ctx.Blobs.PutBytes(previewPng, ".png");
                 ctx.Repo.SetSetting($"planPreview.{plan.Id}", previewBlob.RelativePath);
 
+                // If CAD contains two side-by-side plans, place the RIGHT plan on Level 1 and the LEFT plan on Level 2 stacked directly above!
+                string? level2FloorId = null;
+                if (splitPlans.Count >= 2)
+                {
+                    ctx.Progress.Advance(floor.Id, "Building stacked Level 2 floor from left CAD plan...", 90);
+                    var secondary = splitPlans[1];
+                    var existingFloors = ctx.Repo.ListFloors(project.Id);
+                    var lvl2Elev = floor.LevelElevationFt + floor.FloorHeightFt;
+                    var level2 = existingFloors.FirstOrDefault(f =>
+                        f.Id != floor.Id &&
+                        (f.Name.Equals("Level 2", StringComparison.OrdinalIgnoreCase) ||
+                         f.Name.Equals("Second Floor", StringComparison.OrdinalIgnoreCase) ||
+                         Math.Abs(f.LevelElevationFt - lvl2Elev) < 0.25));
+                    if (level2 is null)
+                    {
+                        level2 = ctx.Repo.CreateFloor(project.Id, "Level 2", lvl2Elev, floor.FloorHeightFt, floor.CeilingHeightFt ?? 9.0, floor.SortOrder + 1);
+                    }
+                    level2FloorId = level2.Id;
+
+                    var lvl2Plan = ctx.Repo.ListPlanFilesForFloor(level2.Id).FirstOrDefault(p => p.BlobSha256 == plan.BlobSha256);
+                    if (lvl2Plan is null)
+                    {
+                        var fullBlob = new StoredBlob(plan.BlobSha256, plan.BlobPath, fullPath, plan.SizeBytes);
+                        lvl2Plan = ctx.Repo.CreatePlanFile(project.Id, level2.Id, $"{Path.GetFileNameWithoutExtension(plan.OriginalName)}_Level2{Path.GetExtension(plan.OriginalName)}", fullBlob, plan.MimeType, 1);
+                    }
+
+                    var lvl2Defaults = ctx.Parameters.ResolveForFloor(ctx.Repo, project, level2);
+                    var lvl2Ext = AutoCadPlanParser.BuildExtractionFromCad(secondary.Drawing, level2.Name, level2.FloorHeightFt, lvl2Defaults);
+                    AutoCadPlanParser.ApplyFloorIdPrefix(lvl2Ext, "L2");
+                    var lvl2Bundle = ctx.Pipeline.RunCadExtractionVerification(lvl2Plan, lvl2Ext, level2, project);
+
+                    var (ox2, oy2) = ParseCadOriginOffset(lvl2Bundle.Extraction.Notes);
+                    ctx.Repo.SetSetting($"cadOrigin.{lvl2Plan.Id}", JsonSerializer.Serialize(new { x = ox2, y = oy2 }));
+
+                    var lvl2Png = AutoCadPlanParser.RenderCadPreviewPng(lvl2Bundle.Extraction, secondary.Drawing, ox2, oy2);
+                    var lvl2PreviewBlob = ctx.Blobs.PutBytes(lvl2Png, ".png");
+                    ctx.Repo.SetSetting($"planPreview.{lvl2Plan.Id}", lvl2PreviewBlob.RelativePath);
+                }
+
                 var cadElements = ctx.Repo.ListElementsForFloor(floor.Id);
-                return Results.Ok(new { verification = cadBundle, elements = cadElements });
+                ctx.Progress.Complete(
+                    floor.Id,
+                    $"Extracted {cadBundle.Extraction.Walls.Count} solid walls, {cadBundle.Extraction.Columns.Count} square columns, {cadBundle.Extraction.Openings.Count(o => o.Kind == "door")} doors, {cadBundle.Extraction.Openings.Count(o => o.Kind == "window")} windows" + (splitPlans.Count >= 2 ? " (Level 1 & Level 2 created)." : "."),
+                    cadBundle.HasBlockingErrors ? "warnings" : "ready");
+                return Results.Ok(new
+                {
+                    verification = cadBundle,
+                    elements = cadElements,
+                    multiLevelDetected = splitPlans.Count >= 2,
+                    level2FloorId
+                });
             }
 
+            ctx.Progress.Advance(floor.Id, "Running Gemini 3-Pass AI Extraction & Verification...", 45);
             var bundle = await ctx.Pipeline.RunThreePassVerificationAsync(plan, fileBytes, floor, project, ct);
+            ctx.Progress.Complete(floor.Id, $"3-pass verification complete ({bundle.Extraction.Walls.Count} walls, {bundle.Extraction.Columns.Count} columns, {bundle.Extraction.Openings.Count} openings).", bundle.HasBlockingErrors ? "warnings" : "ready");
             var elements = ctx.Repo.ListElementsForFloor(floor.Id);
             return Results.Ok(new { verification = bundle, elements });
         });
@@ -612,12 +685,36 @@ public static class BeamforgeServer
                 });
             }
 
+            ctx.Progress.Start(floorId, "build", "Checking explicit approval gate...", 10);
             var job = BuildJobFromElements("build_floor", floor, elements, project.TemplateName, ctx, project);
+            if (ctx.Repo.ListPlanFilesForFloor(floorId).FirstOrDefault() is { } activePlan &&
+                AutoCadPlanParser.IsAutoCadExtension(activePlan.OriginalName))
+            {
+                var cadFull = ctx.Blobs.ResolveFullPath(activePlan.BlobPath);
+                if (File.Exists(cadFull))
+                {
+                    double ox = 0.0, oy = 0.0;
+                    var originJson = ctx.Repo.GetSettingJson($"cadOrigin.{activePlan.Id}");
+                    if (!string.IsNullOrWhiteSpace(originJson))
+                    {
+                        try
+                        {
+                            var originObj = JsonNode.Parse(originJson) as JsonObject;
+                            ox = originObj?["x"]?.GetValue<double>() ?? 0.0;
+                            oy = originObj?["y"]?.GetValue<double>() ?? 0.0;
+                        }
+                        catch { }
+                    }
+                    job.CadUnderlay = new CadUnderlayInfo { FilePath = cadFull, OffsetXFt = ox, OffsetYFt = oy };
+                }
+            }
+            ctx.Progress.Advance(floorId, "Generating floor Dynamo .dyn workspace...", 30);
             var dynJson = DynamoGraphGenerator.GenerateFloorGraphJson(job);
             var dynBlob = ctx.Blobs.PutBytes(System.Text.Encoding.UTF8.GetBytes(dynJson), ".dyn");
             job.DynPath = dynBlob.FullPath;
 
             var run = ctx.Repo.CreateBuildRun(project.Id, floor.Id, dynBlob.RelativePath);
+            ctx.Progress.Advance(floorId, "Building in Revit 2024 (Columns → Walls → Doors & Windows)...", 60);
             var bridgeResp = await ctx.Bridge.SendJobAsync(job, ct);
 
             foreach (var outcome in bridgeResp.Outcomes)
@@ -639,6 +736,12 @@ public static class BeamforgeServer
 
             var status = bridgeResp.Ok ? "succeeded" : "failed";
             ctx.Repo.CompleteBuildRun(run.Id, status, JsonSerializer.Serialize(bridgeResp, JsonDefaults.Options));
+            ctx.Progress.Complete(
+                floorId,
+                bridgeResp.Ok
+                    ? $"Built {bridgeResp.Outcomes.Count} elements in Revit 2024 successfully."
+                    : $"Build returned {bridgeResp.Errors.Count} error(s) — check Build Runs.",
+                bridgeResp.Ok ? "ready" : "error");
 
             return Results.Ok(new
             {
@@ -736,7 +839,135 @@ public static class BeamforgeServer
             });
         });
 
-        // --- Curated Family Cache ---
+        // --- Live AI Progress Bar ---
+        api.MapGet("/floors/{floorId}/progress", (string floorId, BeamforgeAppContext ctx) =>
+            Results.Ok(ctx.Progress.Get(floorId)));
+
+        // --- Pre-Build AI Think & Verify (Columns -> Walls -> Doors/Windows -> Revit Library Link) ---
+        api.MapPost("/floors/{floorId}/verify-before-build", async (string floorId, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var elements = ctx.Repo.ListElementsForFloor(floorId);
+            if (elements.Count == 0)
+                return Results.BadRequest(new { error = "No elements extracted for this floor yet." });
+
+            ctx.Progress.Start(floorId, "verify", "Checking linked Revit family library (revit libs us)...", 12);
+            var libStatus = ctx.Families.GetLibraryLinkSummary();
+            var familyCache = ctx.Families.CheckCache();
+            var missingCore = familyCache
+                .Where(f => !f.HashValid && f.Code is "COL" or "D1" or "D2" or "D3" or "W1" or "W2" or "W3")
+                .Select(f => f.Code).ToList();
+
+            ctx.Progress.Advance(floorId, "Verifying columns & walls first (square E×E columns, solid walls, E÷2 interior)...", 34);
+            var walls = elements.Where(e => e.Category == "wall").ToList();
+            var cols = elements.Where(e => e.Category == "column").ToList();
+            var doors = elements.Where(e => e.Category == "door").ToList();
+            var wins = elements.Where(e => e.Category == "window").ToList();
+            var rawOpenings = elements.Where(e => e.Category == "opening").ToList();
+            var wallIds = walls.Select(w => w.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var extWallWidths = new List<double>();
+            var intWallWidths = new List<double>();
+            var extWallIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var w in walls)
+            {
+                var g = ParameterResolver.ParseObject(w.GeometryJson);
+                var p = ParameterResolver.ParseObject(w.ParametersJson);
+                var isExt = string.Equals(g["kind"]?.GetValue<string>(), "external", StringComparison.OrdinalIgnoreCase);
+                var thk = p["thicknessIn"]?.GetValue<double>() ?? 0;
+                if (isExt) { extWallWidths.Add(thk); extWallIds.Add(w.Id); }
+                else intWallWidths.Add(thk);
+            }
+
+            var nonSquareCols = cols.Count(c =>
+            {
+                var p = ParameterResolver.ParseObject(c.ParametersJson);
+                var cw = p["widthIn"]?.GetValue<double>() ?? 0;
+                var cd = p["depthIn"]?.GetValue<double>() ?? 0;
+                if (Math.Abs(cw - cd) <= 0.25) return false;
+                var ev = p["evidence"]?.GetValue<string>() ?? "";
+                // Intentional architectural structural piers / shear piers from the drawing are valid rectangular columns.
+                return !ev.Contains("pier", StringComparison.OrdinalIgnoreCase);
+            });
+
+            ctx.Progress.Advance(floorId, "Verifying doors & exterior-only windows hosted on solid walls...", 58);
+            var unhostedOpenings = new List<string>();
+            var interiorWindows = new List<string>();
+            foreach (var op in doors.Concat(wins))
+            {
+                var g = ParameterResolver.ParseObject(op.GeometryJson);
+                var hostId = g["hostWallBfId"]?.GetValue<string>() ?? "";
+                if (string.IsNullOrWhiteSpace(hostId) || !wallIds.Contains(hostId))
+                    unhostedOpenings.Add(op.Id);
+                else if (op.Category == "window" && extWallIds.Count > 0 && !extWallIds.Contains(hostId))
+                    interiorWindows.Add(op.Id);
+            }
+
+            var deterministicWarnings = new List<string>();
+            if (missingCore.Count > 0) deterministicWarnings.Add($"Missing core library families in cache: {string.Join(", ", missingCore)}");
+            if (nonSquareCols > 0) deterministicWarnings.Add($"{nonSquareCols} column(s) are not square.");
+            if (unhostedOpenings.Count > 0) deterministicWarnings.Add($"{unhostedOpenings.Count} opening(s) have missing host walls: {string.Join(", ", unhostedOpenings.Take(6))}");
+            if (interiorWindows.Count > 0) deterministicWarnings.Add($"{interiorWindows.Count} window(s) are hosted on interior walls: {string.Join(", ", interiorWindows.Take(6))}");
+            if (rawOpenings.Count > 0) deterministicWarnings.Add($"{rawOpenings.Count} generic raw opening(s) remain (should be doors/windows only).");
+
+            var summaryPayload = new
+            {
+                floorName = floor.Name,
+                levelElevationFt = floor.LevelElevationFt,
+                floorHeightFt = floor.FloorHeightFt,
+                counts = new { walls = walls.Count, columns = cols.Count, doors = doors.Count, windows = wins.Count, genericOpenings = rawOpenings.Count },
+                exteriorWallWidthsIn = extWallWidths.Distinct().OrderBy(x => x).ToList(),
+                interiorWallWidthsIn = intWallWidths.Distinct().OrderBy(x => x).ToList(),
+                nonSquareColumns = nonSquareCols,
+                unhostedOpenings,
+                interiorWindows,
+                missingCoreFamilies = missingCore,
+                deterministicWarnings
+            };
+
+            ctx.Progress.Advance(floorId, "AI is thinking & verifying build sequence (Columns → Walls → Doors & Windows)...", 78);
+            string aiRawJson;
+            try
+            {
+                aiRawJson = await ctx.Gemini.ThinkAndVerifyBeforeBuildAsync(JsonSerializer.Serialize(summaryPayload, JsonDefaults.Options), ct);
+            }
+            catch (Exception ex)
+            {
+                aiRawJson = JsonSerializer.Serialize(new
+                {
+                    approvedForBuild = deterministicWarnings.Count == 0,
+                    confidence = deterministicWarnings.Count == 0 ? 0.9 : 0.65,
+                    thinkingSteps = new[] { $"AI reasoning call skipped ({ex.Message}); deterministic checks completed." },
+                    warnings = deterministicWarnings,
+                    recommendations = Array.Empty<string>()
+                }, JsonDefaults.Options);
+            }
+
+            JsonNode? aiNode = null;
+            try { aiNode = JsonNode.Parse(aiRawJson); } catch { aiNode = JsonValue.Create(aiRawJson); }
+
+            var hasWarnings = deterministicWarnings.Count > 0 || (aiNode is JsonObject ao && ao["approvedForBuild"]?.GetValue<bool>() == false);
+            var verdict = hasWarnings ? "warnings" : "ready";
+            var finalMsg = hasWarnings
+                ? $"Verification finished with {deterministicWarnings.Count} warning(s) — review before building in Revit 2024."
+                : $"Verified OK: {cols.Count} square columns, {walls.Count} solid walls, {doors.Count} doors, {wins.Count} exterior windows ready to build.";
+            ctx.Progress.Complete(floorId, finalMsg, verdict);
+
+            return Results.Ok(new
+            {
+                verdict,
+                summary = summaryPayload,
+                library = libStatus,
+                aiReview = aiNode,
+                warnings = deterministicWarnings
+            });
+        });
+
+        // --- Curated Family Cache & Direct Revit Library Link ---
+        api.MapGet("/library/status", (BeamforgeAppContext ctx) =>
+            Results.Ok(ctx.Families.GetLibraryLinkSummary()));
+
         api.MapGet("/families", (BeamforgeAppContext ctx) =>
             Results.Ok(ctx.Families.CheckCache()));
 
@@ -815,6 +1046,24 @@ public static class BeamforgeServer
         ".dxf" => "image/vnd.dxf",
         _ => "application/octet-stream"
     };
+
+    private static (double X, double Y) ParseCadOriginOffset(IEnumerable<string> notes)
+    {
+        foreach (var note in notes)
+        {
+            if (note.StartsWith("CAD_ORIGIN_OFFSET_FT=", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = note["CAD_ORIGIN_OFFSET_FT=".Length..].Split(',');
+                if (parts.Length == 2 &&
+                    double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var x) &&
+                    double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var y))
+                {
+                    return (x, y);
+                }
+            }
+        }
+        return (0.0, 0.0);
+    }
 
     private static string SanitizeFileName(string name) =>
         new(name.Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_').ToArray());

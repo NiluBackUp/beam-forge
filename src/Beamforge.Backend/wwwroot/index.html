@@ -59,6 +59,16 @@
           <div id="extractProgress" class="status-box muted">
             Pass 1: Extraction · Pass 2: Independent Re-read Diff · Pass 3: Deterministic Geometry Check
           </div>
+          <div id="extractProgressPanel" class="ai-progress-panel hidden">
+            <div class="ai-progress-head">
+              <span id="extractProgressPhase">Waiting...</span>
+              <strong id="extractProgressPct">0%</strong>
+            </div>
+            <div class="ai-progress-track">
+              <div id="extractProgressBar" class="ai-progress-bar" style="width: 0%"></div>
+            </div>
+            <ul id="extractProgressSteps" class="ai-steps-list"></ul>
+          </div>
         </div>
 
         <div class="card">
@@ -83,6 +93,7 @@
         <div class="overlay-canvas-wrap">
           <div class="overlay-toolbar">
             <div class="layer-toggles">
+              <label><input type="checkbox" class="layer-toggle" value="underlay" checked /> CAD Plan</label>
               <label><input type="checkbox" class="layer-toggle" value="wall" checked /> Walls</label>
               <label><input type="checkbox" class="layer-toggle" value="door" checked /> Doors</label>
               <label><input type="checkbox" class="layer-toggle" value="window" checked /> Windows</label>
@@ -92,7 +103,8 @@
               <label><input type="checkbox" class="layer-toggle" value="footing" checked /> Footings</label>
               <label><input type="checkbox" class="layer-toggle" value="slab" checked /> Slabs</label>
               <label><input type="checkbox" class="layer-toggle" value="stair" checked /> Stairs</label>
-              <label><input type="checkbox" class="layer-toggle" value="room" checked /> Rooms</label>
+              <label><input type="checkbox" class="layer-toggle" value="room" /> Rooms</label>
+              <label><input type="checkbox" class="layer-toggle" value="tags" /> Tags</label>
               <label><input type="checkbox" class="layer-toggle" value="furniture" checked /> Furniture/WC</label>
             </div>
             <div class="zoom-controls">
@@ -197,9 +209,21 @@
           <p class="muted">Requires explicit coordinate approval. Generates one Dynamo <code>.dyn</code> per floor and executes named transactions per element group via pyRevit ExternalEvent.</p>
           <div id="approvalGateBanner" class="status-box">Checking approval status...</div>
           <div class="actions-row">
+            <button class="btn btn-primary" id="btnVerifyBeforeBuild">AI Think &amp; Verify Before Build</button>
             <button class="btn btn-accent" id="btnBuildFloor">Generate .dyn &amp; Build in Revit</button>
             <button class="btn" id="btnDownloadDyn">Download Floor .dyn</button>
             <button class="btn" id="btnAiRepair">AI Repair Proposal</button>
+          </div>
+          <div id="buildProgressPanel" class="ai-progress-panel hidden">
+            <div class="ai-progress-head">
+              <span id="buildProgressPhase">Waiting...</span>
+              <strong id="buildProgressPct">0%</strong>
+            </div>
+            <div class="ai-progress-track">
+              <div id="buildProgressBar" class="ai-progress-bar" style="width: 0%"></div>
+            </div>
+            <ul id="buildProgressSteps" class="ai-steps-list"></ul>
+            <div id="buildVerifySummary" class="ai-verify-summary hidden"></div>
           </div>
           <h3>Build Runs</h3>
           <div id="buildRunsList" class="build-runs"></div>
@@ -235,14 +259,19 @@
             <label>pyRevit Routes Port
               <input type="number" id="setRoutesPort" />
             </label>
+            <label>Revit Family Library Folder (<code>revit libs us</code>)
+              <input type="text" id="setRevitLibraryDir" placeholder="D:\New folder (2)\beam-forge\revit libs us" />
+            </label>
             <button class="btn btn-primary" id="btnSaveSettings">Save to Local .env</button>
           </div>
         </div>
 
         <div class="card">
-          <h2>Health Check, Curated Families &amp; Updates</h2>
+          <h2>Health Check, Linked Library &amp; Updates</h2>
+          <div id="libraryLinkBox" class="status-box muted">Checking linked Revit family library...</div>
           <div class="actions-row">
             <button class="btn" id="btnRefreshHealth">Run Health Check</button>
+            <button class="btn" id="btnCheckLibrary">Verify Library Link</button>
             <button class="btn" id="btnRepairFamilies">Verify / Repair Curated Families</button>
             <button class="btn" id="btnCheckUpdates">Check GitHub Updates</button>
           </div>
