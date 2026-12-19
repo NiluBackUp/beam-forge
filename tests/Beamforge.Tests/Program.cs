@@ -10,6 +10,7 @@ using Beamforge.Core.Configuration;
 using Beamforge.Core.Dynamo;
 using Beamforge.Core.EnvironmentCheck;
 using Beamforge.Core.Families;
+using Beamforge.Core.Geometry;
 using Beamforge.Core.Models;
 using Beamforge.Core.Parameters;
 using Beamforge.Core.Storage;
@@ -23,6 +24,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 var rootDir = ResolveRepoRoot();
+if (args.Length > 0 && args[0] == "--gate-b")
+{
+    return await RunGateBLiveGeminiAsync(rootDir);
+}
 var tests = new List<(string Name, Func<Task> Body)>
 {
     ("01. Contracts, Configs, Icons, and Sample Fixture Integrity", () => TestContractsAndAssetsAsync(rootDir)),
@@ -38,7 +43,12 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("11. Solid Dual-Wall Collapse, Jamb Removal, Enclosed Rooms With Doors & Room Tagging", () => TestSolidWallsRoomsAndTagsAsync(rootDir)),
     ("12. Linked Revit Library, Progress Tracker & AI Pre-Build Think-and-Verify", () => TestLibraryLinkAndAiProgressAsync(rootDir)),
     ("13. Multi-Floor ID Isolation, Column-Face Loop Closure & Fresh Preview Cache Headers", () => TestMultiFloorIsolationAndPreviewAsync(rootDir)),
-    ("14. Ground Floor Fixture: Detailed Lines, Nodes, Meta Columns & Beamforge Verification", () => TestGroundFloorFixturePlaytestAsync(rootDir))
+    ("14. Ground Floor Fixture: Detailed Lines, Nodes, Meta Columns & Beamforge Verification", () => TestGroundFloorFixturePlaytestAsync(rootDir)),
+    ("15. Shared Transform Parity, Calibration Auth API & DeleteBuildRuns Guard", () => TestTransformCalibrationAndGuardsAsync(rootDir)),
+    ("16. Gemini Verify Fail-Fast, Schema/Repair, Retry-After, Heartbeat, 30s Watchdog & Cancel/Resume Auth", () => TestGeminiPolicyHeartbeatAndWatchdogAsync(rootDir)),
+    ("17. Structure v2: VerifyModel Before Extract, Resume Pass Cache, Defaults, Short Codes & Grouped .dyn", () => TestStructureV2AndResumeCacheAsync(rootDir)),
+    ("18. Component 5: Interpret-Instruction Guard, Detail-Line Fallback API & Next-Floor Auth", () => TestComponent5EndpointsAsync(rootDir)),
+    ("19. Component 6: Structure Defaults Runtime Win, Lessons API & Confirmed History Clear", () => TestComponent6EndpointsAndDefaultsAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -146,11 +156,49 @@ static Task TestDatabaseAndSecretsAsync(string root)
         var dbPath = Path.Combine(tmp, "beamforge.db");
         using var db = new SqliteDb(dbPath);
         var first = MigrationRunner.ApplyMigrations(db, Path.Combine(root, "migrations"));
-        Assert(first.Count == 1 && first[0] == "0001_init", "Expected 0001_init migration applied");
+        Assert(first.Contains("0001_init") && first.Contains("0002_structure_v2"), "Expected 0001_init and 0002_structure_v2 migrations applied");
         var second = MigrationRunner.ApplyMigrations(db, Path.Combine(root, "migrations"));
         Assert(second.Count == 0, "Migrations must be idempotent");
 
         var repo = new BeamforgeRepository(db);
+
+        // Component 1 checks: legacy nullable ScaleInfo, type code allocation, pass cache input_hash invalidation, detail_line_refs
+        var legacyScale = new ScaleInfo("1/4\"=1'-0\"", 16.5, null, null, 0.9, null);
+        Assert(!legacyScale.IsCalibrated, "Legacy ScaleInfo without originPx/imageSizePx must report IsCalibrated == false");
+        var calScale = new ScaleInfo("16.5 px/ft", 16.5, 33.4, 44.2, 0.98, "calibrated", new Point2D(14, 164), new ImageBoundsPx(709, 1050));
+        Assert(calScale.IsCalibrated, "Calibrated ScaleInfo with originPx + imageSizePx must report IsCalibrated == true");
+
+        var allocated = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        Assert(BeamforgeTypeCodes.AllocateWallTypeCode("W1", 10.0, allocated) == "W1", "First thickness allocates W1");
+        Assert(BeamforgeTypeCodes.AllocateWallTypeCode("W1", 10.0, allocated) == "W1", "Same thickness reuses W1");
+        Assert(BeamforgeTypeCodes.AllocateWallTypeCode("W1", 15.0, allocated) == "W1B", "Second distinct thickness allocates W1B (never reuses W1)");
+        Assert(BeamforgeTypeCodes.NormalizeWindowCode("W1") == "WIN1" && BeamforgeTypeCodes.GetLegacyDisplayCode("window", "WIN1") == "W1 (legacy)",
+            "Window legacy display mapping must map W1 -> WIN1 while preserving display label");
+
+        var pC1 = repo.CreateProject("C1 Test", 2024, "US Imperial");
+        var fC1 = repo.CreateFloor(pC1.Id, "Ground", 0, 10, 9, 0);
+        var blobStoreTmp = new BlobStore(Path.Combine(tmp, "blobs_c1"));
+        var bC1 = blobStoreTmp.PutBytes(new byte[] { 1, 2, 3, 4 }, ".jpg");
+        var pfC1 = repo.CreatePlanFile(pC1.Id, fC1.Id, "gf.jpg", bC1, "image/jpeg");
+        repo.SaveFloorCalibration(new FloorCalibrationRecord
+        {
+            FloorId = fC1.Id, PixelsPerFoot = 16.5, OriginXPx = 14, OriginYPx = 164, ImageWPx = 709, ImageHPx = 1050, RotationDeg = 0, Source = "user", Confirmed = true
+        });
+        var calLoaded = repo.GetFloorCalibration(fC1.Id);
+        Assert(calLoaded is not null && calLoaded.Confirmed && Math.Abs(calLoaded.OriginXPx - 14) < 1e-6 && Math.Abs(calLoaded.OriginYPx - 164) < 1e-6,
+            "Floor calibration must persist and reload from SQLite");
+
+        var runC1 = repo.CreateExtractionRun(pfC1.Id, fC1.Id, "Pass 1", 300);
+        var h1 = BeamforgeTypeCodes.ComputePassCacheInputHash("imgA", "gemini-2.5-flash", "v2", "{}");
+        var h2 = BeamforgeTypeCodes.ComputePassCacheInputHash("imgA", "gemini-2.5-flash", "v2", "{\"ext\":9}");
+        repo.SaveRunPassCache(runC1.Id, 1, "gemini-2.5-flash", h1, "{\"ok\":true}");
+        Assert(repo.GetRunPassCache(runC1.Id, h1).ContainsKey(1), "Pass cache must hit on matching input hash");
+        Assert(!repo.GetRunPassCache(runC1.Id, h2).ContainsKey(1), "Pass cache must invalidate on mismatched input hash");
+
+        repo.SaveDetailLineRefs(fC1.Id, [(4201L, "BF_REF:WL-01", "Beamforge-CheckLine"), (4202L, "BF_REF:COL-01", "Beamforge-CheckLine")]);
+        Assert(repo.ListDetailLineRefs(fC1.Id).Count == 2, "DetailLine fallback refs must persist");
+        repo.DeleteDetailLineRefs(fC1.Id);
+        Assert(repo.ListDetailLineRefs(fC1.Id).Count == 0, "DetailLine fallback refs must delete cleanly");
         bool blockedSecret = false;
         try { repo.SetSetting("gemini_api_key", "secret"); } catch (InvalidOperationException) { blockedSecret = true; }
         Assert(blockedSecret, "Repository must refuse storing GEMINI_API_KEY in SQLite");
@@ -177,6 +225,15 @@ static Task TestHierarchicalParametersAsync(string root)
         using var db = new SqliteDb(Path.Combine(tmp, "beamforge.db"));
         MigrationRunner.ApplyMigrations(db, Path.Combine(root, "migrations"));
         var repo = new BeamforgeRepository(db);
+        // Phase 1 Structure source of truth (parameters.structure.json)
+        var structResolver = new ParameterResolver(Path.Combine(root, "config", "parameters.structure.json"));
+        var structDef = structResolver.GetDefaults();
+        Assert(structDef["walls"]!["exteriorThicknessIn"]!.GetValue<double>() == 10.0 &&
+               structDef["walls"]!["interiorThicknessIn"]!.GetValue<double>() == 5.0 &&
+               structDef["openings"]!["WIN2"]!["sillIn"]!.GetValue<double>() == 48.0,
+            "Phase 1 structure defaults must be W1=10\", W2=5\", WIN2 sill=48\"");
+
+        // Legacy pre-v2 compatibility check (explicit parameters.default.json)
         var resolver = new ParameterResolver(Path.Combine(root, "config", "parameters.default.json"));
 
         var proj = repo.CreateProject("Param Test");
@@ -1208,6 +1265,537 @@ static async Task TestGroundFloorFixturePlaytestAsync(string root)
     }
 }
 
+static async Task TestTransformCalibrationAndGuardsAsync(string root)
+{
+    // 1. Shared transform vectors (rotation 0 & 90, flipY false & true) verified against PlanTransform.cs
+    var vecPath = Path.Combine(root, "tests", "fixtures", "transform-vectors.json");
+    Assert(File.Exists(vecPath), "Missing tests/fixtures/transform-vectors.json");
+    var vecDoc = JsonNode.Parse(await File.ReadAllTextAsync(vecPath))!;
+    foreach (var c in vecDoc["cases"]!.AsArray())
+    {
+        var name = c!["name"]!.GetValue<string>();
+        var ppf = c["pixelsPerFoot"]!.GetValue<double>();
+        var ox = c["originPx"]!["x"]!.GetValue<double>();
+        var oy = c["originPx"]!["y"]!.GetValue<double>();
+        var rot = c["rotationDeg"]!.GetValue<double>();
+        var flipY = c["flipY"]!.GetValue<bool>();
+        var ix = c["imagePx"]!["x"]!.GetValue<double>();
+        var iy = c["imagePx"]!["y"]!.GetValue<double>();
+        var expX = c["expectedWorldFt"]!["x"]!.GetValue<double>();
+        var expY = c["expectedWorldFt"]!["y"]!.GetValue<double>();
+
+        var tr = new PlanTransform(ppf, new Point2D(ox, oy), new ImageBoundsPx(c["imageSizePx"]!["width"]!.GetValue<int>(), c["imageSizePx"]!["height"]!.GetValue<int>()), rot, flipY);
+        var w = tr.ImageToWorld(ix, iy);
+        Assert(Math.Abs(w.X - expX) < 1e-6 && Math.Abs(w.Y - expY) < 1e-6,
+            $"Transform vector '{name}' image->world mismatch: got ({w.X}, {w.Y}), expected ({expX}, {expY})");
+        var back = tr.WorldToImage(w.X, w.Y);
+        Assert(Math.Abs(back.X - ix) < 1e-6 && Math.Abs(back.Y - iy) < 1e-6,
+            $"Transform vector '{name}' round-trip mismatch: got ({back.X}, {back.Y}), expected ({ix}, {iy})");
+    }
+
+    // Confirm JS & Python mirrors expose identical flipY + rotation parameters
+    var jsText = await File.ReadAllTextAsync(Path.Combine(root, "src", "Beamforge.Backend", "wwwroot", "transform.js"));
+    var pyText = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "transform.py"));
+    Assert(jsText.Contains("flipY") && jsText.Contains("imageToWorld") && jsText.Contains("worldToImage"), "transform.js missing flipY/forward/inverse");
+    Assert(pyText.Contains("flip_y") && pyText.Contains("image_to_world") && pyText.Contains("world_to_image"), "transform.py missing flip_y/forward/inverse");
+
+    // Confirm localhost app.js no longer hard-codes PLAN_IMAGE_PAD_PX or silent 24.0 px/ft fallback
+    var appJs = await File.ReadAllTextAsync(Path.Combine(root, "src", "Beamforge.Backend", "wwwroot", "app.js"));
+    Assert(!appJs.Contains("PLAN_IMAGE_PAD_PX") && !appJs.Contains("|| 24.0"), "app.js must not contain PLAN_IMAGE_PAD_PX or silent 24.0 default");
+    Assert(appJs.Contains("Calibration Required"), "app.js must render visible Calibration Required error state when uncalibrated");
+
+    // 2. Calibration API auth (GET read-only, PUT bridge-token protected) + DeleteBuildRunsForFloorConfirmed guard
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_c2_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=cal-secret-token
+        """);
+
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("cal-secret-token")));
+    var memServer = new InMemoryTestServer();
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+    await app.StartAsync();
+
+    try
+    {
+        using var client = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8772") };
+        var projId = JsonNode.Parse(await (await client.PostAsync("/api/projects", JsonBody(new { name = "Cal Test", templateName = "US Imperial", revitVersion = 2024 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+        var flrId = JsonNode.Parse(await (await client.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Ground", levelElevationFt = 0, floorHeightFt = 10 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+
+        // Initially uncalibrated
+        var get0 = JsonNode.Parse(await (await client.GetAsync($"/api/floors/{flrId}/calibration")).Content.ReadAsStringAsync())!;
+        Assert(!get0["calibrated"]!.GetValue<bool>(), "Uncalibrated floor must report calibrated=false");
+
+        // PUT without token -> 401
+        var payload = new { pixelsPerFoot = 16.5, originXPx = 14.0, originYPx = 164.0, imageWPx = 709, imageHPx = 1050, rotationDeg = 0.0, source = "revit-panel", confirmed = true };
+        var putUnauth = await client.PutAsync($"/api/floors/{flrId}/calibration", JsonBody(payload));
+        Assert(putUnauth.StatusCode == HttpStatusCode.Unauthorized, "PUT /calibration without bridge token must return 401");
+
+        // PUT with valid token -> 200 persisted
+        using var req = new HttpRequestMessage(HttpMethod.Put, $"/api/floors/{flrId}/calibration") { Content = JsonBody(payload) };
+        req.Headers.Add("X-Beamforge-Token", "cal-secret-token");
+        var putOk = await client.SendAsync(req);
+        putOk.EnsureSuccessStatusCode();
+
+        var get1 = JsonNode.Parse(await (await client.GetAsync($"/api/floors/{flrId}/calibration")).Content.ReadAsStringAsync())!;
+        Assert(get1["calibrated"]!.GetValue<bool>() && Math.Abs(get1["calibration"]!["originXPx"]!.GetValue<double>() - 14.0) < 1e-6,
+            "GET /calibration must return persisted floor calibration");
+
+        // DeleteBuildRunsForFloorConfirmed safety guard
+        ctx.Repo.CreateBuildRun(projId, flrId, null);
+        ctx.Repo.CreateBuildRun(projId, flrId, null);
+        Assert(ctx.Repo.CountBuildRunsForFloor(flrId) == 2, "Expected 2 seeded build runs");
+
+        bool threwUnconfirmed = false;
+        try { ctx.Repo.DeleteBuildRunsForFloorConfirmed(flrId, 2, confirmed: false); } catch { threwUnconfirmed = true; }
+        Assert(threwUnconfirmed && ctx.Repo.CountBuildRunsForFloor(flrId) == 2, "DeleteBuildRunsForFloorConfirmed must refuse unconfirmed delete");
+
+        bool threwMismatch = false;
+        try { ctx.Repo.DeleteBuildRunsForFloorConfirmed(flrId, 1, confirmed: true); } catch { threwMismatch = true; }
+        Assert(threwMismatch && ctx.Repo.CountBuildRunsForFloor(flrId) == 2, "DeleteBuildRunsForFloorConfirmed must refuse count mismatch");
+
+        var deleted = ctx.Repo.DeleteBuildRunsForFloorConfirmed(flrId, 2, confirmed: true);
+        Assert(deleted == 2 && ctx.Repo.CountBuildRunsForFloor(flrId) == 0, "Confirmed exact-count delete must remove exactly 2 runs");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestGeminiPolicyHeartbeatAndWatchdogAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_c3_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        GEMINI_API_KEY=mock-key
+        GEMINI_MODEL=gemini-retired-test
+        GEMINI_MAX_RETRIES=3
+        GEMINI_TIMEOUT_SECONDS=15
+        GEMINI_RUN_DEADLINE_SECONDS=60
+        GEMINI_HEARTBEAT_SECONDS=2
+        GEMINI_WATCHDOG_TIMEOUT_SECONDS=30
+        BEAMFORGE_BRIDGE_TOKEN=c3-token
+        """);
+
+    var env = new EnvConfig(root, envPath);
+
+    // 1. Model verification fails fast on 404 naming configured model
+    var handler = new ScriptedGeminiHandler();
+    handler.Enqueue(HttpStatusCode.NotFound, """{"error":"Model not found"}""");
+    var client404 = new HttpGeminiClient(env, new HttpClient(handler));
+    var check = await client404.VerifyModelAsync();
+    Assert(!check.Ok && check.StatusCode == 404 && check.Message.Contains("gemini-retired-test") && handler.Calls.Count == 1,
+        "VerifyModelAsync must fail fast on 404 in 1 call naming GEMINI_MODEL");
+
+    // 2. 404 on generateContent fails fast (NO retry)
+    var handlerNoRetry = new ScriptedGeminiHandler();
+    handlerNoRetry.Enqueue(HttpStatusCode.NotFound, """{"error":"bad model"}""");
+    var clientNoRetry = new HttpGeminiClient(env, new HttpClient(handlerNoRetry));
+    bool threw404 = false;
+    try { await clientNoRetry.ExtractFloorPlanAsync([1, 2], "image/jpeg", "Ground", 1, new JsonObject(), CancellationToken.None); }
+    catch { threw404 = true; }
+    Assert(threw404 && handlerNoRetry.Calls.Count == 1, $"404 on generateContent must NOT retry (calls={handlerNoRetry.Calls.Count})");
+
+    // 3. 429 with Retry-After retries and sends temperature=0 + responseSchema
+    var validExtJson = """{"schemaVersion":"1.0","floorName":"Ground","scale":{"text":"16.5","pixelsPerFoot":16.5,"confidence":0.9},"constructionSystem":{"system":"masonry","wallNotes":[],"confidence":0.9,"evidence":"e"},"units":"decimal-feet","imageBoundsPx":{"width":100,"height":100},"walls":[],"openings":[],"rooms":[],"columns":[],"beams":[],"footings":[],"slabs":[],"stairs":[],"ceilings":[],"furniture":[],"fixtures":[],"notes":[]}""";
+    var handler429 = new ScriptedGeminiHandler();
+    handler429.Enqueue(HttpStatusCode.TooManyRequests, "rate limit", retryAfterSeconds: 1);
+    handler429.Enqueue(HttpStatusCode.OK, JsonSerializer.Serialize(new { candidates = new[] { new { content = new { parts = new[] { new { text = validExtJson } } } } } }));
+    var client429 = new HttpGeminiClient(env, new HttpClient(handler429));
+    var extracted = await client429.ExtractFloorPlanAsync([1, 2], "image/jpeg", "Ground", 1, new JsonObject(), CancellationToken.None);
+    Assert(extracted.FloorName == "Ground" && handler429.Calls.Count == 2, $"429 must retry once and succeed (calls={handler429.Calls.Count})");
+    Assert(handler429.RequestBodies[0].Contains("\"temperature\": 0") || handler429.RequestBodies[0].Contains("\"temperature\":0"),
+        "Gemini request must send temperature=0");
+    Assert(handler429.RequestBodies[0].Contains("responseSchema"), "Gemini request must send strict responseSchema");
+
+    // 4. Malformed JSON triggers EXACTLY 1 repair call, then succeeds (or stops at 2 total)
+    var handlerRepair = new ScriptedGeminiHandler();
+    handlerRepair.Enqueue(HttpStatusCode.OK, JsonSerializer.Serialize(new { candidates = new[] { new { content = new { parts = new[] { new { text = "{bad json" } } } } } }));
+    handlerRepair.Enqueue(HttpStatusCode.OK, JsonSerializer.Serialize(new { candidates = new[] { new { content = new { parts = new[] { new { text = validExtJson } } } } } }));
+    var clientRepair = new HttpGeminiClient(env, new HttpClient(handlerRepair));
+    var repaired = await clientRepair.ExtractFloorPlanAsync([1, 2], "image/jpeg", "Ground", 1, new JsonObject(), CancellationToken.None);
+    Assert(repaired.FloorName == "Ground" && handlerRepair.Calls.Count == 2 && handlerRepair.RequestBodies[1].Contains("VALIDATION ERRORS"),
+        "Schema failure must perform exactly 1 repair call with validation errors");
+
+    // 5. Independent heartbeat timer ticks + 30s watchdog distinguishes live vs stale runs + token-protected cancel/resume
+    var tracker = new ProgressTracker();
+    tracker.Start("flr_hb", "extract", "Pass 1", 10, "run_hb");
+    int ticks = 0;
+    using (tracker.StartHeartbeatLoop("flr_hb", TimeSpan.FromMilliseconds(220), _ => Interlocked.Increment(ref ticks)))
+    {
+        await Task.Delay(750);
+    }
+    Assert(ticks >= 2, $"Independent heartbeat timer must tick during long call (ticks={ticks})");
+
+    using var ctx = new BeamforgeAppContext(root, envPath, client429, new HttpClient(new MockPyRevitBridge("c3-token")));
+    var memServer = new InMemoryTestServer();
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+    await app.StartAsync();
+    try
+    {
+        var proj = ctx.Repo.CreateProject("Watchdog", 2024, "US Imperial");
+        var flr = ctx.Repo.CreateFloor(proj.Id, "Ground", 0, 10);
+        var blob = ctx.Blobs.PutBytes([1, 2, 3], ".jpg");
+        var pf = ctx.Repo.CreatePlanFile(proj.Id, flr.Id, "gf.jpg", blob, "image/jpeg");
+        var freshRun = ctx.Repo.CreateExtractionRun(pf.Id, flr.Id, "Pass 1", 300);
+        var staleRun = ctx.Repo.CreateExtractionRun(pf.Id, flr.Id, "Pass 1", 300);
+        // Push staleRun heartbeat 45s into the past (> 30s watchdog threshold)
+        ctx.Db.ExecuteNonQuery("UPDATE extraction_runs SET heartbeat_at = @old WHERE id = @id;",
+            ("old", DateTimeOffset.UtcNow.AddSeconds(-45).ToString("O")), ("id", staleRun.Id));
+
+        var failedCount = ctx.Repo.FailStaleExtractionRuns(TimeSpan.FromSeconds(30));
+        Assert(failedCount == 1, $"30s watchdog must fail ONLY stale run (failed={failedCount})");
+        Assert(ctx.Repo.GetExtractionRun(freshRun.Id)!.Status == "running", "Fresh run must stay alive under 30s watchdog");
+        Assert(ctx.Repo.GetExtractionRun(staleRun.Id)!.Status == "failed", "Stale run (>30s) must flip to failed");
+
+        // Cancel & Resume require X-Beamforge-Token
+        using var http = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8773") };
+        Assert((await http.PostAsync($"/api/runs/{freshRun.Id}/cancel", null)).StatusCode == HttpStatusCode.Unauthorized,
+            "POST /cancel without bridge token must return 401");
+        Assert((await http.PostAsync($"/api/runs/{staleRun.Id}/resume", null)).StatusCode == HttpStatusCode.Unauthorized,
+            "POST /resume without bridge token must return 401");
+
+        using var cancelReq = new HttpRequestMessage(HttpMethod.Post, $"/api/runs/{freshRun.Id}/cancel");
+        cancelReq.Headers.Add("X-Beamforge-Token", "c3-token");
+        (await http.SendAsync(cancelReq)).EnsureSuccessStatusCode();
+        Assert(ctx.Repo.GetExtractionRun(freshRun.Id)!.Status == "cancelled", "Cancelled run must end in status='cancelled'");
+
+        using var resumeReq = new HttpRequestMessage(HttpMethod.Post, $"/api/runs/{staleRun.Id}/resume");
+        resumeReq.Headers.Add("X-Beamforge-Token", "c3-token");
+        (await http.SendAsync(resumeReq)).EnsureSuccessStatusCode();
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestStructureV2AndResumeCacheAsync(string root)
+{
+    // 1. Validate config/parameters.structure.json locked defaults
+    var structPath = Path.Combine(root, "config", "parameters.structure.json");
+    Assert(File.Exists(structPath), "Missing config/parameters.structure.json");
+    var structJson = JsonNode.Parse(await File.ReadAllTextAsync(structPath))!;
+    Assert(structJson["walls"]!["exteriorThicknessIn"]!.GetValue<double>() == 10.0 && structJson["walls"]!["exteriorType"]!.GetValue<string>() == "W1", "Exterior default must be W1 10\"");
+    Assert(structJson["walls"]!["interiorThicknessIn"]!.GetValue<double>() == 5.0 && structJson["walls"]!["interiorType"]!.GetValue<string>() == "W2", "Interior default must be W2 5\"");
+    Assert(structJson["columns"]!["widthIn"]!.GetValue<double>() == 10.0 && structJson["columns"]!["depthIn"]!.GetValue<double>() == 10.0 && structJson["columns"]!["type"]!.GetValue<string>() == "C1", "Column default must be C1 10x10\"");
+    Assert(structJson["openings"]!["windowSillIn"]!.GetValue<double>() == 48.0 && structJson["openings"]!["inPhase1Scope"]!.GetValue<bool>(), "Hosted openings D1-D3 / WIN1-WIN3 at 48\" uniform exterior sill must be in Phase 1 scope");
+
+    // 2. Validate .dyn grouped transaction order & distinct wall type codes (W1, W1B)
+    var job = new BridgeJob
+    {
+        FloorName = "Ground",
+        FloorHeightFt = 10,
+        Elements =
+        [
+            new BridgeJobElement { Id = "WL-E1", BfCode = "BF-EXT-10IN", Category = "wall", Geometry = JsonDocument.Parse("{\"kind\":\"external\"}").RootElement.Clone(), Parameters = JsonDocument.Parse("{\"thicknessIn\":10}").RootElement.Clone() },
+            new BridgeJobElement { Id = "WL-E2", BfCode = "BF-EXT-15IN", Category = "wall", Geometry = JsonDocument.Parse("{\"kind\":\"external\"}").RootElement.Clone(), Parameters = JsonDocument.Parse("{\"thicknessIn\":15}").RootElement.Clone() },
+            new BridgeJobElement { Id = "WL-I1", BfCode = "BF-INT-5IN", Category = "wall", Geometry = JsonDocument.Parse("{\"kind\":\"internal\"}").RootElement.Clone(), Parameters = JsonDocument.Parse("{\"thicknessIn\":5}").RootElement.Clone() },
+            new BridgeJobElement { Id = "COL-1", BfCode = "COL", Category = "column", Geometry = JsonDocument.Parse("{}").RootElement.Clone(), Parameters = JsonDocument.Parse("{\"widthIn\":10,\"depthIn\":10}").RootElement.Clone() },
+            new BridgeJobElement { Id = "WIN-1", BfCode = "W1", Category = "window", Geometry = JsonDocument.Parse("{}").RootElement.Clone(), Parameters = JsonDocument.Parse("{\"sillIn\":48}").RootElement.Clone() }
+        ]
+    };
+    var dynJson = DynamoGraphGenerator.GenerateFloorGraphJson(job);
+    Assert(job.Elements[0].BfCode == "W1" && job.Elements[1].BfCode == "W1B", "Second distinct exterior thickness must allocate W1B, never share W1");
+    Assert(job.Elements[2].BfCode == "W2" && job.Elements[3].BfCode == "C1" && job.Elements[4].BfCode == "WIN1", "Structure codes must map W2, C1, WIN1");
+    Assert(job.TransactionOrder[0] == "detail_lines" && job.TransactionOrder[1] == "exterior_shell" && job.TransactionOrder[2] == "verify_gate",
+        "Dynamo transaction order must start detail_lines -> exterior_shell -> verify_gate");
+    Assert(dynJson.Contains("detail_lines") && dynJson.Contains("verify_gate") && !dynJson.Contains("\\u0022"), "Generated .dyn must include grouped order without \\u0022 escapes");
+
+    // 3. Prove VerifyModelAsync runs BEFORE extraction AND resume reuses cached Pass 1 + invalidates on hash mismatch
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_c4_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        GEMINI_API_KEY=mock
+        GEMINI_MODEL=gemini-2.5-flash
+        BEAMFORGE_BRIDGE_TOKEN=c4-token
+        """);
+
+    var validExtJson = """{"schemaVersion":"1.0","floorName":"Ground","scale":{"text":"16.5","pixelsPerFoot":16.5,"confidence":0.9},"constructionSystem":{"system":"masonry","wallNotes":[],"confidence":0.9,"evidence":"e"},"units":"decimal-feet","imageBoundsPx":{"width":100,"height":100},"walls":[],"openings":[],"rooms":[],"columns":[],"beams":[],"footings":[],"slabs":[],"stairs":[],"ceilings":[],"furniture":[],"fixtures":[],"notes":[]}""";
+    var spyFailModel = new SpyGeminiClient(validExtJson, modelOk: false);
+    using var ctxFail = new BeamforgeAppContext(root, envPath, spyFailModel, new HttpClient(new MockPyRevitBridge("c4-token")));
+    try
+    {
+        var proj = ctxFail.Repo.CreateProject("FailFast", 2024, "US Imperial");
+        var flr = ctxFail.Repo.CreateFloor(proj.Id, "Ground", 0, 10);
+        var pf = ctxFail.Repo.CreatePlanFile(proj.Id, flr.Id, "gf.jpg", ctxFail.Blobs.PutBytes([1, 2, 3], ".jpg"), "image/jpeg");
+        bool threw = false;
+        try { await ctxFail.Pipeline.RunThreePassVerificationAsync(pf, [1, 2, 3], flr, proj); } catch { threw = true; }
+        Assert(threw && spyFailModel.VerifyCalls == 1 && spyFailModel.ExtractCalls.Count == 0,
+            "VerifyModelAsync must run BEFORE extraction and fail fast without calling ExtractFloorPlanAsync");
+    }
+    finally { }
+
+    var tmpRes = Path.Combine(Path.GetTempPath(), $"bf_c4r_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmpRes);
+    var envPathRes = Path.Combine(tmpRes, ".env");
+    await File.WriteAllTextAsync(envPathRes, $"""
+        BEAMFORGE_DATA_DIR={tmpRes}
+        BEAMFORGE_DB_PATH={Path.Combine(tmpRes, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmpRes, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmpRes, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmpRes, "family-cache")}
+        GEMINI_API_KEY=mock
+        GEMINI_MODEL=gemini-2.5-flash
+        BEAMFORGE_BRIDGE_TOKEN=c4-token
+        """);
+    // Resume proof: pre-seed Pass 1 cache with matching inputHash -> Pass 1 MUST be skipped (only Pass 2 called)
+    var spyResume = new SpyGeminiClient(validExtJson, modelOk: true);
+    using var ctxRes = new BeamforgeAppContext(root, envPathRes, spyResume, new HttpClient(new MockPyRevitBridge("c4-token")));
+    try
+    {
+        var proj = ctxRes.Repo.CreateProject("Resume", 2024, "US Imperial");
+        var flr = ctxRes.Repo.CreateFloor(proj.Id, "Ground", 0, 10);
+        var blob = ctxRes.Blobs.PutBytes([4, 5, 6], ".jpg");
+        var pf = ctxRes.Repo.CreatePlanFile(proj.Id, flr.Id, "gf.jpg", blob, "image/jpeg");
+        var run = ctxRes.Repo.CreateExtractionRun(pf.Id, flr.Id, "Pass 1", 300);
+
+        var defaults = ctxRes.Parameters.ResolveForFloor(ctxRes.Repo, proj, flr);
+        var matchHash = BeamforgeTypeCodes.ComputePassCacheInputHash(pf.BlobSha256, ctxRes.Env.GeminiModel, HttpGeminiClient.PromptVersion, defaults.ToJsonString());
+        ctxRes.Repo.SaveRunPassCache(run.Id, 1, ctxRes.Env.GeminiModel, matchHash, validExtJson);
+
+        await ctxRes.Pipeline.RunThreePassVerificationAsync(pf, [4, 5, 6], flr, proj, CancellationToken.None, run.Id);
+        Assert(spyResume.VerifyCalls == 1 && spyResume.ExtractCalls.SequenceEqual([2]),
+            $"Resume with matching inputHash must reuse cached Pass 1 and call ONLY Pass 2 (got: [{string.Join(",", spyResume.ExtractCalls)}])");
+
+        // Now change a parameter (invalidates inputHash) -> BOTH Pass 1 and Pass 2 must execute fresh!
+        spyResume.ExtractCalls.Clear();
+        ctxRes.Repo.UpdateProjectParameters(proj.Id, "{\"walls\":{\"exteriorThicknessIn\":12}}");
+        var projUpdated = ctxRes.Repo.GetProject(proj.Id)!;
+        await ctxRes.Pipeline.RunThreePassVerificationAsync(pf, [4, 5, 6], flr, projUpdated, CancellationToken.None, run.Id);
+        Assert(spyResume.ExtractCalls.SequenceEqual([1, 2]),
+            $"Changed parameters must invalidate pass cache and run fresh [1,2] (got: [{string.Join(",", spyResume.ExtractCalls)}])");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+        try { Directory.Delete(tmpRes, true); } catch { }
+    }
+}
+
+static async Task TestComponent5EndpointsAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_c5_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=c5-token
+        """);
+
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("c5-token")));
+    var memServer = new InMemoryTestServer();
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+    await app.StartAsync();
+
+    try
+    {
+        using var http = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8775") };
+        var projId = JsonNode.Parse(await (await http.PostAsync("/api/projects", JsonBody(new { name = "C5", templateName = "US Imperial", revitVersion = 2024 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+        var flrId = JsonNode.Parse(await (await http.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Ground", levelElevationFt = 0, floorHeightFt = 10 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+
+        // 1. interpret-instruction requires X-Beamforge-Token
+        Assert((await http.PostAsync($"/api/floors/{flrId}/interpret-instruction", JsonBody(new { instruction = "make exterior wall 9 inches" }))).StatusCode == HttpStatusCode.Unauthorized,
+            "interpret-instruction without bridge token must return 401");
+
+        // 2. Rejects arbitrary Python / code execution
+        using (var badReq = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{flrId}/interpret-instruction") { Content = JsonBody(new { instruction = "import os; os.system('calc')" }) })
+        {
+            badReq.Headers.Add("X-Beamforge-Token", "c5-token");
+            Assert((await http.SendAsync(badReq)).StatusCode == HttpStatusCode.BadRequest, "Code-injection instruction must be rejected with 400");
+        }
+
+        // 3. Returns strict JSON parameter patch requiring explicit confirmation
+        using (var okReq = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{flrId}/interpret-instruction") { Content = JsonBody(new { instruction = "make exterior wall 9 inches" }) })
+        {
+            okReq.Headers.Add("X-Beamforge-Token", "c5-token");
+            var res = await http.SendAsync(okReq);
+            res.EnsureSuccessStatusCode();
+            var node = JsonNode.Parse(await res.Content.ReadAsStringAsync())!;
+            Assert(node["requiresConfirmation"]!.GetValue<bool>() && node["patch"]!.AsArray().Count == 3,
+                "Valid wall-width instruction must return confirmation-gated JSON patch updating W1 + C1");
+        }
+
+        // 4. Detail-line fallback ElementId persistence (auth on POST, read-only GET)
+        Assert((await http.PostAsync($"/api/floors/{flrId}/detail-lines/refs", JsonBody(new { refs = Array.Empty<object>() }))).StatusCode == HttpStatusCode.Unauthorized,
+            "POST detail-lines/refs without bridge token must return 401");
+        using (var postRef = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{flrId}/detail-lines/refs")
+        {
+            Content = JsonBody(new { refs = new[] { new { elementId = 9001, bfRef = "BF_REF:W1-01", lineStyle = "Beamforge-CheckLine" }, new { elementId = 9002, bfRef = "BF_REF:C1-01:H", lineStyle = "Beamforge-CheckLine" } } })
+        })
+        {
+            postRef.Headers.Add("X-Beamforge-Token", "c5-token");
+            (await http.SendAsync(postRef)).EnsureSuccessStatusCode();
+        }
+        var getRefs = JsonNode.Parse(await (await http.GetAsync($"/api/floors/{flrId}/detail-lines/refs")).Content.ReadAsStringAsync())!;
+        Assert(getRefs["count"]!.GetValue<int>() == 2, "GET detail-lines/refs must return 2 persisted fallback ElementIds");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestComponent6EndpointsAndDefaultsAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_c6_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=c6-token
+        """);
+
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("c6-token")));
+    Assert(ctx.Env.DefaultParametersPath.EndsWith("parameters.structure.json", StringComparison.OrdinalIgnoreCase),
+        $"EnvConfig.DefaultParametersPath must resolve parameters.structure.json at runtime, got: {ctx.Env.DefaultParametersPath}");
+    var resolvedGlobal = ctx.Parameters.GetDefaults();
+    Assert(resolvedGlobal["walls"]!["exteriorThicknessIn"]!.GetValue<double>() == 10.0 &&
+           resolvedGlobal["openings"]!["windowSillIn"]!.GetValue<double>() == 48.0,
+        "Runtime ParameterResolver must load Phase 1 Structure defaults (10\" wall, 48\" uniform sill)");
+
+    var memServer = new InMemoryTestServer();
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8776") };
+        var projId = JsonNode.Parse(await (await http.PostAsync("/api/projects", JsonBody(new { name = "C6", templateName = "US Imperial", revitVersion = 2024 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+        var flrId = JsonNode.Parse(await (await http.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Ground", levelElevationFt = 0, floorHeightFt = 10 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+
+        ctx.Repo.AddLessonLearned("ground-floor-plan.jpg", "GF-WL-I11 offset", "Snapped thin return wall to neighbor", "Measure wall's own poché band");
+        var lessons = JsonNode.Parse(await (await http.GetAsync("/api/lessons")).Content.ReadAsStringAsync())!.AsArray();
+        Assert(lessons.Count == 1, "GET /api/lessons must return stored lessons");
+
+        ctx.Repo.CreateBuildRun(projId, flrId, null);
+        ctx.Repo.CreateBuildRun(projId, flrId, null);
+        var cntNode = JsonNode.Parse(await (await http.GetAsync($"/api/floors/{flrId}/builds/count")).Content.ReadAsStringAsync())!;
+        Assert(cntNode["count"]!.GetValue<int>() == 2, "GET /builds/count must return 2");
+
+        // Auth check
+        Assert((await http.PostAsync($"/api/floors/{flrId}/builds/clear", JsonBody(new { confirmed = true, expectedCount = 2 }))).StatusCode == HttpStatusCode.Unauthorized,
+            "POST /builds/clear without token must return 401");
+
+        // Unconfirmed / mismatch -> 400
+        using (var unconf = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{flrId}/builds/clear") { Content = JsonBody(new { confirmed = false, expectedCount = 2 }) })
+        {
+            unconf.Headers.Add("X-Beamforge-Token", "c6-token");
+            Assert((await http.SendAsync(unconf)).StatusCode == HttpStatusCode.BadRequest, "Unconfirmed clear must return 400");
+        }
+        using (var mismatch = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{flrId}/builds/clear") { Content = JsonBody(new { confirmed = true, expectedCount = 1 }) })
+        {
+            mismatch.Headers.Add("X-Beamforge-Token", "c6-token");
+            Assert((await http.SendAsync(mismatch)).StatusCode == HttpStatusCode.BadRequest, "Count mismatch clear must return 400");
+        }
+        // Confirmed exact count -> 200
+        using (var ok = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{flrId}/builds/clear") { Content = JsonBody(new { confirmed = true, expectedCount = 2 }) })
+        {
+            ok.Headers.Add("X-Beamforge-Token", "c6-token");
+            (await http.SendAsync(ok)).EnsureSuccessStatusCode();
+        }
+        Assert(ctx.Repo.CountBuildRunsForFloor(flrId) == 0, "Confirmed clear must delete all 2 runs");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task<int> RunGateBLiveGeminiAsync(string root)
+{
+    var env = new EnvConfig(root);
+    var model = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel;
+    Console.WriteLine($"GATE_B_MODEL={model}");
+    Console.WriteLine($"GATE_B_KEY_PRESENT={!string.IsNullOrWhiteSpace(env.GeminiApiKey)}");
+    if (string.IsNullOrWhiteSpace(env.GeminiApiKey))
+    {
+        Console.WriteLine("GATE_B_STATUS=SKIPPED_NO_KEY");
+        return 2;
+    }
+
+    var client = new HttpGeminiClient(env);
+    var verify = await client.VerifyModelAsync();
+    Console.WriteLine($"GATE_B_MODEL_VERIFY_OK={verify.Ok} HTTP={verify.StatusCode} MSG={verify.Message}");
+    if (!verify.Ok) return 3;
+
+    var imgPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.jpg");
+    var expPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.expected.json");
+    var imgBytes = await File.ReadAllBytesAsync(imgPath);
+    var expected = JsonSerializer.Deserialize<FloorExtraction>(await File.ReadAllTextAsync(expPath), JsonDefaults.Options)!;
+    var defaults = new ParameterResolver(env.DefaultParametersPath).GetDefaults();
+
+    try
+    {
+        var live = await client.ExtractFloorPlanAsync(imgBytes, "image/jpeg", "Ground Floor", 1, defaults, CancellationToken.None);
+        Console.WriteLine($"GATE_B_SCHEMA_ACCEPTED=true");
+        Console.WriteLine($"GATE_B_COUNTS_LIVE: walls={live.Walls.Count} cols={live.Columns.Count} beams={live.Beams.Count} openings={live.Openings.Count} rooms={live.Rooms.Count} scale={live.Scale.PixelsPerFoot:F2}");
+        Console.WriteLine($"GATE_B_COUNTS_FIXT: walls={expected.Walls.Count} cols={expected.Columns.Count} beams={expected.Beams.Count} openings={expected.Openings.Count} rooms={expected.Rooms.Count} scale={expected.Scale.PixelsPerFoot:F2}");
+
+        // Compare walls by nearest midpoint in feet (report matched/missed/extra + max error inches)
+        var usedExp = new HashSet<string>();
+        int matched = 0; double maxErrIn = 0;
+        foreach (var lw in live.Walls)
+        {
+            var lm = new Point2D((lw.StartFt.X + lw.EndFt.X) / 2, (lw.StartFt.Y + lw.EndFt.Y) / 2);
+            double bestFt = double.MaxValue; string? bestId = null;
+            foreach (var ew in expected.Walls)
+            {
+                if (usedExp.Contains(ew.BfId)) continue;
+                var em = new Point2D((ew.StartFt.X + ew.EndFt.X) / 2, (ew.StartFt.Y + ew.EndFt.Y) / 2);
+                var d = GeometryValidator.Distance(lm, em);
+                if (d < bestFt) { bestFt = d; bestId = ew.BfId; }
+            }
+            if (bestId is not null && bestFt <= 2.5)
+            {
+                matched++; usedExp.Add(bestId);
+                var errIn = bestFt * 12.0;
+                if (errIn > maxErrIn) maxErrIn = errIn;
+            }
+        }
+        int missed = expected.Walls.Count - matched;
+        int extra = live.Walls.Count - matched;
+        Console.WriteLine($"GATE_B_WALL_COMPARE: matched={matched} missed={missed} extra={extra} maxErrIn={maxErrIn:F2}");
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"GATE_B_SCHEMA_ACCEPTED=false");
+        Console.WriteLine($"GATE_B_ERROR={ex.Message}");
+        return 4;
+    }
+}
+
 static StringContent JsonBody(object obj) =>
     new(JsonSerializer.Serialize(obj, JsonDefaults.Options), Encoding.UTF8, "application/json");
 
@@ -1685,4 +2273,47 @@ sealed class MockPyRevitBridge(string token) : HttpMessageHandler
             Content = new StringContent(JsonSerializer.Serialize(responseObj, JsonDefaults.Options), Encoding.UTF8, "application/json")
         };
     }
+}
+
+sealed class ScriptedGeminiHandler : HttpMessageHandler
+{
+    private readonly Queue<(HttpStatusCode Code, string Body, int? RetryAfterSec)> _queue = new();
+    public List<string> Calls { get; } = [];
+    public List<string> RequestBodies { get; } = [];
+
+    public void Enqueue(HttpStatusCode code, string body, int? retryAfterSeconds = null) =>
+        _queue.Enqueue((code, body, retryAfterSeconds));
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls.Add(request.RequestUri?.ToString() ?? "");
+        RequestBodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken));
+        var (code, body, ra) = _queue.Count > 0 ? _queue.Dequeue() : (HttpStatusCode.InternalServerError, "empty queue", null);
+        var resp = new HttpResponseMessage(code) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        if (ra.HasValue) resp.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(ra.Value));
+        return resp;
+    }
+}
+
+sealed class SpyGeminiClient(string sampleJson, bool modelOk) : IGeminiClient
+{
+    public int VerifyCalls { get; private set; }
+    public List<int> ExtractCalls { get; } = [];
+
+    public Task<ModelCheckResult> VerifyModelAsync(CancellationToken ct = default)
+    {
+        VerifyCalls++;
+        return Task.FromResult(modelOk
+            ? new ModelCheckResult(true, 200, "gemini-2.5-flash", "OK")
+            : new ModelCheckResult(false, 404, "gemini-retired", "Model not found"));
+    }
+
+    public Task<FloorExtraction> ExtractFloorPlanAsync(byte[] imageBytes, string mimeType, string floorName, int passNumber, JsonObject defaults, CancellationToken ct)
+    {
+        ExtractCalls.Add(passNumber);
+        var parsed = JsonSerializer.Deserialize<FloorExtraction>(sampleJson, JsonDefaults.Options)!;
+        return Task.FromResult(parsed);
+    }
+
+    public Task<string> ProposeRepairAsync(string dynJson, string buildErrorsJson, CancellationToken ct) => Task.FromResult("{}");
 }
