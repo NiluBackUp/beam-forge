@@ -46,10 +46,10 @@
     <section id="tab-upload" class="panel active">
       <div class="grid-2">
         <div class="card">
-          <h2>Upload Floor Plan (Image or PDF)</h2>
-          <p class="muted">One floor at a time. PDF pages are rendered locally to PNG before AI reading. Stored in the local SHA-256 blob store.</p>
+          <h2>Upload Floor Plan (AutoCAD DWG/DXF/DMG, PDF, or Image)</h2>
+          <p class="muted">One floor at a time. Extracts exact wall widths, 2–3 wall intersection columns, and door/window/wall openings locally in the SHA-256 blob store; approved plan context is cached to avoid repeat errors.</p>
           <div class="upload-box">
-            <input type="file" id="planFileInput" accept=".webp,.png,.jpg,.jpeg,.pdf" />
+            <input type="file" id="planFileInput" accept=".webp,.png,.jpg,.jpeg,.pdf,.dwg,.dxf,.dmg" />
             <button class="btn btn-primary" id="btnUploadPlan">Upload Plan</button>
           </div>
           <div id="planFileStatus" class="status-box muted">No plan uploaded for this floor yet.</div>
@@ -86,6 +86,7 @@
               <label><input type="checkbox" class="layer-toggle" value="wall" checked /> Walls</label>
               <label><input type="checkbox" class="layer-toggle" value="door" checked /> Doors</label>
               <label><input type="checkbox" class="layer-toggle" value="window" checked /> Windows</label>
+              <label><input type="checkbox" class="layer-toggle" value="opening" checked /> Openings</label>
               <label><input type="checkbox" class="layer-toggle" value="column" checked /> Columns</label>
               <label><input type="checkbox" class="layer-toggle" value="beam" checked /> Beams</label>
               <label><input type="checkbox" class="layer-toggle" value="footing" checked /> Footings</label>
@@ -206,6 +207,7 @@
 
         <div class="card">
           <h2>Generated Dynamo Graph (.dyn) Preview</h2>
+          <p class="muted preview-hint">Readable graph summary and unescaped <code>ApprovedJobJson</code> sample. <strong>Download Floor .dyn</strong> saves the full untouched file.</p>
           <pre id="dynPreview" class="code-box tall">Approve floor coordinates to generate and inspect the floor's .dyn graph.</pre>
         </div>
       </div>

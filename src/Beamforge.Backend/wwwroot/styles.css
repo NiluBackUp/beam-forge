@@ -174,8 +174,24 @@ h2, h3 { margin: 0 0 8px 0; }
 }
 .layer-toggles { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; }
 .zoom-controls { display: flex; align-items: center; gap: 6px; }
-.canvas-stage { flex: 1; overflow: auto; background: #090d12; display: flex; align-items: center; justify-content: center; }
-#overlayCanvas { cursor: crosshair; background: #0c1117; }
+.canvas-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 360px;
+  overflow: hidden;
+  background: #090d12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+#overlayCanvas {
+  cursor: crosshair;
+  background: #0c1117;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 .overlay-inspector { overflow: auto; }
 
 .issue-list, .notes-list { margin: 6px 0; padding-left: 16px; font-size: 12px; }
@@ -211,8 +227,76 @@ label.checkbox-inline { flex-direction: row; align-items: center; gap: 6px; }
   overflow: auto;
   max-height: 240px;
   white-space: pre-wrap;
+  word-break: break-word;
 }
 .code-box.tall { max-height: 460px; }
+
+.preview-hint { font-size: 12px; margin: 0 0 8px 0; }
+
+.build-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+.build-run-card { margin: 0; }
+.build-run-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.build-run-time { font-size: 11px; color: var(--muted); }
+.badge-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+.badge-succeeded { background: rgba(34,197,94,0.15); color: #86efac; border-color: rgba(34,197,94,0.4); }
+.badge-failed { background: rgba(239,68,68,0.15); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
+.badge-running { background: rgba(234,179,8,0.15); color: #fde047; border-color: rgba(234,179,8,0.4); }
+
+.error-groups-details {
+  margin-top: 8px;
+  background: rgba(127,29,29,0.18);
+  border: 1px solid rgba(239,68,68,0.35);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.error-groups-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+  color: #fca5a5;
+  user-select: none;
+}
+.error-groups-scroll {
+  margin-top: 6px;
+  max-height: 200px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.error-group-row {
+  background: rgba(11,16,22,0.75);
+  border: 1px solid rgba(239,68,68,0.22);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.error-group-ids {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
 
 .modal-backdrop {
   position: fixed;

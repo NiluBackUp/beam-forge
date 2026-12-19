@@ -1,3 +1,5 @@
+const PLAN_IMAGE_PAD_PX = 60;
+
 const state = {
   projects: [],
   floors: [],
@@ -9,8 +11,12 @@ const state = {
   elements: [],
   selectedElementId: null,
   zoom: 1.0,
+  baseFitScale: 18.0,
+  view: { cxFt: 18.0, cyFt: 14.0, scale: 18.0 },
+  overlayViewport: { width: 1200, height: 820, dpr: 1 },
+  needsFit: true,
   dragging: null,
-  visibleLayers: new Set(["wall", "door", "window", "column", "beam", "footing", "slab", "stair", "room", "furniture", "fixture"])
+  visibleLayers: new Set(["wall", "door", "window", "opening", "column", "beam", "footing", "slab", "stair", "room", "furniture", "fixture"])
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,7 +53,9 @@ function fmtFeet(ft) {
 function switchTab(name) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
-  if (name === "overlay") drawOverlay();
+  if (name === "overlay") {
+    requestAnimationFrame(() => fitOverlayToViewport());
+  }
 }
 
 document.querySelectorAll(".tab").forEach((btn) => {
@@ -138,7 +146,15 @@ async function loadFloorState() {
   state.planImage = null;
   if (state.activePlan) {
     const img = new Image();
-    img.onload = () => { state.planImage = img; drawOverlay(); };
+    img.onload = () => {
+      state.planImage = img;
+      if (state.elements.length === 0 || state.needsFit) {
+        if (isOverlayActive()) fitOverlayToViewport();
+        else state.needsFit = true;
+      } else {
+        drawOverlay();
+      }
+    };
     img.src = `/api/plans/${state.activePlan.id}/image`;
   }
 
@@ -152,7 +168,10 @@ async function loadFloorState() {
   hydrateVerification(extRes);
   renderElementsTable();
   renderBuildStatus(builds);
-  drawOverlay();
+  state.needsFit = true;
+  if (isOverlayActive()) {
+    requestAnimationFrame(() => fitOverlayToViewport());
+  }
 }
 
 function hydrateVerification(extRes) {
@@ -191,32 +210,179 @@ function getScalePxPerFt() {
   return state.verification?.extraction?.scale?.pixelsPerFoot || 24.0;
 }
 
-function drawOverlay() {
+function isOverlayActive() {
+  const panel = $("tab-overlay");
+  return Boolean(panel && panel.classList.contains("active"));
+}
+
+function syncOverlayCanvasSize() {
+  const stage = $("canvasStage");
   const canvas = $("overlayCanvas");
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
+  if (!stage || !canvas) return false;
+  const vw = stage.clientWidth;
+  const vh = stage.clientHeight;
+  if (vw <= 0 || vh <= 0) return false;
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const targetW = Math.round(vw * dpr);
+  const targetH = Math.round(vh * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  state.overlayViewport = { width: vw, height: vh, dpr };
+  return true;
+}
 
-  ctx.save();
-  ctx.scale(state.zoom, state.zoom);
+function computePlanBounds() {
+  const expand = (b, pt) => {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    if (pt.x < b.minX) b.minX = pt.x;
+    if (pt.y < b.minY) b.minY = pt.y;
+    if (pt.x > b.maxX) b.maxX = pt.x;
+    if (pt.y > b.maxY) b.maxY = pt.y;
+    b.hasPoint = true;
+  };
 
-  if (state.planImage) {
-    ctx.globalAlpha = 0.6;
-    ctx.drawImage(state.planImage, 0, 0);
-    ctx.globalAlpha = 1.0;
-  } else {
-    ctx.strokeStyle = "#1e293b";
-    for (let x = 0; x < w; x += 24) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+  const scan = (onlyVisible) => {
+    const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, hasPoint: false };
+    for (const el of state.elements) {
+      if (onlyVisible) {
+        const layerKey = el.category === "fixture" ? "furniture" : el.category;
+        if (!state.visibleLayers.has(layerKey)) continue;
+      }
+      const g = el.geometry || {};
+      expand(b, g.startFt);
+      expand(b, g.endFt);
+      expand(b, g.centerFt);
+      if (Array.isArray(g.polygonFt)) {
+        for (const pt of g.polygonFt) expand(b, pt);
+      }
     }
-    for (let y = 0; y < h; y += 24) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    }
+    return b;
+  };
+
+  let bounds = scan(true);
+  if (!bounds.hasPoint && state.elements.length > 0) {
+    bounds = scan(false);
   }
 
+  if (bounds.hasPoint) {
+    if (bounds.maxX - bounds.minX < 1.0) { bounds.minX -= 5; bounds.maxX += 5; }
+    if (bounds.maxY - bounds.minY < 1.0) { bounds.minY -= 5; bounds.maxY += 5; }
+    return {
+      minX: bounds.minX,
+      minY: bounds.minY,
+      maxX: bounds.maxX,
+      maxY: bounds.maxY,
+      width: bounds.maxX - bounds.minX,
+      height: bounds.maxY - bounds.minY,
+      hasElements: true
+    };
+  }
+
+  if (state.planImage) {
+    const pxPerFt = getScalePxPerFt();
+    const imgW = state.planImage.naturalWidth || state.planImage.width || 1200;
+    const imgH = state.planImage.naturalHeight || state.planImage.height || 820;
+    const minX = -PLAN_IMAGE_PAD_PX / pxPerFt;
+    const minY = -PLAN_IMAGE_PAD_PX / pxPerFt;
+    const maxX = (imgW - PLAN_IMAGE_PAD_PX) / pxPerFt;
+    const maxY = (imgH - PLAN_IMAGE_PAD_PX) / pxPerFt;
+    return { minX, minY, maxX, maxY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY), hasElements: false };
+  }
+
+  return { minX: 0, minY: 0, maxX: 36, maxY: 28, width: 36, height: 28, hasElements: false };
+}
+
+function worldToScreen(xFt, yFt) {
+  const { width, height } = state.overlayViewport;
+  const { cxFt, cyFt, scale } = state.view;
+  return {
+    x: width / 2 + (xFt - cxFt) * scale,
+    y: height / 2 + (yFt - cyFt) * scale
+  };
+}
+
+function screenToWorld(sx, sy) {
+  const { width, height } = state.overlayViewport;
+  const { cxFt, cyFt, scale } = state.view;
+  const s = scale > 0 ? scale : 1;
+  return {
+    x: cxFt + (sx - width / 2) / s,
+    y: cyFt + (sy - height / 2) / s
+  };
+}
+
+function pointToSegmentDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-9) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function fitOverlayToViewport() {
+  if (!syncOverlayCanvasSize()) {
+    state.needsFit = true;
+    return;
+  }
+  const { width, height } = state.overlayViewport;
+  const bounds = computePlanBounds();
+  const pad = Math.min(56, Math.floor(Math.min(width, height) * 0.12));
+  const availW = Math.max(40, width - pad * 2);
+  const availH = Math.max(40, height - pad * 2);
+  const fitScale = Math.min(availW / Math.max(bounds.width, 1), availH / Math.max(bounds.height, 1));
+  const clamped = Math.max(0.25, Math.min(fitScale, 120));
+
+  state.baseFitScale = clamped;
+  state.zoom = 1.0;
+  state.view.cxFt = (bounds.minX + bounds.maxX) / 2;
+  state.view.cyFt = (bounds.minY + bounds.maxY) / 2;
+  state.view.scale = clamped;
+  state.needsFit = false;
+
+  const lbl = $("zoomLabel");
+  if (lbl) lbl.textContent = "100%";
+  drawOverlay();
+}
+
+function drawOverlay() {
+  if (!syncOverlayCanvasSize()) return;
+  const canvas = $("overlayCanvas");
+  const ctx = canvas.getContext("2d");
+  const { width, height, dpr } = state.overlayViewport;
   const pxPerFt = getScalePxPerFt();
-  const offsetX = 60, offsetY = 60;
+  const scale = state.view.scale || 1;
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  if (state.planImage) {
+    const imgW = state.planImage.naturalWidth || state.planImage.width;
+    const imgH = state.planImage.naturalHeight || state.planImage.height;
+    const tl = worldToScreen(-PLAN_IMAGE_PAD_PX / pxPerFt, -PLAN_IMAGE_PAD_PX / pxPerFt);
+    const drawW = (imgW / pxPerFt) * scale;
+    const drawH = (imgH / pxPerFt) * scale;
+    ctx.save();
+    ctx.globalAlpha = 0.65;
+    ctx.drawImage(state.planImage, tl.x, tl.y, drawW, drawH);
+    ctx.restore();
+    ctx.strokeStyle = "rgba(148,163,184,0.28)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tl.x, tl.y, drawW, drawH);
+  } else {
+    const step = 32;
+    ctx.strokeStyle = "#1a2330";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < width; x += step) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
+    }
+    for (let y = 0; y < height; y += step) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
+    }
+  }
 
   for (const el of state.elements) {
     const cat = el.category;
@@ -228,37 +394,39 @@ function drawOverlay() {
     if (cat === "room" && Array.isArray(g.polygonFt)) {
       ctx.fillStyle = selected ? "rgba(56,189,248,0.22)" : "rgba(56,189,248,0.08)";
       ctx.strokeStyle = selected ? "#38bdf8" : "rgba(56,189,248,0.4)";
+      ctx.lineWidth = selected ? 2 : 1;
       ctx.beginPath();
       g.polygonFt.forEach((pt, idx) => {
-        const px = offsetX + pt.x * pxPerFt;
-        const py = offsetY + pt.y * pxPerFt;
-        if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        const sp = worldToScreen(pt.x, pt.y);
+        if (idx === 0) ctx.moveTo(sp.x, sp.y); else ctx.lineTo(sp.x, sp.y);
       });
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       if (g.centerFt) {
+        const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
         ctx.fillStyle = "#bae6fd";
         ctx.font = "11px Segoe UI";
-        ctx.fillText(el.parameters?.name || el.id, offsetX + g.centerFt.x * pxPerFt - 22, offsetY + g.centerFt.y * pxPerFt);
+        ctx.fillText(el.parameters?.name || el.id, sc.x - 22, sc.y);
       }
     } else if ((cat === "wall" || cat === "beam" || cat === "stair") && g.startFt && g.endFt) {
+      const s = worldToScreen(g.startFt.x, g.startFt.y);
+      const e = worldToScreen(g.endFt.x, g.endFt.y);
       ctx.strokeStyle = selected ? "#f59e0b" : cat === "wall" ? "#e2e8f0" : cat === "beam" ? "#a855f7" : "#22d3ee";
-      ctx.lineWidth = selected ? 5 : cat === "wall" ? 4 : 3;
+      ctx.lineWidth = selected ? 5 : cat === "wall" ? 3.5 : 2.5;
       ctx.beginPath();
-      ctx.moveTo(offsetX + g.startFt.x * pxPerFt, offsetY + g.startFt.y * pxPerFt);
-      ctx.lineTo(offsetX + g.endFt.x * pxPerFt, offsetY + g.endFt.y * pxPerFt);
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(e.x, e.y);
       ctx.stroke();
     } else if (g.centerFt) {
-      const cx = offsetX + g.centerFt.x * pxPerFt;
-      const cy = offsetY + g.centerFt.y * pxPerFt;
-      ctx.fillStyle = selected ? "#f59e0b" : cat === "door" ? "#22c55e" : cat === "window" ? "#38bdf8" : cat === "column" || cat === "footing" ? "#f43f5e" : "#eab308";
+      const sc = worldToScreen(g.centerFt.x, g.centerFt.y);
+      ctx.fillStyle = selected ? "#f59e0b" : cat === "door" ? "#22c55e" : cat === "window" ? "#38bdf8" : cat === "opening" ? "#fb923c" : cat === "column" || cat === "footing" ? "#f43f5e" : "#eab308";
       ctx.beginPath();
-      ctx.arc(cx, cy, selected ? 7 : 5, 0, Math.PI * 2);
+      ctx.arc(sc.x, sc.y, selected ? 7 : 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = "#f8fafc";
       ctx.font = "10px Consolas";
-      ctx.fillText(el.bfCode || el.id, cx + 7, cy + 3);
+      ctx.fillText(el.bfCode || el.id, sc.x + 7, sc.y + 3);
     }
   }
   ctx.restore();
@@ -266,20 +434,22 @@ function drawOverlay() {
 
 $("overlayCanvas").addEventListener("click", (ev) => {
   const rect = ev.target.getBoundingClientRect();
-  const pxPerFt = getScalePxPerFt();
-  const xFt = ((ev.clientX - rect.left) / state.zoom - 60) / pxPerFt;
-  const yFt = ((ev.clientY - rect.top) / state.zoom - 60) / pxPerFt;
-
+  const sx = ev.clientX - rect.left;
+  const sy = ev.clientY - rect.top;
+  const world = screenToWorld(sx, sy);
+  const scale = state.view.scale || 1;
   let best = null;
-  let bestDist = 1.5;
+  let bestDist = Math.max(0.6, Math.min(3.0, 14 / scale));
+
   for (const el of state.elements) {
+    const layerKey = el.category === "fixture" ? "furniture" : el.category;
+    if (!state.visibleLayers.has(layerKey)) continue;
     const g = el.geometry || {};
     let d = Infinity;
-    if (g.centerFt) d = Math.hypot(g.centerFt.x - xFt, g.centerFt.y - yFt);
-    else if (g.startFt && g.endFt) {
-      const mx = (g.startFt.x + g.endFt.x) / 2;
-      const my = (g.startFt.y + g.endFt.y) / 2;
-      d = Math.hypot(mx - xFt, my - yFt);
+    if (g.startFt && g.endFt) {
+      d = pointToSegmentDist(world.x, world.y, g.startFt.x, g.startFt.y, g.endFt.x, g.endFt.y);
+    } else if (g.centerFt) {
+      d = Math.hypot(g.centerFt.x - world.x, g.centerFt.y - world.y);
     }
     if (d < bestDist) { bestDist = d; best = el; }
   }
@@ -379,6 +549,171 @@ window.__deleteEl = async (id, hasRevit) => {
   }
 };
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function parseBuildErrorInfo(err) {
+  let group = err?.group || "";
+  let bfId = err?.elementId || err?.bfId || "";
+  let message = String(err?.message ?? "");
+
+  if (err?.detailJson) {
+    try {
+      const detail = typeof err.detailJson === "string" ? JSON.parse(err.detailJson) : err.detailJson;
+      if (!group && detail?.group) group = String(detail.group);
+      if (!bfId && detail?.bfId) bfId = String(detail.bfId);
+    } catch { /* ignore malformed detailJson */ }
+  }
+
+  const trimmed = message.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") {
+        if (!group && parsed.group) group = String(parsed.group);
+        if (!bfId && (parsed.bfId || parsed.elementId)) bfId = String(parsed.bfId || parsed.elementId);
+        if (parsed.message) message = String(parsed.message);
+      }
+    } catch { /* keep original message */ }
+  }
+
+  return {
+    group: group || "general",
+    bfId: bfId || "",
+    message: message || "Unknown error"
+  };
+}
+
+function groupBuildErrors(errors) {
+  const map = new Map();
+  for (const raw of errors || []) {
+    const info = parseBuildErrorInfo(raw);
+    const key = `${info.group}\0${info.message}`;
+    let entry = map.get(key);
+    if (!entry) {
+      entry = { group: info.group, message: info.message, count: 0, ids: [], idSet: new Set() };
+      map.set(key, entry);
+    }
+    entry.count += 1;
+    if (info.bfId && !entry.idSet.has(info.bfId)) {
+      entry.idSet.add(info.bfId);
+      entry.ids.push(info.bfId);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.count - a.count || a.group.localeCompare(b.group));
+}
+
+function renderGroupedErrors(errors, openByDefault = false) {
+  if (!errors || errors.length === 0) return "";
+  const groups = groupBuildErrors(errors);
+  const rowsHtml = groups.map((g) => {
+    const sampleIds = g.ids.slice(0, 6);
+    const remaining = g.ids.length - sampleIds.length;
+    const idSuffix = sampleIds.length
+      ? ` — <span class="error-group-ids">${escapeHtml(sampleIds.join(", "))}${remaining > 0 ? ` (+${remaining} more)` : ""}</span>`
+      : "";
+    return `<div class="error-group-row"><strong>${escapeHtml(g.group)}</strong> (${g.count}x): ${escapeHtml(g.message)}${idSuffix}</div>`;
+  }).join("");
+
+  return `
+    <details class="error-groups-details"${openByDefault ? " open" : ""}>
+      <summary>${errors.length} error${errors.length === 1 ? "" : "s"} across ${groups.length} group${groups.length === 1 ? "" : "s"}</summary>
+      <div class="error-groups-scroll">${rowsHtml}</div>
+    </details>
+  `;
+}
+
+function formatDynPreview(rawText) {
+  let dyn = null;
+  try {
+    dyn = JSON.parse(rawText);
+  } catch {
+    return rawText.slice(0, 8000);
+  }
+
+  const nodes = dyn?.nodes || dyn?.Nodes;
+  if (!Array.isArray(nodes)) {
+    return JSON.stringify(dyn, null, 2);
+  }
+
+  const connectors = dyn?.connectors || dyn?.Connectors || [];
+  const graphName = dyn?.name || dyn?.Name || "Beamforge Dynamo Graph";
+  const graphDesc = dyn?.description || dyn?.Description || "";
+  const dynVersion = dyn?.view?.dynamo?.version || dyn?.View?.Dynamo?.Version || "2.x";
+
+  const inputs = dyn?.inputs || dyn?.Inputs || [];
+  let jobJsonText = null;
+  const approvedInput = inputs.find((i) => (i?.name || i?.Name) === "ApprovedJobJson");
+  if (approvedInput) {
+    jobJsonText = approvedInput.value ?? approvedInput.Value ?? null;
+  }
+  if (!jobJsonText) {
+    const strNode = nodes.find((n) => (n?.nodeType || n?.NodeType) === "StringInputNode" && typeof (n?.inputValue ?? n?.InputValue) === "string" && (n?.inputValue ?? n?.InputValue).includes("\"elements\""));
+    if (strNode) jobJsonText = strNode.inputValue ?? strNode.InputValue;
+  }
+
+  let parsedJob = null;
+  if (typeof jobJsonText === "string") {
+    try { parsedJob = JSON.parse(jobJsonText); } catch { parsedJob = null; }
+  }
+
+  const sizeKb = (new Blob([rawText]).size / 1024).toFixed(1);
+  const lines = [
+    `Graph:      ${graphName}`,
+    `Dynamo:     ${dynVersion} (${sizeKb} KB full .dyn file)`,
+    `Nodes:      ${nodes.length} (${nodes.map((n) => n?.nodeType || n?.NodeType || "Node").join(", ")})`,
+    `Connectors: ${connectors.length}`
+  ];
+  if (graphDesc) lines.push(`Notes:      ${graphDesc}`);
+
+  if (parsedJob && Array.isArray(parsedJob.elements)) {
+    const counts = new Map();
+    for (const el of parsedJob.elements) {
+      const cat = el?.category || "unknown";
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    const sortedCounts = Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+    lines.push("");
+    lines.push(`Floor:      ${parsedJob.floorName || "—"} (elev ${parsedJob.levelElevationFt ?? 0} ft, height ${parsedJob.floorHeightFt ?? 10} ft)`);
+    lines.push(`Units:      ${parsedJob.units || "feet-inches"}`);
+    lines.push(`Elements:   ${parsedJob.elements.length} total`);
+    if (sortedCounts.length) {
+      lines.push("By Category:");
+      for (const [cat, count] of sortedCounts) {
+        lines.push(`  - ${cat}: ${count}`);
+      }
+    }
+
+    const samplePayload = {
+      jobId: parsedJob.jobId,
+      action: parsedJob.action,
+      floorName: parsedJob.floorName,
+      levelElevationFt: parsedJob.levelElevationFt,
+      floorHeightFt: parsedJob.floorHeightFt,
+      units: parsedJob.units,
+      transactionOrder: parsedJob.transactionOrder,
+      elementSampleCount: `${Math.min(3, parsedJob.elements.length)} of ${parsedJob.elements.length}`,
+      elements: parsedJob.elements.slice(0, 3)
+    };
+    lines.push("");
+    lines.push("ApprovedJobJson Sample (unescaped):");
+    lines.push(JSON.stringify(samplePayload, null, 2));
+  } else {
+    lines.push("");
+    lines.push("Dynamo Graph Preview:");
+    lines.push(JSON.stringify(dyn, null, 2).slice(0, 6000));
+  }
+
+  return lines.join("\n");
+}
+
 function renderBuildStatus(builds) {
   const total = state.elements.length;
   const unapproved = state.elements.filter((e) => e.status === "planned" || e.status === "error").length;
@@ -394,12 +729,21 @@ function renderBuildStatus(builds) {
     $("btnBuildFloor").disabled = false;
   }
 
-  $("buildRunsList").innerHTML = (builds || []).map((b) => `
-    <div class="status-box">
-      <strong>${b.buildRun.id}</strong> · ${b.buildRun.status} · ${b.buildRun.startedAt || ""}
-      ${b.errors?.length ? `<div class="issue-error">${b.errors.map((e) => e.message).join("; ")}</div>` : ""}
-    </div>
-  `).join("") || `<div class="muted">No build runs yet.</div>`;
+  $("buildRunsList").innerHTML = (builds || []).map((b, idx) => {
+    const run = b.buildRun || {};
+    const status = String(run.status || "unknown").toLowerCase();
+    const statusCls = status === "succeeded" ? "badge-succeeded" : status === "failed" ? "badge-failed" : status === "running" ? "badge-running" : "";
+    return `
+      <div class="status-box build-run-card">
+        <div class="build-run-header">
+          <strong class="mono">${escapeHtml(run.id)}</strong>
+          <span class="badge-status ${statusCls}">${escapeHtml(run.status)}</span>
+          <span class="build-run-time">${escapeHtml(run.startedAt || "")}</span>
+        </div>
+        ${renderGroupedErrors(b.errors, idx === 0)}
+      </div>
+    `;
+  }).join("") || `<div class="muted">No build runs yet.</div>`;
 }
 
 // Event bindings
@@ -415,9 +759,31 @@ document.querySelectorAll(".layer-toggle").forEach((cb) => {
   });
 });
 
-$("btnZoomIn").onclick = () => { state.zoom = Math.min(3.0, state.zoom + 0.2); $("zoomLabel").textContent = `${Math.round(state.zoom * 100)}%`; drawOverlay(); };
-$("btnZoomOut").onclick = () => { state.zoom = Math.max(0.4, state.zoom - 0.2); $("zoomLabel").textContent = `${Math.round(state.zoom * 100)}%`; drawOverlay(); };
-$("btnZoomReset").onclick = () => { state.zoom = 1.0; $("zoomLabel").textContent = "100%"; drawOverlay(); };
+function applyOverlayZoom(nextZoom) {
+  state.zoom = Math.max(0.4, Math.min(5.0, nextZoom));
+  state.view.scale = state.baseFitScale * state.zoom;
+  $("zoomLabel").textContent = `${Math.round(state.zoom * 100)}%`;
+  drawOverlay();
+}
+
+$("btnZoomIn").onclick = () => applyOverlayZoom(state.zoom + 0.25);
+$("btnZoomOut").onclick = () => applyOverlayZoom(state.zoom - 0.25);
+$("btnZoomReset").onclick = () => fitOverlayToViewport();
+
+window.addEventListener("resize", () => {
+  if (isOverlayActive()) fitOverlayToViewport();
+  else state.needsFit = true;
+});
+
+if (typeof ResizeObserver !== "undefined") {
+  const stage = $("canvasStage");
+  if (stage) {
+    new ResizeObserver(() => {
+      if (isOverlayActive()) fitOverlayToViewport();
+      else state.needsFit = true;
+    }).observe(stage);
+  }
+}
 
 $("btnUploadPlan").onclick = async () => {
   const file = $("planFileInput").files[0];
@@ -462,7 +828,7 @@ $("btnBuildFloor").onclick = async () => {
     const res = await api(`/api/floors/${state.activeFloorId}/build`, { method: "POST" });
     toast(res.bridgeResponse?.ok ? "Floor built in Revit 2024!" : "Build returned errors — check Build Runs.");
     const dynText = await (await fetch(`/api/floors/${state.activeFloorId}/dyn`)).text();
-    $("dynPreview").textContent = dynText.slice(0, 8000);
+    $("dynPreview").textContent = formatDynPreview(dynText);
     await loadFloorState();
   } catch (err) {
     toast(err.message, true);
@@ -474,7 +840,7 @@ $("btnDownloadDyn").onclick = async () => {
     const res = await fetch(`/api/floors/${state.activeFloorId}/dyn`);
     if (!res.ok) throw new Error((await res.json()).error || "Cannot generate .dyn");
     const text = await res.text();
-    $("dynPreview").textContent = text.slice(0, 8000);
+    $("dynPreview").textContent = formatDynPreview(text);
     const blob = new Blob([text], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
