@@ -22,6 +22,13 @@
 - **Never hallucinate or edit fixtures:** Do not edit `tests/fixtures/*.expected.json` to make wrong output pass. Log every playtest mismatch in `lessons-learned.md` (mistake, root cause, rule added) and fix the code/prompt/validator instead.
 - **Revit families:** Always link/verify official US Imperial `.rfa` files from `REVIT_LIBRARY_DIR` / `config/families.json` with SHA-256 checks; never invent thumbnails or guess missing types.
 
+## Structural 3D Modeling Rules (Verified in Revit 2024)
+- **Exterior wall orientation:** Always compute the closed exterior footprint polygon from **raw un-sliced** walls (column-sliced walls have gaps). Flip exterior walls via `Wall.Flip()` around centerline so brick/exterior faces outward (`Wall.Orientation`), then set `WALL_KEY_REF_PARAM = WallLocationLine.CoreExterior`.
+- **Unique sized Revit types:** Two thicknesses or sizes never share one `FamilySymbol` name (e.g., use `WIN1-36x48`, `WIN1-58x48`, `B1-15x12`, `C1-15x15`, `F1-60x60`) so windows never fail with `"Can't cut instance"`.
+- **Columns, footings & datum grids:** Keep columns uniform square size matching exterior wall thickness; deduplicate overlapping columns (`min_dist_ft >= 2.8`) keeping the outermost exterior column; ensure 1:1 footing per column snapped flush to `Top of Footing` (`offset = 0`, column top at `Level 2`). Generate datum grids (`A..G`, `1..N`) strictly from **column-hosting axes only** (zero orphan grids, zero extra columns at empty intersections).
+- **Beams (zero abrupt ends, zero parallel slivers):** Place beams at `Level 2` with `0/0` start/end offsets; match beam width to supporting column width; drop redundant parallel sliver beams closer than `2.0 ft`; extend every free beam endpoint to intersect a perpendicular beam/column (drop non-structural stub beams with no support).
+- **Walls, openings & stairs:** Slice walls cleanly around all column faces (`DisallowWallJoinAtEnd` **only** at column-touching ends; `AllowWallJoinAtEnd` at wall-to-wall corners). Attach wall tops to beam soffit (`Level 2 - beam_depth_ft`). Keep `>= 0.90 ft` opening jamb clearance from columns and omit windows colliding with a staircase run/landing. Import `StairsEditScope` from `Autodesk.Revit.DB` (not `.Architecture`) and run it outside normal `Transaction` blocks.
+
 ## Revit 2024 / IronPython 2.7 Safety
 - Never access bare `.Name` on Revit `Element` / `ElementType` in IronPython 2.7 — use `family_loader.get_element_name()` / `set_element_name()` (`Element.Name.__get__` / `BuiltInParameter`).
 - Always use `clr.Reference[Family]()` / `clr.Reference[FamilySymbol]()` when calling `LoadFamily` / `LoadFamilySymbol`.
