@@ -1,0 +1,124 @@
+using System.Text;
+using System.Text.Json;
+using Beamforge.Core.Configuration;
+using Beamforge.Core.Models;
+
+namespace Beamforge.Core.Bridge;
+
+public sealed record BridgeHealthResult(
+    bool Reachable,
+    int? RevitVersion,
+    bool DocumentOpen,
+    string? ActiveDocumentTitle,
+    string? Error);
+
+public sealed record BridgeBuildResponse(
+    bool Ok,
+    string JobId,
+    List<BridgeElementOutcome> Outcomes,
+    List<BridgeGroupError> Errors,
+    string? RawResponse);
+
+public sealed record BridgeElementOutcome(
+    string BfId,
+    string BfCode,
+    string? RevitUniqueId,
+    long? RevitElementId,
+    string Status,
+    string? Message);
+
+public sealed record BridgeGroupError(
+    string Group,
+    string? BfId,
+    string Message);
+
+public sealed record BridgeSyncResponse(
+    bool Ok,
+    List<BridgeElementOutcome> Found,
+    List<string> MissingUniqueIds,
+    string? Error);
+
+/// <summary>
+/// HTTP client for the localhost pyRevit Routes bridge (127.0.0.1 only) authenticated via BEAMFORGE_BRIDGE_TOKEN.
+/// </summary>
+public sealed class RevitBridgeClient(EnvConfig env, HttpClient? httpClient = null)
+{
+    private readonly HttpClient _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+
+    public string BaseUrl => $"http://{env.PyRevitRoutesHost}:{env.PyRevitRoutesPort}";
+
+    public async Task<BridgeHealthResult> CheckHealthAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Get, "/beamforge/health");
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return new BridgeHealthResult(false, null, false, null, $"Bridge returned HTTP {(int)resp.StatusCode}: {body}");
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var revitVer = root.TryGetProperty("revitVersion", out var rv) ? rv.GetInt32() : (int?)null;
+            var docOpen = root.TryGetProperty("documentOpen", out var doEl) && doEl.GetBoolean();
+            var docTitle = root.TryGetProperty("activeDocumentTitle", out var dtEl) ? dtEl.GetString() : null;
+            return new BridgeHealthResult(true, revitVer, docOpen, docTitle, null);
+        }
+        catch (Exception ex)
+        {
+            return new BridgeHealthResult(false, null, false, null, ex.Message);
+        }
+    }
+
+    public async Task<BridgeBuildResponse> SendJobAsync(BridgeJob job, CancellationToken ct = default)
+    {
+        var route = job.Action switch
+        {
+            "build_floor" => "/beamforge/build",
+            "update_elements" => "/beamforge/elements/update",
+            "delete_elements" => "/beamforge/elements/delete",
+            _ => "/beamforge/build"
+        };
+
+        using var req = CreateRequest(HttpMethod.Post, route);
+        req.Content = new StringContent(JsonSerializer.Serialize(job, JsonDefaults.Options), Encoding.UTF8, "application/json");
+        using var resp = await _http.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+
+        if (!resp.IsSuccessStatusCode)
+        {
+            return new BridgeBuildResponse(
+                false,
+                job.JobId,
+                [],
+                [new BridgeGroupError("bridge", null, $"Bridge HTTP {(int)resp.StatusCode}: {body}")],
+                body);
+        }
+
+        var parsed = JsonSerializer.Deserialize<BridgeBuildResponse>(body, JsonDefaults.Options);
+        return parsed ?? new BridgeBuildResponse(false, job.JobId, [], [new BridgeGroupError("bridge", null, "Empty bridge response")], body);
+    }
+
+    public async Task<BridgeSyncResponse> SyncFloorAsync(string floorId, IEnumerable<string> expectedUniqueIds, CancellationToken ct = default)
+    {
+        using var req = CreateRequest(HttpMethod.Post, "/beamforge/sync");
+        var payload = new { floorId, expectedUniqueIds = expectedUniqueIds.ToList() };
+        req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonDefaults.Options), Encoding.UTF8, "application/json");
+        using var resp = await _http.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return new BridgeSyncResponse(false, [], [], $"Bridge HTTP {(int)resp.StatusCode}: {body}");
+        }
+        return JsonSerializer.Deserialize<BridgeSyncResponse>(body, JsonDefaults.Options)
+            ?? new BridgeSyncResponse(false, [], [], "Empty sync response");
+    }
+
+    private HttpRequestMessage CreateRequest(HttpMethod method, string path)
+    {
+        var req = new HttpRequestMessage(method, BaseUrl + path);
+        var token = env.EnsureBridgeToken();
+        req.Headers.Add("X-Beamforge-Token", token);
+        return req;
+    }
+}
