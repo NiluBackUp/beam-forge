@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -9,8 +10,12 @@ using Beamforge.Core.Storage;
 
 namespace Beamforge.Core.AI;
 
+public sealed record ModelCheckResult(bool Ok, int StatusCode, string Model, string Message);
+
 public interface IGeminiClient
 {
+    Task<ModelCheckResult> VerifyModelAsync(CancellationToken ct = default) =>
+        Task.FromResult(new ModelCheckResult(true, 200, "mock", "Mock Gemini client ready."));
     Task<FloorExtraction> ExtractFloorPlanAsync(byte[] imageBytes, string mimeType, string floorName, int passNumber, JsonObject defaults, CancellationToken ct);
     Task<string> ProposeRepairAsync(string dynJson, string buildErrorsJson, CancellationToken ct);
     Task<string> ThinkAndVerifyBeforeBuildAsync(string floorSummaryJson, CancellationToken ct) =>
@@ -19,7 +24,31 @@ public interface IGeminiClient
 
 public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = null) : IGeminiClient
 {
+    public const string PromptVersion = "structure-v2.0";
     private readonly HttpClient _http = httpClient ?? new HttpClient();
+
+    public async Task<ModelCheckResult> VerifyModelAsync(CancellationToken ct = default)
+    {
+        var model = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel.Trim();
+        if (string.IsNullOrWhiteSpace(env.GeminiApiKey))
+            return new ModelCheckResult(false, 0, model, "GEMINI_API_KEY is not configured in .env.");
+
+        var url = $"{env.GeminiApiBaseUrl}/v1beta/models/{Uri.EscapeDataString(model)}";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Add("x-goog-api-key", env.GeminiApiKey);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(env.GeminiTimeoutSeconds, 10, 60)));
+
+        using var resp = await _http.SendAsync(req, cts.Token);
+        var body = await resp.Content.ReadAsStringAsync(cts.Token);
+        var code = (int)resp.StatusCode;
+        if (resp.IsSuccessStatusCode)
+            return new ModelCheckResult(true, code, model, $"Gemini model '{model}' verified.");
+
+        // Fail fast on 400/404 with clear message naming the configured model (never retry).
+        return new ModelCheckResult(false, code, model,
+            $"Gemini model '{model}' failed verification (HTTP {code}): {Truncate(body, 250)}. Update GEMINI_MODEL in .env.");
+    }
 
     public async Task<FloorExtraction> ExtractFloorPlanAsync(
         byte[] imageBytes,
@@ -32,80 +61,465 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
         if (string.IsNullOrWhiteSpace(env.GeminiApiKey))
             throw new InvalidOperationException("GEMINI_API_KEY is not configured in .env. Paste your Google AI Studio key in Settings.");
 
-        var model = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel;
-        var baseUrl = env.GeminiApiBaseUrl;
+        var model = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel.Trim();
         var maxRetries = Math.Max(1, env.GeminiMaxRetries);
-        var timeout = TimeSpan.FromSeconds(Math.Max(15, env.GeminiTimeoutSeconds));
+        var attemptTimeout = TimeSpan.FromSeconds(Math.Max(10, env.GeminiTimeoutSeconds));
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(15, env.GeminiRunDeadlineSeconds));
 
         var systemPrompt = passNumber == 1
             ? BuildExtractionPrompt(floorName, defaults, isSecondPass: false)
             : BuildExtractionPrompt(floorName, defaults, isSecondPass: true);
 
+        var rawJson = await SendGenerateWithPolicyAsync(
+            model,
+            [
+                new { text = systemPrompt },
+                new { inline_data = new { mime_type = mimeType, data = Convert.ToBase64String(imageBytes) } }
+            ],
+            includeStrictSchema: true,
+            maxRetries,
+            attemptTimeout,
+            deadline,
+            ct);
+
+        var (parsed, errors) = TryValidateExtractionJson(rawJson);
+        if (parsed is not null && errors.Count == 0)
+            return parsed;
+
+        // Exactly ONE schema repair call with explicit validation errors, then stop and report.
+        var repairPrompt =
+            "Repair the JSON below to conform strictly to the Beamforge extraction schema. Return JSON only.\n\n" +
+            "VALIDATION ERRORS:\n- " + string.Join("\n- ", errors) + "\n\nINVALID JSON:\n" + Truncate(rawJson, 20000);
+        var repairedJson = await SendGenerateWithPolicyAsync(
+            model,
+            [new { text = repairPrompt }],
+            includeStrictSchema: true,
+            maxRetries: 1,
+            attemptTimeout,
+            deadline,
+            ct);
+
+        var (repairedParsed, repairErrors) = TryValidateExtractionJson(repairedJson);
+        if (repairedParsed is not null && repairErrors.Count == 0)
+            return repairedParsed;
+
+        throw new InvalidOperationException(
+            $"Gemini extraction schema invalid after 1 repair attempt: {string.Join("; ", repairErrors)}");
+    }
+
+    private async Task<string> SendGenerateWithPolicyAsync(
+        string model,
+        object[] parts,
+        bool includeStrictSchema,
+        int maxRetries,
+        TimeSpan attemptTimeout,
+        DateTimeOffset deadline,
+        CancellationToken ct)
+    {
+        object genConfig = includeStrictSchema
+            ? new
+            {
+                temperature = 0,
+                responseMimeType = "application/json",
+                responseSchema = BuildExtractionResponseSchema()
+            }
+            : new
+            {
+                temperature = 0,
+                responseMimeType = "application/json"
+            };
+
         var payload = new
         {
-            contents = new[]
-            {
-                new
-                {
-                    parts = new object[]
-                    {
-                        new { text = systemPrompt },
-                        new
-                        {
-                            inline_data = new
-                            {
-                                mime_type = mimeType,
-                                data = Convert.ToBase64String(imageBytes)
-                            }
-                        }
-                    }
-                }
-            },
-            generationConfig = new
-            {
-                temperature = passNumber == 1 ? 0.1 : 0.15,
-                responseMimeType = "application/json"
-            }
+            contents = new[] { new { parts } },
+            generationConfig = genConfig
         };
 
+        var url = $"{env.GeminiApiBaseUrl}/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
         Exception? lastError = null;
         for (int attempt = 1; attempt <= maxRetries; attempt++)
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(timeout);
+            ct.ThrowIfCancellationRequested();
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException($"Gemini run exceeded overall deadline ({env.GeminiRunDeadlineSeconds}s).");
 
+            var effectiveTimeout = remaining < attemptTimeout ? remaining : attemptTimeout;
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(effectiveTimeout);
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            req.Headers.Add("x-goog-api-key", env.GeminiApiKey);
+            req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonDefaults.Options), Encoding.UTF8, "application/json");
+
+            HttpResponseMessage resp;
+            string body;
             try
             {
-                var url = $"{baseUrl}/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
-                using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                req.Headers.Add("x-goog-api-key", env.GeminiApiKey);
-                req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonDefaults.Options), Encoding.UTF8, "application/json");
-
-                using var resp = await _http.SendAsync(req, cts.Token);
-                var body = await resp.Content.ReadAsStringAsync(cts.Token);
-                if (!resp.IsSuccessStatusCode)
-                    throw new HttpRequestException($"Gemini API returned {(int)resp.StatusCode}: {Truncate(body, 400)}");
-
-                var jsonText = ExtractCandidateText(body);
-                var parsed = JsonSerializer.Deserialize<FloorExtraction>(jsonText, JsonDefaults.Options)
-                    ?? throw new InvalidOperationException("Gemini returned empty extraction JSON.");
-
-                return parsed;
+                resp = await _http.SendAsync(req, cts.Token);
+                body = await resp.Content.ReadAsStringAsync(cts.Token);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex) when (attempt < maxRetries && !ct.IsCancellationRequested)
             {
                 lastError = ex;
-                await Task.Delay(TimeSpan.FromMilliseconds(400 * attempt), ct);
+                await Task.Delay(ComputeBackoffWithJitter(attempt, null), ct);
+                continue;
             }
-            catch (Exception ex)
+
+            using (resp)
             {
-                lastError = ex;
-                break;
+                if (resp.IsSuccessStatusCode)
+                    return ExtractCandidateText(body);
+
+                var status = (int)resp.StatusCode;
+                var msg = $"Gemini API ({model}) returned HTTP {status}: {Truncate(body, 400)}";
+                // Retry ONLY 429 and 5xx (500/502/503/504). Fail fast on 400/401/403/404.
+                if (!IsRetryableStatus(resp.StatusCode))
+                    throw new InvalidOperationException(msg);
+
+                lastError = new HttpRequestException(msg);
+                if (attempt < maxRetries)
+                {
+                    await Task.Delay(ComputeBackoffWithJitter(attempt, resp.Headers.RetryAfter), ct);
+                    continue;
+                }
             }
         }
 
-        throw new InvalidOperationException($"Gemini extraction failed after {maxRetries} attempts: {lastError?.Message}", lastError);
+        throw new InvalidOperationException($"Gemini extraction failed after {maxRetries} attempt(s): {lastError?.Message}", lastError);
     }
+
+    public static bool IsRetryableStatus(HttpStatusCode code) =>
+        code == HttpStatusCode.TooManyRequests ||
+        code == HttpStatusCode.InternalServerError ||
+        code == HttpStatusCode.BadGateway ||
+        code == HttpStatusCode.ServiceUnavailable ||
+        code == HttpStatusCode.GatewayTimeout;
+
+    public static TimeSpan ComputeBackoffWithJitter(int attempt, RetryConditionHeaderValue? retryAfter)
+    {
+        if (retryAfter is not null)
+        {
+            if (retryAfter.Delta.HasValue && retryAfter.Delta.Value > TimeSpan.Zero)
+                return retryAfter.Delta.Value <= TimeSpan.FromSeconds(30) ? retryAfter.Delta.Value : TimeSpan.FromSeconds(30);
+            if (retryAfter.Date.HasValue)
+            {
+                var diff = retryAfter.Date.Value - DateTimeOffset.UtcNow;
+                if (diff > TimeSpan.Zero)
+                    return diff <= TimeSpan.FromSeconds(30) ? diff : TimeSpan.FromSeconds(30);
+            }
+        }
+        var expMs = Math.Min(15000, 500 * Math.Pow(2, attempt - 1));
+        var jitterMs = Random.Shared.Next(0, 250);
+        return TimeSpan.FromMilliseconds(expMs + jitterMs);
+    }
+
+    public static (FloorExtraction? Parsed, List<string> Errors) TryValidateExtractionJson(string jsonText)
+    {
+        var errors = new List<string>();
+        if (string.IsNullOrWhiteSpace(jsonText))
+        {
+            errors.Add("Empty JSON payload.");
+            return (null, errors);
+        }
+        JsonNode? rootNode;
+        try { rootNode = JsonNode.Parse(jsonText); }
+        catch (Exception ex)
+        {
+            errors.Add($"Malformed JSON: {ex.Message}");
+            return (null, errors);
+        }
+        if (rootNode is not JsonObject obj)
+        {
+            errors.Add("Root JSON value must be an object.");
+            return (null, errors);
+        }
+        foreach (var reqKey in new[] { "schemaVersion", "floorName", "scale", "walls" })
+        {
+            if (!obj.ContainsKey(reqKey) || obj[reqKey] is null)
+                errors.Add($"Missing required property '{reqKey}'.");
+        }
+        if (errors.Count > 0) return (null, errors);
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<FloorExtraction>(jsonText, JsonDefaults.Options);
+            if (parsed is null)
+            {
+                errors.Add("Deserialized FloorExtraction was null.");
+                return (null, errors);
+            }
+            if (parsed.Scale is null || parsed.Scale.PixelsPerFoot <= 0)
+                errors.Add("scale.pixelsPerFoot must be > 0.");
+            for (int i = 0; i < parsed.Walls.Count; i++)
+            {
+                var w = parsed.Walls[i];
+                if (w is null || string.IsNullOrWhiteSpace(w.BfId) || w.StartFt is null || w.EndFt is null)
+                    errors.Add($"walls[{i}] is missing required bfId/startFt/endFt.");
+            }
+            for (int i = 0; i < parsed.Columns.Count; i++)
+            {
+                var c = parsed.Columns[i];
+                if (c is null || string.IsNullOrWhiteSpace(c.BfId) || c.CenterFt is null)
+                    errors.Add($"columns[{i}] is missing required bfId/centerFt.");
+            }
+            for (int i = 0; i < parsed.Openings.Count; i++)
+            {
+                var o = parsed.Openings[i];
+                if (o is null || string.IsNullOrWhiteSpace(o.BfId) || o.CenterFt is null || string.IsNullOrWhiteSpace(o.HostWallBfId))
+                    errors.Add($"openings[{i}] is missing required bfId/hostWallBfId/centerFt.");
+            }
+            return (errors.Count == 0 ? parsed : null, errors);
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"Schema deserialization error: {ex.Message}");
+            return (null, errors);
+        }
+    }
+
+    private static object Point2DSchema() => new
+    {
+        type = "OBJECT",
+        required = new[] { "x", "y" },
+        properties = new Dictionary<string, object>
+        {
+            ["x"] = new { type = "NUMBER" },
+            ["y"] = new { type = "NUMBER" }
+        }
+    };
+
+    public static object BuildExtractionResponseSchema() => new
+    {
+        type = "OBJECT",
+        required = new[] { "schemaVersion", "floorName", "scale", "constructionSystem", "units", "imageBoundsPx", "walls", "openings", "columns", "beams", "footings", "slabs", "stairs", "rooms", "ceilings", "furniture", "fixtures", "notes" },
+        properties = new Dictionary<string, object>
+        {
+            ["schemaVersion"] = new { type = "STRING" },
+            ["floorName"] = new { type = "STRING" },
+            ["units"] = new { type = "STRING" },
+            ["scale"] = new
+            {
+                type = "OBJECT",
+                required = new[] { "text", "pixelsPerFoot", "confidence" },
+                properties = new Dictionary<string, object>
+                {
+                    ["text"] = new { type = "STRING" },
+                    ["pixelsPerFoot"] = new { type = "NUMBER" },
+                    ["overallWidthFt"] = new { type = "NUMBER", nullable = true },
+                    ["overallDepthFt"] = new { type = "NUMBER", nullable = true },
+                    ["confidence"] = new { type = "NUMBER" },
+                    ["evidence"] = new { type = "STRING", nullable = true }
+                }
+            },
+            ["constructionSystem"] = new
+            {
+                type = "OBJECT",
+                required = new[] { "system", "wallNotes", "confidence", "evidence" },
+                properties = new Dictionary<string, object>
+                {
+                    ["system"] = new { type = "STRING" },
+                    ["wallNotes"] = new { type = "ARRAY", items = new { type = "STRING" } },
+                    ["confidence"] = new { type = "NUMBER" },
+                    ["evidence"] = new { type = "STRING" }
+                }
+            },
+            ["imageBoundsPx"] = new
+            {
+                type = "OBJECT",
+                required = new[] { "width", "height" },
+                properties = new Dictionary<string, object>
+                {
+                    ["width"] = new { type = "INTEGER" },
+                    ["height"] = new { type = "INTEGER" }
+                }
+            },
+            ["walls"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "kind", "startFt", "endFt", "thicknessIn", "heightFt", "isStructural", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["kind"] = new { type = "STRING" },
+                        ["startFt"] = Point2DSchema(),
+                        ["endFt"] = Point2DSchema(),
+                        ["thicknessIn"] = new { type = "NUMBER" },
+                        ["heightFt"] = new { type = "NUMBER" },
+                        ["isStructural"] = new { type = "BOOLEAN" },
+                        ["wallType"] = new { type = "STRING", nullable = true },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["openings"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "kind", "hostWallBfId", "centerFt", "widthIn", "heightIn", "sillIn", "lintelIn", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["kind"] = new { type = "STRING" },
+                        ["tag"] = new { type = "STRING", nullable = true },
+                        ["hostWallBfId"] = new { type = "STRING" },
+                        ["centerFt"] = Point2DSchema(),
+                        ["widthIn"] = new { type = "NUMBER" },
+                        ["heightIn"] = new { type = "NUMBER" },
+                        ["sillIn"] = new { type = "NUMBER" },
+                        ["lintelIn"] = new { type = "NUMBER" },
+                        ["swingDirection"] = new { type = "STRING", nullable = true },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["columns"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "centerFt", "widthIn", "depthIn", "heightFt", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["centerFt"] = Point2DSchema(),
+                        ["widthIn"] = new { type = "NUMBER" },
+                        ["depthIn"] = new { type = "NUMBER" },
+                        ["heightFt"] = new { type = "NUMBER" },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["beams"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "startFt", "endFt", "widthIn", "depthIn", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["startFt"] = Point2DSchema(),
+                        ["endFt"] = Point2DSchema(),
+                        ["widthIn"] = new { type = "NUMBER" },
+                        ["depthIn"] = new { type = "NUMBER" },
+                        ["startColumnBfId"] = new { type = "STRING", nullable = true },
+                        ["endColumnBfId"] = new { type = "STRING", nullable = true },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["footings"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "centerFt", "lengthIn", "widthIn", "depthIn", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["centerFt"] = Point2DSchema(),
+                        ["lengthIn"] = new { type = "NUMBER" },
+                        ["widthIn"] = new { type = "NUMBER" },
+                        ["depthIn"] = new { type = "NUMBER" },
+                        ["columnBfId"] = new { type = "STRING", nullable = true },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["slabs"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "kind", "polygonFt", "thicknessIn", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["kind"] = new { type = "STRING" },
+                        ["polygonFt"] = new { type = "ARRAY", items = Point2DSchema() },
+                        ["thicknessIn"] = new { type = "NUMBER" },
+                        ["elevationOffsetFt"] = new { type = "NUMBER", nullable = true },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["stairs"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "startFt", "endFt", "widthIn", "riserIn", "treadIn", "riserCount", "direction", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["startFt"] = Point2DSchema(),
+                        ["endFt"] = Point2DSchema(),
+                        ["widthIn"] = new { type = "NUMBER" },
+                        ["riserIn"] = new { type = "NUMBER" },
+                        ["treadIn"] = new { type = "NUMBER" },
+                        ["riserCount"] = new { type = "INTEGER" },
+                        ["direction"] = new { type = "STRING" },
+                        ["targetFloor"] = new { type = "STRING", nullable = true },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["rooms"] = new
+            {
+                type = "ARRAY",
+                items = new
+                {
+                    type = "OBJECT",
+                    required = new[] { "bfId", "bfCode", "name", "polygonFt", "centerFt", "confidence", "evidence" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["bfId"] = new { type = "STRING" },
+                        ["bfCode"] = new { type = "STRING" },
+                        ["name"] = new { type = "STRING" },
+                        ["roomType"] = new { type = "STRING", nullable = true },
+                        ["polygonFt"] = new { type = "ARRAY", items = Point2DSchema() },
+                        ["centerFt"] = Point2DSchema(),
+                        ["ceilingHeightFt"] = new { type = "NUMBER", nullable = true },
+                        ["confidence"] = new { type = "NUMBER" },
+                        ["evidence"] = new { type = "STRING" }
+                    }
+                }
+            },
+            ["ceilings"] = new { type = "ARRAY", items = new { type = "OBJECT", properties = new Dictionary<string, object> { ["bfId"] = new { type = "STRING" }, ["bfCode"] = new { type = "STRING" }, ["polygonFt"] = new { type = "ARRAY", items = Point2DSchema() }, ["heightFt"] = new { type = "NUMBER" }, ["confidence"] = new { type = "NUMBER" }, ["evidence"] = new { type = "STRING" } } } },
+            ["furniture"] = new { type = "ARRAY", items = new { type = "OBJECT", properties = new Dictionary<string, object> { ["bfId"] = new { type = "STRING" } } } },
+            ["fixtures"] = new { type = "ARRAY", items = new { type = "OBJECT", properties = new Dictionary<string, object> { ["bfId"] = new { type = "STRING" } } } },
+            ["notes"] = new { type = "ARRAY", items = new { type = "STRING" } }
+        }
+    };
 
     public async Task<string> ProposeRepairAsync(string dynJson, string buildErrorsJson, CancellationToken ct)
     {
@@ -256,10 +670,23 @@ public sealed class ExtractionPipeline(
         byte[] imageBytes,
         FloorRecord floor,
         ProjectRecord project,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? runId = null)
     {
         var defaults = parameters.ResolveForFloor(repo, project, floor);
-        var modelName = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel;
+        var modelName = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel.Trim();
+
+        // Fail fast before Pass 1 if configured GEMINI_MODEL is invalid/retired (400/404).
+        var modelCheck = await gemini.VerifyModelAsync(ct);
+        if (!modelCheck.Ok)
+            throw new InvalidOperationException(modelCheck.Message);
+
+        var inputHash = BeamforgeTypeCodes.ComputePassCacheInputHash(
+            planFile.BlobSha256, modelName, HttpGeminiClient.PromptVersion, defaults.ToJsonString());
+
+        var cachedPasses = runId is not null
+            ? repo.GetRunPassCache(runId, inputHash)
+            : new Dictionary<int, string>();
 
         var promptDefaults = defaults;
         var approvedContext = ContextCache.TryLoadApproved(planFile.BlobSha256);
@@ -269,18 +696,35 @@ public sealed class ExtractionPipeline(
             promptDefaults["priorApprovedContext"] = PlanContextCache.BuildPromptSummary(approvedContext);
         }
 
-        // Pass 1: Extraction
-        var pass1 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 1, promptDefaults, ct);
-        repo.SaveExtraction(
-            planFile.Id,
-            1,
-            modelName,
-            JsonSerializer.Serialize(pass1, JsonDefaults.Options),
-            pass1.Scale.Confidence,
-            "verified_pass_1");
+        // Pass 1: Extraction (resumes from pass cache when input_hash matches)
+        FloorExtraction pass1;
+        if (cachedPasses.TryGetValue(1, out var p1Cached) &&
+            JsonSerializer.Deserialize<FloorExtraction>(p1Cached, JsonDefaults.Options) is { } p1Obj)
+        {
+            pass1 = p1Obj;
+        }
+        else
+        {
+            pass1 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 1, promptDefaults, ct);
+            var p1Json = JsonSerializer.Serialize(pass1, JsonDefaults.Options);
+            if (runId is not null)
+                repo.SaveRunPassCache(runId, 1, modelName, inputHash, p1Json);
+            repo.SaveExtraction(planFile.Id, 1, modelName, p1Json, pass1.Scale.Confidence, "verified_pass_1");
+        }
 
-        // Pass 2: Independent Re-read + Comparison (disagreements flagged, never silently merged)
-        var pass2 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 2, promptDefaults, ct);
+        // Pass 2: Independent Re-read + Comparison (resumes from pass cache when input_hash matches)
+        FloorExtraction pass2;
+        if (cachedPasses.TryGetValue(2, out var p2Cached) &&
+            JsonSerializer.Deserialize<FloorExtraction>(p2Cached, JsonDefaults.Options) is { } p2Obj)
+        {
+            pass2 = p2Obj;
+        }
+        else
+        {
+            pass2 = await gemini.ExtractFloorPlanAsync(imageBytes, planFile.MimeType, floor.Name, 2, promptDefaults, ct);
+            if (runId is not null)
+                repo.SaveRunPassCache(runId, 2, modelName, inputHash, JsonSerializer.Serialize(pass2, JsonDefaults.Options));
+        }
 
         // Deterministic wall-intersection columns (where 2-3 walls meet, floor-to-floor)
         StructuralLayoutRules.ApplyWallIntersectionColumns(pass1, floor.FloorHeightFt, defaults);
