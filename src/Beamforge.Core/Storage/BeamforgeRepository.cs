@@ -455,4 +455,293 @@ public sealed class BeamforgeRepository(SqliteDb db)
         DetailJson = Convert.ToString(r["detail_json"]) ?? "{}",
         CreatedAt = Convert.ToString(r["created_at"]) ?? ""
     };
+
+    // --- Migration 0002: Floor Calibrations, Extraction Runs/Heartbeats, Pass Cache, Mappings, Lessons ---
+
+    public void SaveFloorCalibration(FloorCalibrationRecord cal)
+    {
+        db.ExecuteNonQuery(
+            """
+            INSERT INTO floor_calibrations
+                (floor_id, pixels_per_foot, origin_x_px, origin_y_px, image_w_px, image_h_px, rotation_deg, calibration_points_json, source, confirmed, updated_at)
+            VALUES
+                (@fid, @ppf, @ox, @oy, @w, @h, @rot, @pts, @src, @conf, datetime('now'))
+            ON CONFLICT(floor_id) DO UPDATE SET
+                pixels_per_foot = excluded.pixels_per_foot,
+                origin_x_px = excluded.origin_x_px,
+                origin_y_px = excluded.origin_y_px,
+                image_w_px = excluded.image_w_px,
+                image_h_px = excluded.image_h_px,
+                rotation_deg = excluded.rotation_deg,
+                calibration_points_json = excluded.calibration_points_json,
+                source = excluded.source,
+                confirmed = excluded.confirmed,
+                updated_at = datetime('now');
+            """,
+            ("fid", cal.FloorId),
+            ("ppf", cal.PixelsPerFoot),
+            ("ox", cal.OriginXPx),
+            ("oy", cal.OriginYPx),
+            ("w", cal.ImageWPx),
+            ("h", cal.ImageHPx),
+            ("rot", cal.RotationDeg),
+            ("pts", string.IsNullOrWhiteSpace(cal.CalibrationPointsJson) ? "[]" : cal.CalibrationPointsJson),
+            ("src", string.IsNullOrWhiteSpace(cal.Source) ? "user" : cal.Source),
+            ("conf", cal.Confirmed ? 1 : 0));
+    }
+
+    public FloorCalibrationRecord? GetFloorCalibration(string floorId)
+    {
+        var rows = db.Query("SELECT * FROM floor_calibrations WHERE floor_id = @fid;", ("fid", floorId));
+        if (rows.Count == 0) return null;
+        var r = rows[0];
+        return new FloorCalibrationRecord
+        {
+            FloorId = Convert.ToString(r["floor_id"]) ?? "",
+            PixelsPerFoot = Convert.ToDouble(r["pixels_per_foot"]),
+            OriginXPx = Convert.ToDouble(r["origin_x_px"]),
+            OriginYPx = Convert.ToDouble(r["origin_y_px"]),
+            ImageWPx = Convert.ToInt32(r["image_w_px"]),
+            ImageHPx = Convert.ToInt32(r["image_h_px"]),
+            RotationDeg = Convert.ToDouble(r["rotation_deg"]),
+            CalibrationPointsJson = Convert.ToString(r["calibration_points_json"]) ?? "[]",
+            Source = Convert.ToString(r["source"]) ?? "user",
+            Confirmed = Convert.ToInt32(r["confirmed"]) != 0,
+            UpdatedAt = Convert.ToString(r["updated_at"]) ?? ""
+        };
+    }
+
+    public ExtractionRunRecord CreateExtractionRun(string planFileId, string? floorId, string phase = "Starting", int deadlineSeconds = 300)
+    {
+        var id = $"run_{Guid.NewGuid():N}"[..16];
+        var nowIso = DateTimeOffset.UtcNow.ToString("O");
+        var deadlineIso = DateTimeOffset.UtcNow.AddSeconds(Math.Max(10, deadlineSeconds)).ToString("O");
+        db.ExecuteNonQuery(
+            """
+            INSERT INTO extraction_runs (id, plan_file_id, floor_id, status, phase, current_pass, started_at, heartbeat_at, deadline_at, cancel_requested)
+            VALUES (@id, @pid, @fid, 'running', @phase, 0, @now, @now, @dl, 0);
+            """,
+            ("id", id), ("pid", planFileId), ("fid", floorId), ("phase", phase), ("now", nowIso), ("dl", deadlineIso));
+        return GetExtractionRun(id)!;
+    }
+
+    public ExtractionRunRecord? GetExtractionRun(string runId)
+    {
+        var rows = db.Query("SELECT * FROM extraction_runs WHERE id = @id;", ("id", runId));
+        return rows.Count == 0 ? null : MapExtractionRun(rows[0]);
+    }
+
+    public List<ExtractionRunRecord> ListExtractionRuns(string? floorId = null, int limit = 30)
+    {
+        var rows = string.IsNullOrWhiteSpace(floorId)
+            ? db.Query($"SELECT * FROM extraction_runs ORDER BY started_at DESC LIMIT {Math.Clamp(limit, 1, 200)};")
+            : db.Query($"SELECT * FROM extraction_runs WHERE floor_id = @fid ORDER BY started_at DESC LIMIT {Math.Clamp(limit, 1, 200)};", ("fid", floorId));
+        return rows.Select(MapExtractionRun).ToList();
+    }
+
+    public void TouchExtractionRunHeartbeat(string runId, string phase, int? currentPass = null)
+    {
+        var nowIso = DateTimeOffset.UtcNow.ToString("O");
+        if (currentPass.HasValue)
+        {
+            db.ExecuteNonQuery(
+                "UPDATE extraction_runs SET phase = @phase, current_pass = @pass, heartbeat_at = @now WHERE id = @id;",
+                ("phase", phase), ("pass", currentPass.Value), ("now", nowIso), ("id", runId));
+        }
+        else
+        {
+            db.ExecuteNonQuery(
+                "UPDATE extraction_runs SET phase = @phase, heartbeat_at = @now WHERE id = @id;",
+                ("phase", phase), ("now", nowIso), ("id", runId));
+        }
+    }
+
+    public void CompleteExtractionRun(string runId, string status, string phase, string? errorMessage = null)
+    {
+        var nowIso = DateTimeOffset.UtcNow.ToString("O");
+        db.ExecuteNonQuery(
+            "UPDATE extraction_runs SET status = @status, phase = @phase, finished_at = @now, heartbeat_at = @now, error_message = @err WHERE id = @id;",
+            ("status", status), ("phase", phase), ("now", nowIso), ("err", errorMessage), ("id", runId));
+    }
+
+    public void RequestCancelExtractionRun(string runId)
+    {
+        db.ExecuteNonQuery(
+            "UPDATE extraction_runs SET cancel_requested = 1 WHERE id = @id;",
+            ("id", runId));
+    }
+
+    public int FailStaleExtractionRuns(TimeSpan maxHeartbeatAge, DateTimeOffset? nowOverride = null)
+    {
+        var now = nowOverride ?? DateTimeOffset.UtcNow;
+        var running = db.Query("SELECT * FROM extraction_runs WHERE status = 'running';").Select(MapExtractionRun).ToList();
+        var count = 0;
+        foreach (var run in running)
+        {
+            var hbOk = DateTimeOffset.TryParse(run.HeartbeatAt, out var hb);
+            var dlOk = DateTimeOffset.TryParse(run.DeadlineAt, out var dl);
+            var staleHb = hbOk && (now - hb) > maxHeartbeatAge;
+            var pastDeadline = dlOk && now > dl;
+            if (staleHb || pastDeadline)
+            {
+                var reason = pastDeadline
+                    ? $"Watchdog failed run: exceeded deadline ({run.DeadlineAt})."
+                    : $"Watchdog failed run: heartbeat stale for >{(int)maxHeartbeatAge.TotalSeconds}s (last phase: {run.Phase}).";
+                CompleteExtractionRun(run.Id, "failed", "Stale (watchdog)", reason);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public void SaveRunPassCache(string runId, int passNumber, string? model, string inputHash, string resultJson)
+    {
+        db.ExecuteNonQuery(
+            """
+            INSERT INTO extraction_pass_cache (run_id, pass_number, model, input_hash, result_json, created_at)
+            VALUES (@rid, @pass, @model, @hash, @json, datetime('now'))
+            ON CONFLICT(run_id, pass_number) DO UPDATE SET
+                model = excluded.model,
+                input_hash = excluded.input_hash,
+                result_json = excluded.result_json,
+                created_at = datetime('now');
+            """,
+            ("rid", runId), ("pass", passNumber), ("model", model), ("hash", inputHash), ("json", resultJson));
+    }
+
+    public Dictionary<int, string> GetRunPassCache(string runId, string expectedInputHash)
+    {
+        var rows = db.Query(
+            "SELECT pass_number, result_json FROM extraction_pass_cache WHERE run_id = @rid AND input_hash = @hash ORDER BY pass_number ASC;",
+            ("rid", runId), ("hash", expectedInputHash));
+        var map = new Dictionary<int, string>();
+        foreach (var r in rows)
+            map[Convert.ToInt32(r["pass_number"])] = Convert.ToString(r["result_json"]) ?? "{}";
+        return map;
+    }
+
+    public void SaveDetailLineRefs(string floorId, IEnumerable<(long ElementId, string BfRef, string LineStyle)> refs)
+    {
+        foreach (var (elId, bfRef, style) in refs)
+        {
+            db.ExecuteNonQuery(
+                """
+                INSERT INTO detail_line_refs (floor_id, revit_element_id, bf_ref, line_style)
+                VALUES (@fid, @eid, @ref, @style)
+                ON CONFLICT(floor_id, revit_element_id) DO UPDATE SET
+                    bf_ref = excluded.bf_ref,
+                    line_style = excluded.line_style;
+                """,
+                ("fid", floorId), ("eid", elId), ("ref", bfRef), ("style", style));
+        }
+    }
+
+    public List<(long ElementId, string BfRef, string LineStyle)> ListDetailLineRefs(string floorId)
+    {
+        var rows = db.Query("SELECT revit_element_id, bf_ref, line_style FROM detail_line_refs WHERE floor_id = @fid ORDER BY revit_element_id ASC;", ("fid", floorId));
+        return rows.Select(r => (
+            Convert.ToInt64(r["revit_element_id"]),
+            Convert.ToString(r["bf_ref"]) ?? "",
+            Convert.ToString(r["line_style"]) ?? "Beamforge-CheckLine"
+        )).ToList();
+    }
+
+    public void DeleteDetailLineRefs(string floorId)
+    {
+        db.ExecuteNonQuery("DELETE FROM detail_line_refs WHERE floor_id = @fid;", ("fid", floorId));
+    }
+
+    public int CountBuildRunsForFloor(string floorId)
+    {
+        var rows = db.Query("SELECT COUNT(*) AS cnt FROM build_runs WHERE floor_id = @fid;", ("fid", floorId));
+        return rows.Count == 0 ? 0 : Convert.ToInt32(rows[0]["cnt"]);
+    }
+
+    /// <summary>
+    /// Deletes build run history for a floor ONLY after explicit user confirmation matching the exact count.
+    /// </summary>
+    public int DeleteBuildRunsForFloorConfirmed(string floorId, int expectedCount, bool confirmed)
+    {
+        if (!confirmed)
+            throw new InvalidOperationException("Deleting build run history requires explicit user confirmation.");
+        var actual = CountBuildRunsForFloor(floorId);
+        if (actual != expectedCount)
+            throw new InvalidOperationException($"Confirmation count mismatch: expected {expectedCount} run(s), found {actual}. Refresh and confirm again.");
+        db.ExecuteNonQuery("DELETE FROM build_runs WHERE floor_id = @fid;", ("fid", floorId));
+        return actual;
+    }
+
+    public void UpsertFamilyTypeMapping(FamilyTypeMappingRecord mapping)
+    {
+        db.ExecuteNonQuery(
+            """
+            INSERT INTO family_type_mappings (unit_standard, bf_code, revit_category, family_name, type_name, updated_at)
+            VALUES (@u, @code, @cat, @fam, @typ, datetime('now'))
+            ON CONFLICT(unit_standard, bf_code) DO UPDATE SET
+                revit_category = excluded.revit_category,
+                family_name = excluded.family_name,
+                type_name = excluded.type_name,
+                updated_at = datetime('now');
+            """,
+            ("u", mapping.UnitStandard), ("code", mapping.BfCode), ("cat", mapping.RevitCategory), ("fam", mapping.FamilyName), ("typ", mapping.TypeName));
+    }
+
+    public List<FamilyTypeMappingRecord> ListFamilyTypeMappings(string? unitStandard = null)
+    {
+        var rows = string.IsNullOrWhiteSpace(unitStandard)
+            ? db.Query("SELECT * FROM family_type_mappings ORDER BY unit_standard ASC, bf_code ASC;")
+            : db.Query("SELECT * FROM family_type_mappings WHERE unit_standard = @u ORDER BY bf_code ASC;", ("u", unitStandard));
+        return rows.Select(r => new FamilyTypeMappingRecord
+        {
+            UnitStandard = Convert.ToString(r["unit_standard"]) ?? "imperial",
+            BfCode = Convert.ToString(r["bf_code"]) ?? "",
+            RevitCategory = Convert.ToString(r["revit_category"]) ?? "",
+            FamilyName = Convert.ToString(r["family_name"]) ?? "",
+            TypeName = Convert.ToString(r["type_name"]) ?? "",
+            UpdatedAt = Convert.ToString(r["updated_at"]) ?? ""
+        }).ToList();
+    }
+
+    public LessonLearnedRecord AddLessonLearned(string floorPlanRef, string mistake, string rootCause, string ruleAdded, string? verifiedAt = null)
+    {
+        var id = $"lsn_{Guid.NewGuid():N}"[..16];
+        db.ExecuteNonQuery(
+            """
+            INSERT INTO lessons_learned (id, floor_plan_ref, mistake, root_cause, rule_added, verified_at)
+            VALUES (@id, @ref, @m, @rc, @rule, @ver);
+            """,
+            ("id", id), ("ref", floorPlanRef), ("m", mistake), ("rc", rootCause), ("rule", ruleAdded), ("ver", verifiedAt));
+        var rows = db.Query("SELECT * FROM lessons_learned WHERE id = @id;", ("id", id));
+        return MapLesson(rows[0]);
+    }
+
+    public List<LessonLearnedRecord> ListLessonsLearned() =>
+        db.Query("SELECT * FROM lessons_learned ORDER BY created_at DESC;").Select(MapLesson).ToList();
+
+    private static ExtractionRunRecord MapExtractionRun(Dictionary<string, object?> r) => new()
+    {
+        Id = Convert.ToString(r["id"]) ?? "",
+        PlanFileId = Convert.ToString(r["plan_file_id"]) ?? "",
+        FloorId = r["floor_id"] as string,
+        Status = Convert.ToString(r["status"]) ?? "running",
+        Phase = Convert.ToString(r["phase"]) ?? "",
+        CurrentPass = Convert.ToInt32(r["current_pass"]),
+        StartedAt = Convert.ToString(r["started_at"]) ?? "",
+        HeartbeatAt = Convert.ToString(r["heartbeat_at"]) ?? "",
+        FinishedAt = r["finished_at"] as string,
+        DeadlineAt = r["deadline_at"] as string,
+        ErrorMessage = r["error_message"] as string,
+        CancelRequested = Convert.ToInt32(r["cancel_requested"]) != 0
+    };
+
+    private static LessonLearnedRecord MapLesson(Dictionary<string, object?> r) => new()
+    {
+        Id = Convert.ToString(r["id"]) ?? "",
+        FloorPlanRef = Convert.ToString(r["floor_plan_ref"]) ?? "",
+        Mistake = Convert.ToString(r["mistake"]) ?? "",
+        RootCause = Convert.ToString(r["root_cause"]) ?? "",
+        RuleAdded = Convert.ToString(r["rule_added"]) ?? "",
+        VerifiedAt = r["verified_at"] as string,
+        CreatedAt = Convert.ToString(r["created_at"]) ?? ""
+    };
 }

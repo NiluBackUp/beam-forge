@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://beamforge.local/contracts/extraction.schema.json",
-  "title": "Beamforge Floor Plan Extraction Contract",
+  "title": "Beamforge Floor Plan Extraction Contract (Phase 1 Structure + Hosted Openings D1-D3, WIN1-WIN3 at 48in uniform exterior sill)",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -28,10 +28,43 @@
     "floorName": { "type": "string" },
     "scale": {
       "type": "object",
+      "$comment": "originPx, imageSizePx, rotationDeg, and calibrationPoints are nullable for legacy extractions, but required before approval/build in the Revit panel (no silent defaults).",
       "required": ["text", "pixelsPerFoot", "confidence"],
       "properties": {
         "text": { "type": "string" },
         "pixelsPerFoot": { "type": "number", "exclusiveMinimum": 0 },
+        "originPx": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/point2d" }
+          ]
+        },
+        "imageSizePx": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["width", "height"],
+              "properties": {
+                "width": { "type": "integer", "minimum": 1 },
+                "height": { "type": "integer", "minimum": 1 }
+              }
+            }
+          ]
+        },
+        "rotationDeg": { "type": "number" },
+        "calibrationPoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["imagePx", "worldFt"],
+            "properties": {
+              "imagePx": { "$ref": "#/$defs/point2d" },
+              "worldFt": { "$ref": "#/$defs/point2d" },
+              "label": { "type": "string" }
+            }
+          }
+        },
         "overallWidthFt": { "type": "number" },
         "overallDepthFt": { "type": "number" },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },

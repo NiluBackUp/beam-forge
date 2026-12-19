@@ -75,13 +75,178 @@ public sealed record Point2D(double X, double Y);
 
 public sealed record ImageBoundsPx(int Width, int Height);
 
+public sealed record CalibrationPoint(Point2D ImagePx, Point2D WorldFt, string? Label = null);
+
 public sealed record ScaleInfo(
     string Text,
     double PixelsPerFoot,
     double? OverallWidthFt,
     double? OverallDepthFt,
     double Confidence,
-    string? Evidence);
+    string? Evidence,
+    Point2D? OriginPx = null,
+    ImageBoundsPx? ImageSizePx = null,
+    double RotationDeg = 0.0,
+    List<CalibrationPoint>? CalibrationPoints = null)
+{
+    [JsonIgnore]
+    public bool IsCalibrated =>
+        PixelsPerFoot > 0 &&
+        OriginPx is not null &&
+        ImageSizePx is { Width: > 0, Height: > 0 };
+}
+
+public static class BeamforgeTypeCodes
+{
+    // Locked Phase 1 Structure decisions (2026-12-20)
+    public const string ExteriorWall = "W1";
+    public const string InteriorWall = "W2";
+    public const string Column = "C1";
+    public const string Beam = "B1";
+    public const string Slab = "S1";
+    public const string Footing = "F1";
+    public const string DoorMain = "D1";
+    public const string DoorInterior = "D2";
+    public const string DoorBath = "D3";
+    public const string WindowLarge = "WIN1";
+    public const string WindowStandard = "WIN2";
+    public const string WindowVent = "WIN3";
+
+    public static string NormalizeWindowCode(string? legacyOrNew)
+    {
+        var up = (legacyOrNew ?? "").Trim().ToUpperInvariant();
+        return up switch
+        {
+            "W1" or "WIN1" => WindowLarge,
+            "W2" or "WIN2" => WindowStandard,
+            "W3" or "WIN3" => WindowVent,
+            _ => string.IsNullOrWhiteSpace(up) ? WindowStandard : up
+        };
+    }
+
+    public static string? GetLegacyDisplayCode(string category, string bfCode)
+    {
+        if (string.Equals(category, "window", StringComparison.OrdinalIgnoreCase))
+        {
+            return bfCode.ToUpperInvariant() switch
+            {
+                "WIN1" => "W1 (legacy)",
+                "WIN2" => "W2 (legacy)",
+                "WIN3" => "W3 (legacy)",
+                _ => null
+            };
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Allocates one distinct short wall type code per thickness per project (e.g. W1, W1B, W1C).
+    /// Never maps two different thicknesses to the same code and never renames existing codes.
+    /// </summary>
+    public static string AllocateWallTypeCode(string baseCode, double thicknessIn, IDictionary<string, double> existingCodeThicknesses)
+    {
+        var normBase = baseCode.Trim().ToUpperInvariant();
+        // Reuse existing code if same thickness within 0.05"
+        foreach (var kv in existingCodeThicknesses)
+        {
+            if (kv.Key.StartsWith(normBase, StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs(kv.Value - thicknessIn) <= 0.05)
+            {
+                return kv.Key;
+            }
+        }
+        if (!existingCodeThicknesses.ContainsKey(normBase))
+        {
+            existingCodeThicknesses[normBase] = thicknessIn;
+            return normBase;
+        }
+        for (char suffix = 'B'; suffix <= 'Z'; suffix++)
+        {
+            var candidate = $"{normBase}{suffix}";
+            if (!existingCodeThicknesses.ContainsKey(candidate))
+            {
+                existingCodeThicknesses[candidate] = thicknessIn;
+                return candidate;
+            }
+        }
+        var fallback = $"{normBase}-{Math.Round(thicknessIn * 10):0}";
+        existingCodeThicknesses[fallback] = thicknessIn;
+        return fallback;
+    }
+
+    public static string ComputePassCacheInputHash(string imageSha256, string model, string promptVersion, string parametersJson)
+    {
+        var raw = $"{imageSha256}|{model.Trim()}|{promptVersion.Trim()}|{parametersJson.Trim()}";
+        var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    public static string NormalizeStructuralCode(string category, string? existingCode)
+    {
+        var cat = category.ToLowerInvariant();
+        return cat switch
+        {
+            "column" => Column,
+            "beam" => Beam,
+            "slab" => Slab,
+            "footing" => Footing,
+            "window" => NormalizeWindowCode(existingCode),
+            _ => string.IsNullOrWhiteSpace(existingCode) ? cat.ToUpperInvariant() : existingCode!
+        };
+    }
+}
+
+public sealed class FloorCalibrationRecord
+{
+    public string FloorId { get; set; } = "";
+    public double PixelsPerFoot { get; set; }
+    public double OriginXPx { get; set; }
+    public double OriginYPx { get; set; }
+    public int ImageWPx { get; set; }
+    public int ImageHPx { get; set; }
+    public double RotationDeg { get; set; }
+    public string CalibrationPointsJson { get; set; } = "[]";
+    public string Source { get; set; } = "user";
+    public bool Confirmed { get; set; }
+    public string UpdatedAt { get; set; } = "";
+}
+
+public sealed class ExtractionRunRecord
+{
+    public string Id { get; set; } = "";
+    public string PlanFileId { get; set; } = "";
+    public string? FloorId { get; set; }
+    public string Status { get; set; } = "running"; // running | succeeded | failed | cancelled
+    public string Phase { get; set; } = "Starting";
+    public int CurrentPass { get; set; }
+    public string StartedAt { get; set; } = "";
+    public string HeartbeatAt { get; set; } = "";
+    public string? FinishedAt { get; set; }
+    public string? DeadlineAt { get; set; }
+    public string? ErrorMessage { get; set; }
+    public bool CancelRequested { get; set; }
+}
+
+public sealed class FamilyTypeMappingRecord
+{
+    public string UnitStandard { get; set; } = "imperial";
+    public string BfCode { get; set; } = "";
+    public string RevitCategory { get; set; } = "";
+    public string FamilyName { get; set; } = "";
+    public string TypeName { get; set; } = "";
+    public string UpdatedAt { get; set; } = "";
+}
+
+public sealed class LessonLearnedRecord
+{
+    public string Id { get; set; } = "";
+    public string FloorPlanRef { get; set; } = "";
+    public string Mistake { get; set; } = "";
+    public string RootCause { get; set; } = "";
+    public string RuleAdded { get; set; } = "";
+    public string? VerifiedAt { get; set; }
+    public string CreatedAt { get; set; } = "";
+}
 
 public sealed record ConstructionSystemInfo(
     string System,
