@@ -123,6 +123,8 @@ public sealed class EnvConfig
         Get("BEAMFORGE_BACKUP_DIR"),
         Path.Combine(DataDir, "backups"));
 
+    public string AiProvider => Get("AI_PROVIDER", "gemini").Trim().ToLowerInvariant();
+
     public string GeminiApiKey => Get("GEMINI_API_KEY");
     public string GeminiModel => Get("GEMINI_MODEL", "gemini-2.5-flash");
     public string GeminiApiBaseUrl => Get("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com").TrimEnd('/');
@@ -131,6 +133,10 @@ public sealed class EnvConfig
     public int GeminiRunDeadlineSeconds => GetInt("GEMINI_RUN_DEADLINE_SECONDS", 300);
     public int GeminiHeartbeatSeconds => GetInt("GEMINI_HEARTBEAT_SECONDS", 2);
     public int GeminiWatchdogTimeoutSeconds => GetInt("GEMINI_WATCHDOG_TIMEOUT_SECONDS", 30);
+
+    public string ModelApiKey => Get("MODEL_API_KEY");
+    public string MuseApiBaseUrl => Get("MUSE_API_BASE_URL", "https://api.meta.ai/v1").TrimEnd('/');
+    public string MuseModel => Get("MUSE_MODEL", "muse-spark-1.3");
 
     public int RevitVersion => GetInt("REVIT_VERSION", 2024);
     public string PyRevitRoutesHost => Get("PYREVIT_ROUTES_HOST", "127.0.0.1");

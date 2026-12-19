@@ -51,7 +51,7 @@ public sealed class BeamforgeAppContext : IDisposable
         Families = new FamilyManifestService(Env);
         Updates = new UpdateChecker(Env);
         Bridge = new RevitBridgeClient(Env, bridgeHttpClient);
-        Gemini = geminiClient ?? new HttpGeminiClient(Env);
+        Gemini = geminiClient ?? AiProviderFactory.Create(Env);
         Pipeline = new ExtractionPipeline(Env, Repo, Parameters, Gemini);
         Progress = new ProgressTracker();
     }

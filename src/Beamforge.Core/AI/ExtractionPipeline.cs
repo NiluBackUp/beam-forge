@@ -22,10 +22,32 @@ public interface IGeminiClient
         Task.FromResult("""{"approvedForBuild":true,"confidence":0.9,"thinkingSteps":["Deterministic verification completed (columns -> walls -> doors & windows)."],"warnings":[],"recommendations":[]}""");
 }
 
-public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = null) : IGeminiClient
+public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = null) : IGeminiClient, IExtractionProvider
 {
     public const string PromptVersion = "structure-v2.0";
     private readonly HttpClient _http = httpClient ?? new HttpClient();
+
+    public string ProviderName => "gemini";
+    public string ConfiguredModel => string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel.Trim();
+
+    public Task<FloorExtraction> ExtractPlanAsync(
+        byte[] imageBytes, string mimeType, string floorName, int passNumber, JsonObject defaults, CancellationToken ct) =>
+        ExtractFloorPlanAsync(imageBytes, mimeType, floorName, passNumber, defaults, ct);
+
+    public async Task<string> InterpretInstructionAsync(string instruction, JsonObject currentDefaults, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(env.GeminiApiKey))
+            throw new InvalidOperationException("GEMINI_API_KEY is not configured in .env.");
+        var prompt =
+            "Translate this structural parameter instruction into a strict JSON array patch (never Python code). " +
+            "Each item: {scope,target,parameter,oldValue,newValue}. Current defaults:\n" +
+            currentDefaults.ToJsonString(JsonDefaults.Options) + "\n\nInstruction:\n" + instruction;
+        return await SendGenerateWithPolicyAsync(
+            ConfiguredModel, [new { text = prompt }], includeStrictSchema: false,
+            Math.Max(1, env.GeminiMaxRetries),
+            TimeSpan.FromSeconds(Math.Max(10, env.GeminiTimeoutSeconds)),
+            DateTimeOffset.UtcNow.AddSeconds(Math.Max(15, env.GeminiRunDeadlineSeconds)), ct);
+    }
 
     public async Task<ModelCheckResult> VerifyModelAsync(CancellationToken ct = default)
     {
@@ -619,7 +641,7 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
         return text.Trim();
     }
 
-    private static string BuildExtractionPrompt(string floorName, JsonObject defaults, bool isSecondPass)
+    public static string BuildExtractionPrompt(string floorName, JsonObject defaults, bool isSecondPass)
     {
         var passIntro = isSecondPass
             ? "INDEPENDENT PASS 2 RE-READ: Independently verify every dimension, wall note, door/window tag, stair note, room boundary, and fixture from the plan image without assuming defaults blindly."
@@ -650,7 +672,7 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
             """;
     }
 
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+    public static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 }
 
 /// <summary>
