@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Beamforge — Floor Plan to Revit 2024</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="alternate icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/favicon.svg" alt="Beamforge" class="brand-logo" />
+      <div>
+        <div class="brand-title">Beamforge <span class="badge-muted">by Jodiac</span></div>
+        <div class="brand-sub">Revit 2024 · US Imperial (ft-in) · Local-First</div>
+      </div>
+    </div>
+
+    <div class="context-selectors">
+      <select id="projectSelect" title="Active Project"></select>
+      <select id="floorSelect" title="Active Floor"></select>
+      <button class="btn btn-sm" id="btnNewProject">+ Project</button>
+      <button class="btn btn-sm" id="btnNewFloor">+ Floor</button>
+    </div>
+
+    <div class="health-pills">
+      <span id="pillBackend" class="pill pill-warn">Backend</span>
+      <span id="pillBridge" class="pill pill-warn">pyRevit Bridge</span>
+      <span id="pillKey" class="pill pill-warn">Gemini Key</span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="upload">1. Plan &amp; Extract</button>
+    <button class="tab" data-tab="overlay">2. Overlay &amp; Approve</button>
+    <button class="tab" data-tab="parameters">3. Parameters</button>
+    <button class="tab" data-tab="elements">4. Elements (BF_ID)</button>
+    <button class="tab" data-tab="build">5. Build &amp; Dynamo .dyn</button>
+    <button class="tab" data-tab="settings">6. Settings &amp; Health</button>
+  </nav>
+
+  <main class="workspace">
+    <!-- TAB 1: UPLOAD & EXTRACT -->
+    <section id="tab-upload" class="panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Upload Floor Plan (Image or PDF)</h2>
+          <p class="muted">One floor at a time. PDF pages are rendered locally to PNG before AI reading. Stored in the local SHA-256 blob store.</p>
+          <div class="upload-box">
+            <input type="file" id="planFileInput" accept=".webp,.png,.jpg,.jpeg,.pdf" />
+            <button class="btn btn-primary" id="btnUploadPlan">Upload Plan</button>
+          </div>
+          <div id="planFileStatus" class="status-box muted">No plan uploaded for this floor yet.</div>
+          <div class="actions-row">
+            <button class="btn btn-accent" id="btnRunExtract" disabled>Run 3-Pass AI Verification</button>
+          </div>
+          <div id="extractProgress" class="status-box muted">
+            Pass 1: Extraction · Pass 2: Independent Re-read Diff · Pass 3: Deterministic Geometry Check
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Verification Summary</h2>
+          <div id="verificationSummary" class="summary-grid">
+            <div class="stat"><span class="stat-label">Scale</span><span id="statScale" class="stat-val">—</span></div>
+            <div class="stat"><span class="stat-label">System</span><span id="statSystem" class="stat-val">—</span></div>
+            <div class="stat"><span class="stat-label">Confidence</span><span id="statConf" class="stat-val">—</span></div>
+            <div class="stat"><span class="stat-label">Disagreements</span><span id="statDiffs" class="stat-val">—</span></div>
+            <div class="stat"><span class="stat-label">Geometry Issues</span><span id="statIssues" class="stat-val">—</span></div>
+            <div class="stat"><span class="stat-label">Elements</span><span id="statElements" class="stat-val">0</span></div>
+          </div>
+          <h3>Plan Notes &amp; Evidence</h3>
+          <ul id="planNotesList" class="notes-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: OVERLAY & APPROVE -->
+    <section id="tab-overlay" class="panel">
+      <div class="overlay-layout">
+        <div class="overlay-canvas-wrap">
+          <div class="overlay-toolbar">
+            <div class="layer-toggles">
+              <label><input type="checkbox" class="layer-toggle" value="wall" checked /> Walls</label>
+              <label><input type="checkbox" class="layer-toggle" value="door" checked /> Doors</label>
+              <label><input type="checkbox" class="layer-toggle" value="window" checked /> Windows</label>
+              <label><input type="checkbox" class="layer-toggle" value="column" checked /> Columns</label>
+              <label><input type="checkbox" class="layer-toggle" value="beam" checked /> Beams</label>
+              <label><input type="checkbox" class="layer-toggle" value="footing" checked /> Footings</label>
+              <label><input type="checkbox" class="layer-toggle" value="slab" checked /> Slabs</label>
+              <label><input type="checkbox" class="layer-toggle" value="stair" checked /> Stairs</label>
+              <label><input type="checkbox" class="layer-toggle" value="room" checked /> Rooms</label>
+              <label><input type="checkbox" class="layer-toggle" value="furniture" checked /> Furniture/WC</label>
+            </div>
+            <div class="zoom-controls">
+              <button class="btn btn-sm" id="btnZoomOut">-</button>
+              <span id="zoomLabel">100%</span>
+              <button class="btn btn-sm" id="btnZoomIn">+</button>
+              <button class="btn btn-sm" id="btnZoomReset">Fit</button>
+              <button class="btn btn-accent" id="btnApproveFloor">Approve Exact Coordinates</button>
+            </div>
+          </div>
+          <div class="canvas-stage" id="canvasStage">
+            <canvas id="overlayCanvas" width="1200" height="820"></canvas>
+          </div>
+        </div>
+
+        <aside class="overlay-inspector card">
+          <h3>Selected Element</h3>
+          <div id="selectedElementPanel" class="muted">Click any wall, opening, column, stair, room, or fixture on the overlay to inspect, drag, swap type, or edit exact coordinates.</div>
+          <hr />
+          <h3>Pass 2 Disagreements</h3>
+          <ul id="disagreementsList" class="issue-list"></ul>
+          <hr />
+          <h3>Pass 3 Geometry Checks</h3>
+          <ul id="validationList" class="issue-list"></ul>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 3: PARAMETER EDITOR -->
+    <section id="tab-parameters" class="panel">
+      <div class="card">
+        <h2>Hierarchical Parameter Editor (Most Specific Wins)</h2>
+        <p class="muted">Global Default &rarr; Project &rarr; Floor &rarr; Element Type (D1, W2, COL, BM, FTG) &rarr; Single Element</p>
+        <div class="form-row">
+          <label>Scope
+            <select id="paramScope">
+              <option value="global">Global Default</option>
+              <option value="project">Project</option>
+              <option value="floor">Floor</option>
+              <option value="type">Element Type (BF_Code)</option>
+              <option value="element">Single Element (BF_ID)</option>
+            </select>
+          </label>
+          <label>Target ID
+            <input type="text" id="paramTargetId" value="default" placeholder="default, D1, W2, or BF_ID" />
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="paramApplyToRevit" /> Update Built Revit Elements
+          </label>
+        </div>
+        <div class="form-row">
+          <label class="full-width">Overrides JSON (inches / decimal feet)
+            <textarea id="paramOverridesJson" rows="10">{
+  "widthIn": 36,
+  "heightIn": 84,
+  "sillIn": 0
+}</textarea>
+          </label>
+        </div>
+        <div class="actions-row">
+          <button class="btn btn-primary" id="btnApplyParam">Save Parameter Override</button>
+          <button class="btn" id="btnLoadDefaultParams">Load Shipped Defaults</button>
+        </div>
+        <pre id="paramResultBox" class="code-box"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 4: ELEMENT BROWSER -->
+    <section id="tab-elements" class="panel">
+      <div class="card">
+        <div class="row-between">
+          <h2>Element Browser (Identity by BF_ID)</h2>
+          <div class="row-gap">
+            <input type="search" id="elementSearch" placeholder="Filter by BF_ID, BF_Code, category, UniqueId..." />
+            <button class="btn" id="btnSyncRevit">Sync with Revit</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>BF_ID</th>
+                <th>BF_Code</th>
+                <th>Category</th>
+                <th>Family / Type</th>
+                <th>Status</th>
+                <th>Revit UniqueId</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="elementsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: BUILD & DYNAMO -->
+    <section id="tab-build" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Build Approved Floor in Revit 2024</h2>
+          <p class="muted">Requires explicit coordinate approval. Generates one Dynamo <code>.dyn</code> per floor and executes named transactions per element group via pyRevit ExternalEvent.</p>
+          <div id="approvalGateBanner" class="status-box">Checking approval status...</div>
+          <div class="actions-row">
+            <button class="btn btn-accent" id="btnBuildFloor">Generate .dyn &amp; Build in Revit</button>
+            <button class="btn" id="btnDownloadDyn">Download Floor .dyn</button>
+            <button class="btn" id="btnAiRepair">AI Repair Proposal</button>
+          </div>
+          <h3>Build Runs</h3>
+          <div id="buildRunsList" class="build-runs"></div>
+        </div>
+
+        <div class="card">
+          <h2>Generated Dynamo Graph (.dyn) Preview</h2>
+          <pre id="dynPreview" class="code-box tall">Approve floor coordinates to generate and inspect the floor's .dyn graph.</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: SETTINGS & HEALTH -->
+    <section id="tab-settings" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Configuration (.env Local Only)</h2>
+          <p class="muted">Gemini API key is stored locally in <code>.env</code> and never written to SQLite, Git, or logs.</p>
+          <div class="form-stack">
+            <label>Gemini API Key (Google AI Studio)
+              <input type="password" id="setGeminiKey" placeholder="Paste AIza... key to update" />
+            </label>
+            <label>Gemini Model
+              <input type="text" id="setGeminiModel" placeholder="gemini-2.5-flash" />
+            </label>
+            <label>Gemini API Base URL
+              <input type="text" id="setGeminiUrl" />
+            </label>
+            <label>pyRevit Routes Host
+              <input type="text" id="setRoutesHost" />
+            </label>
+            <label>pyRevit Routes Port
+              <input type="number" id="setRoutesPort" />
+            </label>
+            <button class="btn btn-primary" id="btnSaveSettings">Save to Local .env</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Health Check, Curated Families &amp; Updates</h2>
+          <div class="actions-row">
+            <button class="btn" id="btnRefreshHealth">Run Health Check</button>
+            <button class="btn" id="btnRepairFamilies">Verify / Repair Curated Families</button>
+            <button class="btn" id="btnCheckUpdates">Check GitHub Updates</button>
+          </div>
+          <pre id="healthOutput" class="code-box tall">Loading health report...</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal for New Project / New Floor -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div class="modal card">
+      <h3 id="modalTitle">Create</h3>
+      <div id="modalBody" class="form-stack"></div>
+      <div class="actions-row">
+        <button class="btn btn-primary" id="modalConfirm">Save</button>
+        <button class="btn" id="modalCancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
