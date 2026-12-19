@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <AssemblyName>BeamforgeSetup</AssemblyName>
+    <RootNamespace>Beamforge.Installer</RootNamespace>
+    <ApplicationIcon>..\..\assets\icons\beamforge-installer.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Beamforge.Core\Beamforge.Core.csproj" />
+  </ItemGroup>
+</Project>
