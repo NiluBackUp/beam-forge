@@ -99,6 +99,57 @@
       "typeCatalogBytes": 427
     },
     {
+      "code": "C1",
+      "category": "Structural Columns",
+      "familyName": "Concrete-Square-Column",
+      "defaultTypeName": "C1",
+      "rfaPath": "revit libs us/US/Structural Columns/Concrete/Concrete-Square-Column.rfa",
+      "rfaSha256": "373b9fd1b7a3d724d127517a27f302ffac2f3d51d86f86743d7c5450f85229cc",
+      "rfaBytes": 380928,
+      "typeCatalogPath": null,
+      "typeCatalogSha256": null,
+      "typeCatalogBytes": null
+    },
+    {
+      "code": "WIN1",
+      "legacyCode": "W1",
+      "category": "Windows",
+      "familyName": "Window-Double-Hung",
+      "defaultTypeName": "WIN1",
+      "rfaPath": "revit libs us/US/Windows/Window-Double-Hung.rfa",
+      "rfaSha256": "3ea8181bfc34f49a09f46f54af6042c3cab1ddbcceeaf0c1c08b1b201af520c3",
+      "rfaBytes": 1028096,
+      "typeCatalogPath": "revit libs us/US/Windows/Window-Double-Hung.txt",
+      "typeCatalogSha256": "6139926efd529f1fb25ea2907d49160ec8c2279d11ece122fb8293964ff6261e",
+      "typeCatalogBytes": 1111
+    },
+    {
+      "code": "WIN2",
+      "legacyCode": "W2",
+      "category": "Windows",
+      "familyName": "Window-Single-Hung",
+      "defaultTypeName": "WIN2",
+      "rfaPath": "revit libs us/US/Windows/Window-Single-Hung.rfa",
+      "rfaSha256": "c00e88f939c7ff06e76381d13915abd394af0fae3ce9bab278088f5926d2f13c",
+      "rfaBytes": 1052672,
+      "typeCatalogPath": "revit libs us/US/Windows/Window-Single-Hung.txt",
+      "typeCatalogSha256": "6139926efd529f1fb25ea2907d49160ec8c2279d11ece122fb8293964ff6261e",
+      "typeCatalogBytes": 1111
+    },
+    {
+      "code": "WIN3",
+      "legacyCode": "W3",
+      "category": "Windows",
+      "familyName": "Window-Fixed",
+      "defaultTypeName": "WIN3",
+      "rfaPath": "revit libs us/US/Windows/Window-Fixed.rfa",
+      "rfaSha256": "43baf6e5a40bf4e9b9c070157628c05421abb2fd015ad420c561e7caff4e8743",
+      "rfaBytes": 1052672,
+      "typeCatalogPath": "revit libs us/US/Windows/Window-Fixed.txt",
+      "typeCatalogSha256": "e2678119b91c7e530dc918552f2c24f398e86d48429d60d68a7304425850fbf9",
+      "typeCatalogBytes": 427
+    },
+    {
       "code": "COL",
       "category": "Structural Columns",
       "familyName": "Concrete-Rectangular-Column",

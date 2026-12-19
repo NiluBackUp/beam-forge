@@ -1,0 +1,98 @@
+{
+  "$comment": "Beamforge Phase 1 Structure defaults (locked 2026-12-20). Hosted openings D1-D3 and WIN1-WIN3 (48\" uniform exterior sill) are explicitly in Phase 1 scope. Fixture tests/fixtures/ground-floor-plan.expected.json stays untouched at 15\"/7.5\" as floor-level overrides.",
+  "units": {
+    "internal": "decimal-feet",
+    "standard": "imperial",
+    "template": "US Imperial"
+  },
+  "levels": {
+    "floorHeightFt": 10.0,
+    "foundationDepthFt": 4.0,
+    "plinthHeightFt": 1.5
+  },
+  "walls": {
+    "exteriorType": "W1",
+    "exteriorThicknessIn": 10,
+    "interiorType": "W2",
+    "interiorThicknessIn": 5,
+    "wallsEndOnColumnFaces": true,
+    "distinctCodePerThickness": true,
+    "secondThicknessSuffix": "B"
+  },
+  "columns": {
+    "type": "C1",
+    "widthIn": 10,
+    "depthIn": 10,
+    "matchExteriorWallThickness": true
+  },
+  "beams": {
+    "type": "B1",
+    "widthIn": 9,
+    "depthIn": 12,
+    "position": "under-slab-connecting-column-tops"
+  },
+  "slabs": {
+    "type": "S1",
+    "thicknessIn": 5,
+    "foundationSlabThicknessIn": 6
+  },
+  "footings": {
+    "type": "F1",
+    "lengthIn": 72,
+    "widthIn": 48,
+    "depthIn": 18
+  },
+  "openings": {
+    "inPhase1Scope": true,
+    "doorHeightIn": 84,
+    "doorWidthIn": 36,
+    "interiorDoorWidthIn": 30,
+    "uniformExteriorSill": true,
+    "windowHeightIn": 48,
+    "windowSillIn": 48,
+    "D1": { "label": "Main entry door", "widthIn": 36, "heightIn": 84, "sillIn": 0 },
+    "D2": { "label": "Interior door", "widthIn": 30, "heightIn": 84, "sillIn": 0 },
+    "D3": { "label": "Bath/WC door", "widthIn": 27, "heightIn": 84, "sillIn": 0 },
+    "WIN1": { "label": "Large exterior window", "legacyCode": "W1", "widthIn": 48, "heightIn": 48, "sillIn": 48 },
+    "WIN2": { "label": "Standard exterior window", "legacyCode": "W2", "widthIn": 36, "heightIn": 48, "sillIn": 48 },
+    "WIN3": { "label": "Ventilator exterior window", "legacyCode": "W3", "widthIn": 24, "heightIn": 24, "sillIn": 48 }
+  },
+  "stairs": {
+    "widthIn": 36,
+    "riserIn": 7,
+    "treadIn": 11,
+    "headroomIn": 80
+  },
+  "gemini": {
+    "heartbeatSeconds": 2,
+    "watchdogTimeoutSeconds": 30,
+    "retryOnlyOn": [429, 500, 502, 503, 504],
+    "strictResponseSchema": true,
+    "temperature": 0
+  },
+  "verification": {
+    "passes": 3,
+    "maxAiRepairRetries": 1,
+    "requireHumanApproval": true,
+    "buildReadbackCompare": true
+  },
+  "shell": {
+    "primary": "pyrevit-panel-in-revit",
+    "localhostApp": "settings-and-history-only",
+    "calibrationAndApproval": "revit-panel-only",
+    "promptBox": "free-text-to-parameter-changes-with-confirmation",
+    "detailLines": "keep-as-tagged-hideable-check-layer",
+    "approval": "approve-once-build-in-sequence-with-exterior-verify-gate"
+  },
+  "transactionOrder": [
+    "detail_lines",
+    "exterior_shell",
+    "verify_gate",
+    "interior_partitions",
+    "beams",
+    "slabs",
+    "foundation",
+    "stairs",
+    "openings"
+  ]
+}

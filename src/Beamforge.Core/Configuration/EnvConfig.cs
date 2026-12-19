@@ -128,6 +128,9 @@ public sealed class EnvConfig
     public string GeminiApiBaseUrl => Get("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com").TrimEnd('/');
     public int GeminiTimeoutSeconds => GetInt("GEMINI_TIMEOUT_SECONDS", 120);
     public int GeminiMaxRetries => GetInt("GEMINI_MAX_RETRIES", 3);
+    public int GeminiRunDeadlineSeconds => GetInt("GEMINI_RUN_DEADLINE_SECONDS", 300);
+    public int GeminiHeartbeatSeconds => GetInt("GEMINI_HEARTBEAT_SECONDS", 2);
+    public int GeminiWatchdogTimeoutSeconds => GetInt("GEMINI_WATCHDOG_TIMEOUT_SECONDS", 30);
 
     public int RevitVersion => GetInt("REVIT_VERSION", 2024);
     public string PyRevitRoutesHost => Get("PYREVIT_ROUTES_HOST", "127.0.0.1");
@@ -148,7 +151,12 @@ public sealed class EnvConfig
     public bool UpdateCheckOnStart => GetBool("UPDATE_CHECK_ON_START", false);
 
     public string MigrationsDir => Path.Combine(RootDirectory, "migrations");
-    public string DefaultParametersPath => Path.Combine(RootDirectory, "config", "parameters.default.json");
+    public string StructureParametersPath => Path.Combine(RootDirectory, "config", "parameters.structure.json");
+    public string LegacyParametersPath => Path.Combine(RootDirectory, "config", "parameters.default.json");
+    /// <summary>
+    /// Phase 1 Structure source of truth wins at runtime; falls back to legacy parameters.default.json only if absent.
+    /// </summary>
+    public string DefaultParametersPath => File.Exists(StructureParametersPath) ? StructureParametersPath : LegacyParametersPath;
 
     public string EnsureBridgeToken()
     {

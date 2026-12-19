@@ -1,5 +1,6 @@
 {
-  "$comment": "Beamforge default parameters. Every value is a default only: the user can change any parameter per project, per floor, per element type, or per single element in the app. Units are feet/inches as decimal feet internally, displayed as ft-in.",
+  "$comment": "LEGACY COMPAT ONLY (kept for pre-v2 projects and Test 04). Single source of truth for Phase 1 Structure defaults is config/parameters.structure.json (W1=10\", W2=5\", C1=10\"x10\", B1=9\"x12\", S1=5\", F1=72\"x48\"x18\", 48\" uniform exterior sill).",
+  "$status": "legacy-compat",
   "furniture": {
     "bath": ["water-closet", "wash-basin", "shower"],
     "bedrooms": ["bed", "side-table", "wardrobe"],
