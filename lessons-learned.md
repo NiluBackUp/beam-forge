@@ -62,3 +62,27 @@ Every playtest mismatch is logged here with raw evidence, root cause, and the ru
 ## 7. Walkthrough Step 3a Catches (2026-12-20)
 - **`Open Beamforge.pushbutton/script.py` still launched `Beamforge.exe`:** Updated to call `panel_ui.show_panel(doc=doc)` inside Revit 2024 (IronPython 2.7.12 compile passed) and reinstalled.
 - **Silent `BeamforgeSetup.exe --repair` without `--silent` / `-Wait`:** Because `Beamforge.Installer` is a `WinExe`, PowerShell `&` does not wait for exit. Always run `Start-Process BeamforgeSetup.exe -ArgumentList "--silent","--repair" -Wait -PassThru -NoNewWindow` so repair completes and logs print cleanly.
+
+## 8. Walkthrough Step 3b Finding — Incomplete Panel Controls (2026-12-20)
+- **Finding:** `panel_ui.py` opened cleanly inside Revit 2024 with the right default inputs (`W1=10"`, `C1=10"`, `W2=5"`, `Height=10'`), free-text instruction box, canvas, detail-line controls, and progress bar — **but** lacked Project/Floor selectors, Backend health/start, Plan Upload, Calibration fields + 2-point click calibration, Load Extraction (fixture/live) + underlay rendering, Approve Once, Build (locked sequence + verify gate), and Read-Back Compare output. Clicking **Interpret** correctly returned `"Select an active floor"` with no way to select one.
+- **Root cause:** Initial Component 5 panel scaffolded the minimal shell without wiring the full end-to-end backend/canvas/transaction workflow.
+- **Rule added:** Every in-Revit panel milestone must verify all required interactive controls end-to-end (select project/floor → upload → calibrate → load/render overlay → approve once → build with verify gate → toggle/confirm-delete detail lines → read-back compare) before reporting walkthrough-ready.
+
+## 9. Walkthrough Step 3b Runtime Error — Numeric WPF Enum in IronPython (2026-12-20)
+- **Finding:** `panel_ui.py` failed to open with `TypeError: cannot convert numeric value 2 to TextWrapping` at `log_box.TextWrapping = 2` (and adjacent `log_box.VerticalScrollBarVisibility = 1` had the same bug).
+- **Root cause:** IronPython 2.7 does not implicitly coerce integer literals into CLR/WPF enum types. Static `Compile()` proof only catches syntax errors, not runtime CLR enum conversion errors.
+- **Rule added:** Always import and assign real WPF enum values (`TextWrapping.Wrap`, `ScrollBarVisibility.Auto`, `Orientation.Horizontal`, etc.) — never raw integers. Audit every WPF assignment before release.
+
+## 10. Walkthrough Step 3b Deadlock — `/api/health` on Revit UI Thread (2026-12-20)
+- **Finding:** `Beamforge.Backend.exe` started cleanly (`PID=11856`, `/api/projects` returned `200` in `73 ms` and `/api/health` returned `200` in `85 ms` externally), yet clicking **Start Backend** / **Refresh Projects** inside Revit timed out with `[Errno 10060]`.
+- **Root cause:** Self-deadlock. The panel's WPF button handler runs on Revit's UI thread and called `GET /api/health` synchronously, which in turn probed pyRevit Routes (`127.0.0.1:48884/beamforge/health`) waiting for Revit's UI thread.
+- **Rule added:** In-Revit panel handlers must never synchronously call backend endpoints that loop back into pyRevit Routes. Use `/api/projects` for backend-alive checks in `panel_ui.py`. Also escaped WPF mnemonic `_` (`BF__REF`) so `CheckBox` renders `BF_REF` literally.
+
+## 11. Walkthrough Step 3e Crash — `Transaction.Start()` Outside API Context (2026-12-20)
+- **Finding:** Clicking **Build (Locked Sequence)** crashed Revit 2024 with *"An unrecoverable error has occurred"* at progress `15%`.
+- **Journal evidence (`journal.0043.txt`):**
+  - `DBG_WARN: This constructor is for API only.` (`UndoTransaction.cpp:171`)
+  - `DBG_WARN: This overload of the Start method is to be invoked by the API only.` (`UndoTransaction.cpp:513`)
+  - `DBG_WARN: Starting a transaction from an external application running outside of API context is not allowed. Expect a soft crash after this warning.`
+- **Root cause:** `panel_ui.py` opens a modeless WPF window (`win.Show()`), and `_on_build`, `_on_toggle_refs`, and `_on_del_refs` called `Transaction(doc, ...).Start()` directly inside WPF `Click` callbacks instead of queuing work through a Revit `ExternalEvent` / `IExternalEventHandler`.
+- **Rule added:** Every Revit document mutation triggered from a modeless WPF window **must** be dispatched via an `IExternalEventHandler` created during `IExternalCommand` context (`show_panel()`), never calling `Transaction.Start()` directly inside WPF event handlers. Never block the UI thread waiting on `done_event.wait()` inside a WPF callback.
