@@ -1,0 +1,91 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.env
+secrets/
+credentials/
+*.key
+*.pem
+*.pfx
+*.p12
+*.cer
+*.crt
+*token*
+*secret*
+
+# Local data: database, blobs, uploads, projects
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+data/
+blobs/
+uploads/
+projects/
+backups/
+logs/
+*.log
+
+# Downloaded dependencies and family cache
+downloads/
+family-cache/
+revit-libs-cache/
+pyrevit-cache/
+
+# Revit / Dynamo working files (generated per user project)
+*.rvt
+*.rfa
+*.rte
+*.dyn
+*.dws
+*.rws
+!config/templates/*.rte
+!revit libs us/**/*.rfa
+!revit libs us/**/*.rvt
+!revit libs us/**/*.rte
+
+# Installer and build output
+dist/
+build/
+out/
+installer/output/
+*.exe
+*.msi
+*.zip
+*.7z
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+TestResults/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend
+node_modules/
+.next/
+.vite/
+coverage/
+
+# Editors and OS
+.vscode/
+.idea/
+.antigravity/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Sample and private plans
+private-plans/
+client-plans/
