@@ -28,6 +28,10 @@ if (args.Length > 0 && args[0] == "--gate-b")
 {
     return await RunGateBLiveGeminiAsync(rootDir);
 }
+if (args.Length > 0 && args[0] == "--cv-proof")
+{
+    return await RunDeterministicCvProofAsync(rootDir);
+}
 var tests = new List<(string Name, Func<Task> Body)>
 {
     ("01. Contracts, Configs, Icons, and Sample Fixture Integrity", () => TestContractsAndAssetsAsync(rootDir)),
@@ -49,7 +53,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("17. Structure v2: VerifyModel Before Extract, Resume Pass Cache, Defaults, Short Codes & Grouped .dyn", () => TestStructureV2AndResumeCacheAsync(rootDir)),
     ("18. Component 5: Interpret-Instruction Guard, Detail-Line Fallback API & Next-Floor Auth", () => TestComponent5EndpointsAsync(rootDir)),
     ("19. Component 6: Structure Defaults Runtime Win, Lessons API & Confirmed History Clear", () => TestComponent6EndpointsAndDefaultsAsync(rootDir)),
-    ("20. Optional Muse Provider: Switch, Schema Translation, Vision Probe, Fail-Fast, 429 Retry & Key Redaction", () => TestMuseProviderAdapterAsync(rootDir))
+    ("20. Optional Muse Provider: Switch, Schema Translation, Vision Probe, Fail-Fast, 429 Retry & Key Redaction", () => TestMuseProviderAdapterAsync(rootDir)),
+    ("21. Deterministic CV Geometry + Offline Windows OCR + Calibration Lock", () => TestDeterministicCvGeometryAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -1661,6 +1666,95 @@ static async Task TestComponent5EndpointsAsync(string root)
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static Task<int> RunDeterministicCvProofAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_cv_proof_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var (detected, report, elapsedMs) = RunGroundFloorCvBenchmark(root, tmp);
+        Console.WriteLine($"CV_PROOF elapsedMs={elapsedMs} image={detected.ImageWidthPx}x{detected.ImageHeightPx} origin=({detected.OriginXPx},{detected.OriginYPx}) pxPerFt={detected.PixelsPerFoot}");
+        foreach (var d in detected.Diagnostics) Console.WriteLine("  [diag] " + d);
+        foreach (var b in new[] { report.Walls, report.Columns, report.Windows, report.Doors, report.Stairs })
+        {
+            Console.WriteLine($"  [bench] {b.Category,-8} exp={b.ExpectedCount,2} det={b.DetectedCount,2} matched={b.Matched,2} missed={b.Missed,2} extra={b.Extra,2} maxErrIn={b.MaxErrorIn,5:0.00} meanErrIn={b.MeanErrorIn,5:0.00} missedIds=[{string.Join(",", b.MissedIds)}] extraIds=[{string.Join(",", b.ExtraIds)}]");
+        }
+        Console.WriteLine($"  [ocr] tokens={detected.OcrTokens.Count}: {string.Join(" | ", detected.OcrTokens.Select(t => $"{t.Text}({t.Category}@{t.CenterFt.X:0.0},{t.CenterFt.Y:0.0})"))}");
+        return Task.FromResult(0);
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static (CandidatePlanGeometry Detected, DetectionBenchmarkReport Report, long ElapsedMs) RunGroundFloorCvBenchmark(string root, string workDir)
+{
+    var imgPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.jpg");
+    var fxPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.expected.json");
+    var scriptPath = Path.Combine(root, "scripts", "plan_pixels_ocr.ps1");
+    var pixPath = Path.Combine(workDir, "gf.bfpix");
+    var ocrPath = Path.Combine(workDir, "gf-ocr.json");
+
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var psi = new System.Diagnostics.ProcessStartInfo
+    {
+        FileName = "powershell",
+        Arguments = $"-ExecutionPolicy Bypass -File \"{scriptPath}\" -ImagePath \"{imgPath}\" -OutPixelsPath \"{pixPath}\" -OutOcrJsonPath \"{ocrPath}\"",
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        CreateNoWindow = true
+    };
+    using (var p = System.Diagnostics.Process.Start(psi)!)
+    {
+        var stdOut = p.StandardOutput.ReadToEnd();
+        var stdErr = p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        Assert(p.ExitCode == 0, $"plan_pixels_ocr.ps1 failed ({p.ExitCode}): {stdErr} {stdOut}");
+    }
+
+    var img = RgbImage.LoadBfpx(pixPath);
+    var ocr = DeterministicPlanDetector.LoadOcrTokensFromJson(ocrPath);
+    var tf = new PlanTransform(16.5, new Point2D(14, 164), new ImageBoundsPx(img.Width, img.Height));
+    var detected = DeterministicPlanDetector.Detect(img, tf, "Ground Floor", ocr);
+    sw.Stop();
+
+    var fixture = JsonSerializer.Deserialize<FloorExtraction>(File.ReadAllText(fxPath), JsonDefaults.Options)!;
+    var report = DeterministicPlanDetector.CompareAgainstFixture(detected, fixture);
+    return (detected, report, sw.ElapsedMilliseconds);
+}
+
+static Task TestDeterministicCvGeometryAsync(string root)
+{
+    // 1. Calibration lock: missing transform must throw visibly (never silent default)
+    bool threwMissingCal = false;
+    var tiny = new RgbImage(10, 10, new byte[10 * 10 * 3]);
+    try { DeterministicPlanDetector.Detect(tiny, null, "Test"); }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("Calibration is required")) { threwMissingCal = true; }
+    Assert(threwMissingCal, "DeterministicPlanDetector must reject null calibration visibly");
+
+    // 2. Real fixture benchmark (read-only on fixture)
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_cv_test_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var (detected, report, _) = RunGroundFloorCvBenchmark(root, tmp);
+        Assert(detected.Walls.Count >= 18, $"Expected >=18 CV walls, got {detected.Walls.Count}");
+        Assert(detected.Walls.All(w => !string.IsNullOrWhiteSpace(w.PixelEvidence)), "Every CV wall must carry pixel evidence");
+        Assert(report.Windows.Matched >= 7, $"Expected >=7/9 blue glazing windows matched, got {report.Windows.Matched}");
+        Assert(report.Columns.Matched >= 10, $"Expected >=10/18 columns matched, got {report.Columns.Matched}");
+        Assert(detected.OcrTokens.Any(t => t.Text.Equals("Study", StringComparison.OrdinalIgnoreCase)), "Offline Windows OCR must detect 'Study'");
+        var prelim = detected.ToPreliminaryExtraction();
+        Assert(prelim.Walls.Count == detected.Walls.Count && prelim.Scale.IsCalibrated, "Preliminary extraction must stay locked to calibrated transform");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    return Task.CompletedTask;
 }
 
 static async Task TestComponent6EndpointsAndDefaultsAsync(string root)
