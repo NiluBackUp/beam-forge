@@ -29,8 +29,46 @@ public static class DynamoGraphGenerator
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    public static readonly string[] LockedStructureTransactionOrder =
+    [
+        "detail_lines",
+        "exterior_shell",
+        "verify_gate",
+        "interior_partitions",
+        "beams",
+        "slabs",
+        "foundation",
+        "stairs",
+        "openings"
+    ];
+
+    public static BridgeJob AssignDistinctWallTypeCodes(BridgeJob job)
+    {
+        var allocated = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var el in job.Elements)
+        {
+            if (string.Equals(el.Category, "wall", StringComparison.OrdinalIgnoreCase))
+            {
+                var isExt = el.Geometry.TryGetProperty("kind", out var k) &&
+                            string.Equals(k.GetString(), "external", StringComparison.OrdinalIgnoreCase);
+                var baseCode = isExt ? BeamforgeTypeCodes.ExteriorWall : BeamforgeTypeCodes.InteriorWall;
+                var thk = el.Parameters.TryGetProperty("thicknessIn", out var t) && t.TryGetDouble(out var tv) ? tv : (isExt ? 10.0 : 5.0);
+                var assigned = BeamforgeTypeCodes.AllocateWallTypeCode(baseCode, thk, allocated);
+                el.BfCode = assigned;
+                el.TypeName = assigned;
+            }
+            else
+            {
+                el.BfCode = BeamforgeTypeCodes.NormalizeStructuralCode(el.Category, el.BfCode);
+            }
+        }
+        job.TransactionOrder = [.. LockedStructureTransactionOrder];
+        return job;
+    }
+
     public static string GenerateFloorGraphJson(BridgeJob job)
     {
+        AssignDistinctWallTypeCodes(job);
         var payloadJson = JsonSerializer.Serialize(job, PayloadJsonOptions);
         var script = BuildDynamoPythonScript();
 
