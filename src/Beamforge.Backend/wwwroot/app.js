@@ -1,5 +1,3 @@
-const PLAN_IMAGE_PAD_PX = 60;
-
 const state = {
   projects: [],
   floors: [],
@@ -7,6 +5,7 @@ const state = {
   activeFloorId: null,
   activePlan: null,
   planImage: null,
+  calibration: null,
   verification: null,
   elements: [],
   selectedElementId: null,
@@ -196,12 +195,15 @@ async function loadFloors() {
 
 async function loadFloorState() {
   if (!state.activeFloorId) return;
-  const [plans, extRes, elemItems, builds] = await Promise.all([
+  const [plans, extRes, elemItems, builds, calResp] = await Promise.all([
     api(`/api/floors/${state.activeFloorId}/plans`),
     api(`/api/floors/${state.activeFloorId}/extractions`),
     api(`/api/floors/${state.activeFloorId}/elements`),
-    api(`/api/floors/${state.activeFloorId}/builds`)
+    api(`/api/floors/${state.activeFloorId}/builds`),
+    api(`/api/floors/${state.activeFloorId}/calibration`).catch(() => ({ calibrated: false, calibration: null }))
   ]);
+  state.calibration = calResp?.calibrated ? calResp.calibration : null;
+  updateCalibrationBanner();
 
   state.activePlan = plans[0] || null;
   $("btnRunExtract").disabled = !state.activePlan;
@@ -274,8 +276,43 @@ function hydrateVerification(extRes) {
     : `<li class="muted">All Pass 3 deterministic geometry checks passed.</li>`;
 }
 
-function getScalePxPerFt() {
-  return state.verification?.extraction?.scale?.pixelsPerFoot || 24.0;
+function getActivePlanTransform() {
+  const tfApi = window.BeamforgeTransform;
+  if (!tfApi) return null;
+  if (state.calibration && state.calibration.pixelsPerFoot > 0) {
+    return tfApi.createPlanTransform({
+      pixelsPerFoot: state.calibration.pixelsPerFoot,
+      originPx: { x: state.calibration.originXPx, y: state.calibration.originYPx },
+      imageSizePx: { width: state.calibration.imageWPx, height: state.calibration.imageHPx },
+      rotationDeg: state.calibration.rotationDeg || 0,
+      flipY: Boolean(state.calibration.flipY)
+    });
+  }
+  const s = state.verification?.extraction?.scale;
+  if (s && s.pixelsPerFoot > 0 && s.originPx && s.imageSizePx) {
+    return tfApi.createPlanTransform(s);
+  }
+  return null;
+}
+
+function updateCalibrationBanner() {
+  const banner = $("calibrationBanner");
+  if (!banner) return;
+  const tr = getActivePlanTransform();
+  if (!state.activePlan) {
+    banner.textContent = "Upload a floor plan in Revit 2024 to calibrate (read-only preview here).";
+    banner.className = "status-box muted";
+    banner.style.borderColor = "";
+  } else if (tr) {
+    const src = state.calibration?.confirmed ? "confirmed" : (state.calibration?.source || "AI-proposed");
+    banner.textContent = `Calibrated (${src}, read-only): ${tr.pixelsPerFoot.toFixed(2)} px/ft · origin (${tr.originPx.x.toFixed(1)}, ${tr.originPx.y.toFixed(1)}) px · rot ${tr.rotationDeg.toFixed(1)}°`;
+    banner.className = "status-box";
+    banner.style.borderColor = "";
+  } else {
+    banner.textContent = "Calibration required: missing originPx / pixelsPerFoot. Calibrate and approve inside the Revit 2024 Beamforge panel (silent defaults disabled).";
+    banner.className = "status-box";
+    banner.style.borderColor = "var(--danger)";
+  }
 }
 
 function isOverlayActive() {
@@ -349,14 +386,15 @@ function computePlanBounds() {
   }
 
   if (state.planImage) {
-    const pxPerFt = getScalePxPerFt();
-    const imgW = state.planImage.naturalWidth || state.planImage.width || 1200;
-    const imgH = state.planImage.naturalHeight || state.planImage.height || 820;
-    const minX = -PLAN_IMAGE_PAD_PX / pxPerFt;
-    const minY = -PLAN_IMAGE_PAD_PX / pxPerFt;
-    const maxX = (imgW - PLAN_IMAGE_PAD_PX) / pxPerFt;
-    const maxY = (imgH - PLAN_IMAGE_PAD_PX) / pxPerFt;
-    return { minX, minY, maxX, maxY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY), hasElements: false };
+    const tr = getActivePlanTransform();
+    if (tr) {
+      const imgW = state.planImage.naturalWidth || state.planImage.width || 1200;
+      const imgH = state.planImage.naturalHeight || state.planImage.height || 820;
+      const ib = tr.imageBoundsWorld(imgW, imgH);
+      if (ib) {
+        return { minX: ib.minX, minY: ib.minY, maxX: ib.maxX, maxY: ib.maxY, width: Math.max(1, ib.maxX - ib.minX), height: Math.max(1, ib.maxY - ib.minY), hasElements: false };
+      }
+    }
   }
 
   return { minX: 0, minY: 0, maxX: 36, maxY: 28, width: 36, height: 28, hasElements: false };
@@ -420,7 +458,7 @@ function drawOverlay() {
   const canvas = $("overlayCanvas");
   const ctx = canvas.getContext("2d");
   const { width, height, dpr } = state.overlayViewport;
-  const pxPerFt = getScalePxPerFt();
+  const planTr = getActivePlanTransform();
   const scale = state.view.scale || 1;
 
   ctx.save();
@@ -430,15 +468,18 @@ function drawOverlay() {
   ctx.fillStyle = "#f8fafc";
   ctx.fillRect(0, 0, width, height);
 
-  if (state.planImage && state.visibleLayers.has("underlay")) {
+  if (state.planImage && state.visibleLayers.has("underlay") && planTr) {
     const imgW = state.planImage.naturalWidth || state.planImage.width;
     const imgH = state.planImage.naturalHeight || state.planImage.height;
-    const tl = worldToScreen(-PLAN_IMAGE_PAD_PX / pxPerFt, -PLAN_IMAGE_PAD_PX / pxPerFt);
-    const drawW = (imgW / pxPerFt) * scale;
-    const drawH = (imgH / pxPerFt) * scale;
+    const ib = planTr.imageBoundsWorld(imgW, imgH);
+    const tl = worldToScreen(ib.topLeft.x, ib.topLeft.y);
+    const drawW = ib.widthFt * scale;
+    const drawH = ib.heightFt * scale;
     ctx.save();
     ctx.globalAlpha = 0.92;
-    ctx.drawImage(state.planImage, tl.x, tl.y, drawW, drawH);
+    ctx.translate(tl.x, tl.y);
+    if (planTr.rotationDeg) ctx.rotate((planTr.rotationDeg * Math.PI) / 180);
+    ctx.drawImage(state.planImage, 0, 0, drawW, drawH);
     ctx.restore();
     ctx.strokeStyle = "rgba(71,85,105,0.45)";
     ctx.lineWidth = 1;
@@ -452,6 +493,19 @@ function drawOverlay() {
     }
     for (let y = 0; y < height; y += step) {
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
+    }
+    if (!planTr) {
+      ctx.fillStyle = "#fef2f2";
+      ctx.fillRect(16, 16, Math.min(width - 32, 620), 68);
+      ctx.strokeStyle = "#dc2626";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(16, 16, Math.min(width - 32, 620), 68);
+      ctx.fillStyle = "#991b1b";
+      ctx.font = "bold 14px Segoe UI, sans-serif";
+      ctx.fillText("Calibration Required — Plan Underlay Hidden", 32, 42);
+      ctx.font = "12px Segoe UI, sans-serif";
+      ctx.fillStyle = "#7f1d1d";
+      ctx.fillText("Missing originPx / pixelsPerFoot. Calibrate and approve inside the Revit 2024 Beamforge panel.", 32, 64);
     }
   }
 
@@ -1266,6 +1320,46 @@ $("btnSaveSettings").onclick = async () => {
 };
 
 $("btnRefreshHealth").onclick = refreshHealth;
+async function loadLessons() {
+  const list = $("lessonsList");
+  if (!list) return;
+  try {
+    const items = await api("/api/lessons");
+    list.innerHTML = items.length
+      ? items.map((l) => `<li><strong>${escapeHtml(l.floorPlanRef)}</strong>: ${escapeHtml(l.mistake)} — <em>Rule:</em> ${escapeHtml(l.ruleAdded)}</li>`).join("")
+      : `<li class="muted">No database lessons recorded yet (see lessons-learned.md).</li>`;
+  } catch (err) {
+    list.innerHTML = `<li class="muted">Could not load lessons: ${escapeHtml(err.message)}</li>`;
+  }
+}
+
+if ($("btnVerifyModel")) {
+  $("btnVerifyModel").onclick = async () => {
+    try {
+      const res = await api("/api/gemini/verify-model");
+      $("healthOutput").textContent = JSON.stringify(res, null, 2);
+      toast(res.ok ? `Gemini model verified: ${res.model}` : res.message, !res.ok);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+
+if ($("btnClearBuildRuns")) {
+  $("btnClearBuildRuns").onclick = async () => {
+    if (!state.activeFloorId) return;
+    try {
+      const cnt = await api(`/api/floors/${state.activeFloorId}/builds/count`);
+      if (!cnt.count) { toast("No build runs to clear for this floor."); return; }
+      const ok = window.confirm(`Delete EXACTLY ${cnt.count} build run record(s) for this floor? This cannot be undone.`);
+      if (!ok) return;
+      toast(`Confirmed count (${cnt.count}). Use the Revit 2024 panel (bridge token required) to execute destructive history deletion.`);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+
 if ($("btnCheckLibrary")) {
   $("btnCheckLibrary").onclick = async () => {
     const lib = await refreshLibraryLink();
@@ -1333,5 +1427,6 @@ $("btnNewFloor").onclick = () => openModal("Add Floor",
 (async function init() {
   await refreshHealth();
   await loadSettings();
+  await loadLessons();
   await loadProjects();
 })();

@@ -112,9 +112,10 @@
               <span id="zoomLabel">100%</span>
               <button class="btn btn-sm" id="btnZoomIn">+</button>
               <button class="btn btn-sm" id="btnZoomReset">Fit</button>
-              <button class="btn btn-accent" id="btnApproveFloor">Approve Exact Coordinates</button>
+              <span class="badge-muted" title="Calibration and coordinate approval happen inside the Revit 2024 Beamforge panel.">Read-only preview (calibrate &amp; approve in Revit)</span>
             </div>
           </div>
+          <div id="calibrationBanner" class="status-box muted" style="margin:6px 0;">Calibration read-only (set in Revit 2024 panel).</div>
           <div class="canvas-stage" id="canvasStage">
             <canvas id="overlayCanvas" width="1200" height="820"></canvas>
           </div>
@@ -201,18 +202,18 @@
       </div>
     </section>
 
-    <!-- TAB 5: BUILD & DYNAMO -->
+    <!-- TAB 5: HISTORY, DYNAMO & REPAIR (Build starts inside Revit 2024 pyRevit panel) -->
     <section id="tab-build" class="panel">
       <div class="grid-2">
         <div class="card">
-          <h2>Build Approved Floor in Revit 2024</h2>
-          <p class="muted">Requires explicit coordinate approval. Generates one Dynamo <code>.dyn</code> per floor and executes named transactions per element group via pyRevit ExternalEvent.</p>
+          <h2>Run History, Dynamo .dyn &amp; Repair</h2>
+          <p class="muted">Per locked workflow decisions, <strong>builds start from the Beamforge panel inside Revit 2024</strong>. Use this view for pre-build verification, <code>.dyn</code> inspection, run history, cancel/resume, and repair proposals.</p>
           <div id="approvalGateBanner" class="status-box">Checking approval status...</div>
           <div class="actions-row">
             <button class="btn btn-primary" id="btnVerifyBeforeBuild">AI Think &amp; Verify Before Build</button>
-            <button class="btn btn-accent" id="btnBuildFloor">Generate .dyn &amp; Build in Revit</button>
             <button class="btn" id="btnDownloadDyn">Download Floor .dyn</button>
             <button class="btn" id="btnAiRepair">AI Repair Proposal</button>
+            <button class="btn" id="btnClearBuildRuns">Clear History</button>
           </div>
           <div id="buildProgressPanel" class="ai-progress-panel hidden">
             <div class="ai-progress-head">
@@ -271,11 +272,14 @@
           <div id="libraryLinkBox" class="status-box muted">Checking linked Revit family library...</div>
           <div class="actions-row">
             <button class="btn" id="btnRefreshHealth">Run Health Check</button>
+            <button class="btn" id="btnVerifyModel">Verify Gemini Model</button>
             <button class="btn" id="btnCheckLibrary">Verify Library Link</button>
             <button class="btn" id="btnRepairFamilies">Verify / Repair Curated Families</button>
             <button class="btn" id="btnCheckUpdates">Check GitHub Updates</button>
           </div>
           <pre id="healthOutput" class="code-box tall">Loading health report...</pre>
+          <h3>Lessons Learned (Playtest Log)</h3>
+          <ul id="lessonsList" class="notes-list"></ul>
         </div>
       </div>
     </section>
@@ -294,6 +298,7 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+  <script src="/transform.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
