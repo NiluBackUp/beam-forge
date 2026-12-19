@@ -1,0 +1,252 @@
+using System.Security.Cryptography;
+
+namespace Beamforge.Core.Configuration;
+
+/// <summary>
+/// Loads and persists Beamforge configuration strictly from .env and environment variables.
+/// Secrets (Gemini API key, bridge token) are never written to SQLite or log output.
+/// </summary>
+public sealed class EnvConfig
+{
+    private readonly Dictionary<string, string> _values = new(StringComparer.OrdinalIgnoreCase);
+
+    public string RootDirectory { get; }
+    public string EnvFilePath { get; }
+
+    public EnvConfig(string rootDirectory, string? envFilePath = null)
+    {
+        RootDirectory = Path.GetFullPath(rootDirectory);
+        EnvFilePath = envFilePath is not null
+            ? Path.GetFullPath(envFilePath)
+            : Path.Combine(RootDirectory, ".env");
+        Reload();
+    }
+
+    public void Reload()
+    {
+        _values.Clear();
+
+        var examplePath = Path.Combine(RootDirectory, ".env.example");
+        if (File.Exists(examplePath))
+        {
+            ParseEnvFile(examplePath, overwriteExisting: true);
+        }
+
+        if (File.Exists(EnvFilePath))
+        {
+            ParseEnvFile(EnvFilePath, overwriteExisting: true);
+        }
+
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is string key && entry.Value is string val && !string.IsNullOrEmpty(val))
+            {
+                _values[key] = val;
+            }
+        }
+    }
+
+    private void ParseEnvFile(string path, bool overwriteExisting)
+    {
+        foreach (var rawLine in File.ReadAllLines(path))
+        {
+            var line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith('#'))
+                continue;
+
+            var idx = line.IndexOf('=');
+            if (idx <= 0)
+                continue;
+
+            var key = line[..idx].Trim();
+            var val = line[(idx + 1)..].Trim();
+            if ((val.StartsWith('"') && val.EndsWith('"') && val.Length >= 2) ||
+                (val.StartsWith('\'') && val.EndsWith('\'') && val.Length >= 2))
+            {
+                val = val[1..^1];
+            }
+
+            if (overwriteExisting || !_values.ContainsKey(key))
+            {
+                _values[key] = val;
+            }
+        }
+    }
+
+    public string Get(string key, string fallback = "")
+    {
+        return _values.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val)
+            ? val
+            : fallback;
+    }
+
+    public int GetInt(string key, int fallback)
+    {
+        return int.TryParse(Get(key), out var parsed) ? parsed : fallback;
+    }
+
+    public bool GetBool(string key, bool fallback = false)
+    {
+        var raw = Get(key);
+        if (bool.TryParse(raw, out var parsed)) return parsed;
+        return fallback;
+    }
+
+    public string AppEnv => Get("BEAMFORGE_ENV", "development");
+    public string Host => Get("BEAMFORGE_HOST", "127.0.0.1");
+    public int Port => GetInt("BEAMFORGE_PORT", 8765);
+    public string LogLevel => Get("BEAMFORGE_LOG_LEVEL", "info");
+
+    public string DataDir => ResolveDir(
+        Get("BEAMFORGE_DATA_DIR"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Beamforge"));
+
+    public string DbPath => ResolveFile(
+        Get("BEAMFORGE_DB_PATH"),
+        Path.Combine(DataDir, "beamforge.db"));
+
+    public string BlobDir => ResolveDir(
+        Get("BEAMFORGE_BLOB_DIR"),
+        Path.Combine(DataDir, "blobs"));
+
+    public string BackupDir => ResolveDir(
+        Get("BEAMFORGE_BACKUP_DIR"),
+        Path.Combine(DataDir, "backups"));
+
+    public string GeminiApiKey => Get("GEMINI_API_KEY");
+    public string GeminiModel => Get("GEMINI_MODEL", "gemini-2.5-flash");
+    public string GeminiApiBaseUrl => Get("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com").TrimEnd('/');
+    public int GeminiTimeoutSeconds => GetInt("GEMINI_TIMEOUT_SECONDS", 120);
+    public int GeminiMaxRetries => GetInt("GEMINI_MAX_RETRIES", 3);
+
+    public int RevitVersion => GetInt("REVIT_VERSION", 2024);
+    public string PyRevitRoutesHost => Get("PYREVIT_ROUTES_HOST", "127.0.0.1");
+    public int PyRevitRoutesPort => GetInt("PYREVIT_ROUTES_PORT", 48884);
+    public string BridgeToken => Get("BEAMFORGE_BRIDGE_TOKEN");
+    public string PyRevitDownloadUrl => Get("PYREVIT_DOWNLOAD_URL");
+    public string PyRevitPinnedVersion => Get("PYREVIT_PINNED_VERSION");
+    public string PyRevitInstallerSha256 => Get("PYREVIT_INSTALLER_SHA256");
+
+    public string FamilyLibraryRepoUrl => Get("FAMILY_LIBRARY_REPO_URL", "https://github.com/NiluBackUp/beam-forge").TrimEnd('/');
+    public string FamilyLibraryBranch => Get("FAMILY_LIBRARY_BRANCH", "main");
+    public string FamilyManifestPath => ResolveFile(Get("FAMILY_MANIFEST_PATH"), Path.Combine(RootDirectory, "config", "families.json"));
+    public string FamilyCacheDir => ResolveDir(Get("FAMILY_CACHE_DIR"), Path.Combine(DataDir, "family-cache"));
+
+    public string UpdateRepoUrl => Get("UPDATE_REPO_URL", "https://github.com/NiluBackUp/beam-forge").TrimEnd('/');
+    public string UpdateChannel => Get("UPDATE_CHANNEL", "stable");
+    public bool UpdateCheckOnStart => GetBool("UPDATE_CHECK_ON_START", false);
+
+    public string MigrationsDir => Path.Combine(RootDirectory, "migrations");
+    public string DefaultParametersPath => Path.Combine(RootDirectory, "config", "parameters.default.json");
+
+    public string EnsureBridgeToken()
+    {
+        var token = BridgeToken;
+        if (!string.IsNullOrWhiteSpace(token))
+            return token;
+
+        token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        SetValues(new Dictionary<string, string?> { ["BEAMFORGE_BRIDGE_TOKEN"] = token });
+        return token;
+    }
+
+    public void SetValues(IDictionary<string, string?> updates)
+    {
+        var existingLines = File.Exists(EnvFilePath)
+            ? File.ReadAllLines(EnvFilePath).ToList()
+            : File.Exists(Path.Combine(RootDirectory, ".env.example"))
+                ? File.ReadAllLines(Path.Combine(RootDirectory, ".env.example")).ToList()
+                : [];
+
+        var remaining = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in updates)
+        {
+            if (kv.Value is not null)
+            {
+                remaining[kv.Key] = kv.Value;
+                _values[kv.Key] = kv.Value;
+            }
+        }
+
+        for (int i = 0; i < existingLines.Count; i++)
+        {
+            var trimmed = existingLines[i].Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('#'))
+                continue;
+
+            var eq = trimmed.IndexOf('=');
+            if (eq <= 0) continue;
+
+            var key = trimmed[..eq].Trim();
+            if (remaining.TryGetValue(key, out var newValue))
+            {
+                existingLines[i] = $"{key}={FormatEnvValue(newValue)}";
+                remaining.Remove(key);
+            }
+        }
+
+        foreach (var kv in remaining)
+        {
+            existingLines.Add($"{kv.Key}={FormatEnvValue(kv.Value)}");
+        }
+
+        var parent = Path.GetDirectoryName(EnvFilePath);
+        if (!string.IsNullOrEmpty(parent))
+            Directory.CreateDirectory(parent);
+
+        File.WriteAllLines(EnvFilePath, existingLines);
+    }
+
+    public Dictionary<string, object?> GetSafeSettingsSummary() => new()
+    {
+        ["appEnv"] = AppEnv,
+        ["host"] = Host,
+        ["port"] = Port,
+        ["dataDir"] = DataDir,
+        ["dbPath"] = DbPath,
+        ["blobDir"] = BlobDir,
+        ["hasGeminiApiKey"] = !string.IsNullOrWhiteSpace(GeminiApiKey),
+        ["geminiKeyMasked"] = MaskSecret(GeminiApiKey),
+        ["geminiModel"] = GeminiModel,
+        ["geminiApiBaseUrl"] = GeminiApiBaseUrl,
+        ["geminiTimeoutSeconds"] = GeminiTimeoutSeconds,
+        ["geminiMaxRetries"] = GeminiMaxRetries,
+        ["revitVersion"] = RevitVersion,
+        ["pyRevitRoutesHost"] = PyRevitRoutesHost,
+        ["pyRevitRoutesPort"] = PyRevitRoutesPort,
+        ["hasBridgeToken"] = !string.IsNullOrWhiteSpace(BridgeToken),
+        ["familyLibraryRepoUrl"] = FamilyLibraryRepoUrl,
+        ["familyLibraryBranch"] = FamilyLibraryBranch,
+        ["familyManifestPath"] = FamilyManifestPath,
+        ["familyCacheDir"] = FamilyCacheDir,
+        ["updateRepoUrl"] = UpdateRepoUrl,
+        ["updateChannel"] = UpdateChannel,
+        ["updateCheckOnStart"] = UpdateCheckOnStart
+    };
+
+    private static string MaskSecret(string secret)
+    {
+        if (string.IsNullOrWhiteSpace(secret)) return "";
+        if (secret.Length <= 8) return "****";
+        return $"{secret[..4]}...{secret[^4..]}";
+    }
+
+    private static string FormatEnvValue(string value)
+    {
+        if (value.Contains(' ') || value.Contains('#'))
+            return $"\"{value.Replace("\"", "\\\"")}\"";
+        return value;
+    }
+
+    private string ResolveDir(string raw, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        return Path.IsPathRooted(raw) ? Path.GetFullPath(raw) : Path.GetFullPath(Path.Combine(RootDirectory, raw));
+    }
+
+    private string ResolveFile(string raw, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        return Path.IsPathRooted(raw) ? Path.GetFullPath(raw) : Path.GetFullPath(Path.Combine(RootDirectory, raw));
+    }
+}
