@@ -89,3 +89,14 @@ desktop.ini
 # Sample and private plans
 private-plans/
 client-plans/
+
+# Local model training datasets, weights, and caches (never commit multi-GB artifacts)
+model-training/datasets/
+model-training/weights/
+model-training/cache/
+model-training/exports/*.jsonl
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.onnx

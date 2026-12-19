@@ -48,7 +48,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("16. Gemini Verify Fail-Fast, Schema/Repair, Retry-After, Heartbeat, 30s Watchdog & Cancel/Resume Auth", () => TestGeminiPolicyHeartbeatAndWatchdogAsync(rootDir)),
     ("17. Structure v2: VerifyModel Before Extract, Resume Pass Cache, Defaults, Short Codes & Grouped .dyn", () => TestStructureV2AndResumeCacheAsync(rootDir)),
     ("18. Component 5: Interpret-Instruction Guard, Detail-Line Fallback API & Next-Floor Auth", () => TestComponent5EndpointsAsync(rootDir)),
-    ("19. Component 6: Structure Defaults Runtime Win, Lessons API & Confirmed History Clear", () => TestComponent6EndpointsAndDefaultsAsync(rootDir))
+    ("19. Component 6: Structure Defaults Runtime Win, Lessons API & Confirmed History Clear", () => TestComponent6EndpointsAndDefaultsAsync(rootDir)),
+    ("20. Optional Muse Provider: Switch, Schema Translation, Vision Probe, Fail-Fast, 429 Retry & Key Redaction", () => TestMuseProviderAdapterAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -1793,6 +1794,86 @@ static async Task<int> RunGateBLiveGeminiAsync(string root)
         Console.WriteLine($"GATE_B_SCHEMA_ACCEPTED=false");
         Console.WriteLine($"GATE_B_ERROR={ex.Message}");
         return 4;
+    }
+}
+
+static async Task TestMuseProviderAdapterAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_test_muse_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        // 1. Schema translation: OpenAI/Muse strict JSON Schema has lowercase types & additionalProperties=false
+        var oa = SchemaTranslator.ToOpenAiJsonSchema();
+        Assert(oa["type"]?.GetValue<string>() == "json_schema", "Expected json_schema wrapper");
+        var rootSchema = oa["json_schema"]?["schema"] as JsonObject;
+        Assert(rootSchema is not null && rootSchema["type"]?.GetValue<string>() == "object", "Root schema type must be lowercase 'object'");
+        Assert(rootSchema!["additionalProperties"]?.GetValue<bool>() == false, "Root object must set additionalProperties=false");
+        Assert(rootSchema["properties"]?["walls"]?["type"]?.GetValue<string>() == "array", "Array type must be lowercase 'array'");
+
+        // 2. Provider switch test (default gemini, muse, invalid fails fast)
+        var gemEnvPath = Path.Combine(tmp, "gem.env");
+        File.WriteAllText(gemEnvPath, "AI_PROVIDER=gemini\nGEMINI_API_KEY=fake_gem_key_123456\nGEMINI_MODEL=gemini-3.5-flash-lite\n");
+        var gemEnv = new EnvConfig(root, gemEnvPath);
+        Assert(AiProviderFactory.Create(gemEnv) is HttpGeminiClient, "AI_PROVIDER=gemini must create HttpGeminiClient");
+
+        var museEnvPath = Path.Combine(tmp, "muse.env");
+        const string sentinelKey = "LLM|SENTINEL_TEST_KEY_NEVER_LOG_987654";
+        File.WriteAllText(museEnvPath, $"AI_PROVIDER=muse\nMODEL_API_KEY={sentinelKey}\nMUSE_API_BASE_URL=https://api.meta.ai/v1\nMUSE_MODEL=muse-spark-1.3\nGEMINI_MAX_RETRIES=2\n");
+        var museEnv = new EnvConfig(root, museEnvPath);
+        Assert(AiProviderFactory.Create(museEnv) is HttpMuseClient, "AI_PROVIDER=muse must create HttpMuseClient");
+
+        var badEnvPath = Path.Combine(tmp, "bad.env");
+        File.WriteAllText(badEnvPath, "AI_PROVIDER=unknown_xyz\n");
+        bool badThrew = false;
+        try { AiProviderFactory.Create(new EnvConfig(root, badEnvPath)); } catch (InvalidOperationException ex) { badThrew = ex.Message.Contains("AI_PROVIDER"); }
+        Assert(badThrew, "Unsupported AI_PROVIDER must fail fast naming AI_PROVIDER");
+
+        // 3. Muse VerifyModelAsync: metadata 200 + vision probe 404 MUST fail (lesson from deprecated Gemini)
+        var hProbeFail = new ScriptedGeminiHandler();
+        hProbeFail.Enqueue(HttpStatusCode.OK, """{"id":"muse-spark-1.3"}""");
+        hProbeFail.Enqueue(HttpStatusCode.NotFound, """{"error":"vision endpoint missing"}""");
+        var vrFail = await new HttpMuseClient(museEnv, new HttpClient(hProbeFail)).VerifyModelAsync();
+        Assert(!vrFail.Ok && vrFail.StatusCode == 404 && vrFail.Message.Contains("vision probe"), $"Expected vision probe 404 fail, got: {vrFail.Message}");
+
+        // 4. Muse VerifyModelAsync: metadata 200 + vision probe 200 succeeds
+        var hProbeOk = new ScriptedGeminiHandler();
+        hProbeOk.Enqueue(HttpStatusCode.OK, """{"id":"muse-spark-1.3"}""");
+        hProbeOk.Enqueue(HttpStatusCode.OK, """{"choices":[{"message":{"content":"OK"}}]}""");
+        var vrOk = await new HttpMuseClient(museEnv, new HttpClient(hProbeOk)).VerifyModelAsync();
+        Assert(vrOk.Ok, $"Expected Muse verify OK, got: {vrOk.Message}");
+
+        // 5. PDF honest capability error
+        bool pdfThrew = false;
+        try { await new HttpMuseClient(museEnv, new HttpClient(new ScriptedGeminiHandler())).ExtractPlanAsync([1, 2], "application/pdf", "GF", 1, new JsonObject(), CancellationToken.None); }
+        catch (NotSupportedException ex) { pdfThrew = ex.Message.Contains("PNG"); }
+        Assert(pdfThrew, "Muse must honestly report PDF requires PNG rasterization");
+
+        // 6. Fail-fast on 401 naming provider & MODEL_API_KEY + key NEVER leaked in error text
+        var h401 = new ScriptedGeminiHandler();
+        h401.Enqueue(HttpStatusCode.Unauthorized, $"{{\"error\":\"Invalid key {sentinelKey}\"}}");
+        string err401 = "";
+        try { await new HttpMuseClient(museEnv, new HttpClient(h401)).ExtractPlanAsync([1, 2, 3], "image/jpeg", "GF", 1, new JsonObject(), CancellationToken.None); }
+        catch (Exception ex) { err401 = ex.Message; }
+        Assert(h401.Calls.Count == 1, $"401 must fail fast with 1 call, got {h401.Calls.Count}");
+        Assert(err401.Contains("Muse") && err401.Contains("MODEL_API_KEY"), $"401 error must name Muse & MODEL_API_KEY: {err401}");
+        Assert(!err401.Contains(sentinelKey) && err401.Contains("[REDACTED]"), $"Key leaked in error message: {err401}");
+
+        // 7. Retry 429 honoring Retry-After + base64 data URL image format + shared schema validation
+        var sampleFixture = File.ReadAllText(Path.Combine(root, "tests", "fixtures", "ground-floor-plan.expected.json"));
+        var wrappedMuseResp = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = sampleFixture } } } });
+        var h429 = new ScriptedGeminiHandler();
+        h429.Enqueue(HttpStatusCode.TooManyRequests, """{"error":"rate limit"}""", 0);
+        h429.Enqueue(HttpStatusCode.OK, wrappedMuseResp);
+        var extracted = await new HttpMuseClient(museEnv, new HttpClient(h429)).ExtractPlanAsync([9, 8, 7], "image/jpeg", "Ground Floor", 1, new JsonObject(), CancellationToken.None);
+        Assert(h429.Calls.Count == 2, $"Expected 2 calls (429 retry -> 200), got {h429.Calls.Count}");
+        Assert(h429.RequestBodies[0].Contains("data:image/jpeg;base64,"), "Muse request must send base64 data URL");
+        Assert(h429.RequestBodies[0].Contains("json_schema"), "Muse request must send translated strict json_schema");
+        Assert(extracted.Walls.Count == 26, $"Expected 26 walls parsed via shared validator, got {extracted.Walls.Count}");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
     }
 }
 
