@@ -90,6 +90,7 @@ public static class BeamforgeServer
         configureBuilder?.Invoke(builder);
 
         builder.Services.AddSingleton(ctx);
+        builder.Services.AddHostedService<ExtractionWatchdogService>();
         builder.Services.ConfigureHttpJsonOptions(o =>
         {
             o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
@@ -97,6 +98,8 @@ public static class BeamforgeServer
         });
 
         var app = builder.Build();
+        // Run stale-run watchdog immediately at backend startup (in addition to background timer).
+        ctx.Repo.FailStaleExtractionRuns(TimeSpan.FromSeconds(Math.Max(5, ctx.Env.GeminiWatchdogTimeoutSeconds)));
         app.UseDefaultFiles();
         app.UseStaticFiles();
         MapApiEndpoints(app);
@@ -964,6 +967,175 @@ public static class BeamforgeServer
             });
         });
 
+        // --- Floor Calibration ---
+        // GET is intentionally read-only and token-exempt on 127.0.0.1 (matches /api/health, /elements, /builds):
+        // exposes zero secrets and performs no mutation, allowing the localhost read-only dashboard to display status.
+        // All state-changing endpoints (PUT /calibration, POST /runs/*/cancel, POST /runs/*/resume) require X-Beamforge-Token.
+        api.MapGet("/floors/{floorId}/calibration", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var cal = ctx.Repo.GetFloorCalibration(floorId);
+            return cal is null
+                ? Results.Ok(new { calibrated = false, calibration = (object?)null, error = "Calibration required: originPx / pixelsPerFoot not set for this floor." })
+                : Results.Ok(new { calibrated = true, calibration = cal, error = (string?)null });
+        });
+
+        api.MapPut("/floors/{floorId}/calibration", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var body = await JsonSerializer.DeserializeAsync<FloorCalibrationRecord>(req.Body, JsonDefaults.Options, ct);
+            if (body is null || body.PixelsPerFoot <= 0 || body.ImageWPx <= 0 || body.ImageHPx <= 0)
+                return Results.BadRequest(new { error = "pixelsPerFoot, imageWPx, and imageHPx must be positive." });
+            body.FloorId = floorId;
+            ctx.Repo.SaveFloorCalibration(body);
+            return Results.Ok(new { calibrated = true, calibration = ctx.Repo.GetFloorCalibration(floorId) });
+        });
+
+        // --- Gemini Model Verification & Extraction Run Lifecycle (token-protected mutations) ---
+        api.MapGet("/gemini/verify-model", async (BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var result = await ctx.Gemini.VerifyModelAsync(ct);
+            return Results.Ok(result);
+        });
+
+        api.MapPost("/runs/{runId}/cancel", (string runId, HttpRequest req, BeamforgeAppContext ctx) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var run = ctx.Repo.GetExtractionRun(runId);
+            if (run is null) return Results.NotFound(new { error = "Run not found." });
+            ctx.Repo.RequestCancelExtractionRun(runId);
+            var signalled = ctx.Progress.RequestCancel(runId);
+            if (run.Status == "running")
+                ctx.Repo.CompleteExtractionRun(runId, "cancelled", "Cancelled", "Cancelled by user.");
+            if (!string.IsNullOrWhiteSpace(run.FloorId))
+                ctx.Progress.Complete(run.FloorId, "Cancelled by user.", "cancelled");
+            return Results.Ok(new { runId, status = "cancelled", signalled });
+        });
+
+        api.MapPost("/runs/{runId}/resume", (string runId, HttpRequest req, BeamforgeAppContext ctx) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var stale = ctx.Repo.FailStaleExtractionRuns(TimeSpan.FromSeconds(Math.Max(5, ctx.Env.GeminiWatchdogTimeoutSeconds)));
+            var run = ctx.Repo.GetExtractionRun(runId);
+            if (run is null) return Results.NotFound(new { error = "Run not found." });
+            if (run.Status == "succeeded")
+                return Results.BadRequest(new { error = "Run already succeeded." });
+            var resumed = ctx.Repo.CreateExtractionRun(run.PlanFileId, run.FloorId, $"Resuming after pass {run.CurrentPass}", ctx.Env.GeminiRunDeadlineSeconds);
+            return Results.Ok(new { previousRunId = runId, newRun = resumed, staleFailedCount = stale });
+        });
+
+        api.MapGet("/floors/{floorId}/runs", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            ctx.Repo.FailStaleExtractionRuns(TimeSpan.FromSeconds(Math.Max(5, ctx.Env.GeminiWatchdogTimeoutSeconds)));
+            return Results.Ok(ctx.Repo.ListExtractionRuns(floorId));
+        });
+
+        // --- Free-text instruction -> strict JSON parameter patch (token-protected; NEVER executes AI Python) ---
+        api.MapPost("/floors/{floorId}/interpret-instruction", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var body = await JsonSerializer.DeserializeAsync<JsonObject>(req.Body, JsonDefaults.Options, ct);
+            var text = body?["instruction"]?.GetValue<string>()?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(text))
+                return Results.BadRequest(new { error = "Instruction text is required." });
+
+            // Hard safety guard: never accept or generate arbitrary Python / code execution
+            var low = text.ToLowerInvariant();
+            if (low.Contains("import ") || low.Contains("exec(") || low.Contains("eval(") ||
+                low.Contains("python") || low.Contains("doc.delete") || low.Contains("os.system"))
+            {
+                return Results.BadRequest(new { error = "Code generation/execution is forbidden. Describe a parameter change only (e.g. 'make exterior wall 9 inches')." });
+            }
+
+            var patch = new List<object>();
+            var extMatch = System.Text.RegularExpressions.Regex.Match(text, @"exterior\s+wall\s+(?:to\s+)?(\d+(?:\.\d+)?)\s*(?:in|inch|inches|"")?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (extMatch.Success && double.TryParse(extMatch.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var extIn))
+            {
+                patch.Add(new { scope = "type", target = BeamforgeTypeCodes.ExteriorWall, parameter = "thicknessIn", oldValue = 10.0, newValue = extIn });
+                patch.Add(new { scope = "type", target = BeamforgeTypeCodes.Column, parameter = "widthIn", oldValue = 10.0, newValue = extIn });
+                patch.Add(new { scope = "type", target = BeamforgeTypeCodes.Column, parameter = "depthIn", oldValue = 10.0, newValue = extIn });
+            }
+            var intMatch = System.Text.RegularExpressions.Regex.Match(text, @"interior\s+wall\s+(?:to\s+)?(\d+(?:\.\d+)?)\s*(?:in|inch|inches|"")?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (intMatch.Success && double.TryParse(intMatch.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var intIn))
+            {
+                patch.Add(new { scope = "type", target = BeamforgeTypeCodes.InteriorWall, parameter = "thicknessIn", oldValue = 5.0, newValue = intIn });
+            }
+            var sillMatch = System.Text.RegularExpressions.Regex.Match(text, @"(?:window\s+)?sill\s+(?:to\s+)?(\d+(?:\.\d+)?)\s*(?:in|inch|inches|"")?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (sillMatch.Success && double.TryParse(sillMatch.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sillIn))
+            {
+                patch.Add(new { scope = "type", target = BeamforgeTypeCodes.WindowStandard, parameter = "sillIn", oldValue = 48.0, newValue = sillIn });
+            }
+
+            if (patch.Count == 0)
+                return Results.BadRequest(new { error = "No supported parameter change detected. Try: 'make exterior wall 9 inches', 'interior wall 4.5 inches', or 'window sill 48 inches'." });
+
+            return Results.Ok(new { requiresConfirmation = true, instruction = text, patch });
+        });
+
+        // --- Detail-line fallback ElementId persistence (Correction 7) ---
+        api.MapGet("/floors/{floorId}/detail-lines/refs", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            var refs = ctx.Repo.ListDetailLineRefs(floorId)
+                .Select(r => new { elementId = r.ElementId, bfRef = r.BfRef, lineStyle = r.LineStyle }).ToList();
+            return Results.Ok(new { floorId, count = refs.Count, refs });
+        });
+
+        // --- Lessons Learned (read-only) & Confirmed Build History Clear ---
+        api.MapGet("/lessons", (BeamforgeAppContext ctx) =>
+            Results.Ok(ctx.Repo.ListLessonsLearned()));
+
+        api.MapGet("/floors/{floorId}/builds/count", (string floorId, BeamforgeAppContext ctx) =>
+            Results.Ok(new { floorId, count = ctx.Repo.CountBuildRunsForFloor(floorId) }));
+
+        api.MapPost("/floors/{floorId}/builds/clear", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var body = await JsonSerializer.DeserializeAsync<JsonObject>(req.Body, JsonDefaults.Options, ct);
+            var confirmed = body?["confirmed"]?.GetValue<bool>() ?? false;
+            var expectedCount = body?["expectedCount"]?.GetValue<int>() ?? -1;
+            try
+            {
+                var deleted = ctx.Repo.DeleteBuildRunsForFloorConfirmed(floorId, expectedCount, confirmed);
+                return Results.Ok(new { floorId, deletedCount = deleted });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        api.MapPost("/floors/{floorId}/detail-lines/refs", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var body = await JsonSerializer.DeserializeAsync<JsonObject>(req.Body, JsonDefaults.Options, ct);
+            var arr = body?["refs"]?.AsArray() ?? [];
+            var items = new List<(long ElementId, string BfRef, string LineStyle)>();
+            foreach (var item in arr)
+            {
+                if (item is not JsonObject obj) continue;
+                var eid = obj["elementId"]?.GetValue<long>() ?? 0;
+                var bfRef = obj["bfRef"]?.GetValue<string>() ?? "";
+                var style = obj["lineStyle"]?.GetValue<string>() ?? "Beamforge-CheckLine";
+                if (eid > 0 && !string.IsNullOrWhiteSpace(bfRef))
+                    items.Add((eid, bfRef, style));
+            }
+            ctx.Repo.SaveDetailLineRefs(floorId, items);
+            return Results.Ok(new { floorId, savedCount = items.Count });
+        });
+
         // --- Curated Family Cache & Direct Revit Library Link ---
         api.MapGet("/library/status", (BeamforgeAppContext ctx) =>
             Results.Ok(ctx.Families.GetLibraryLinkSummary()));
@@ -1065,6 +1237,39 @@ public static class BeamforgeServer
         return (0.0, 0.0);
     }
 
+    private static bool HasValidBridgeToken(HttpRequest req, EnvConfig env)
+    {
+        var expected = env.BridgeToken;
+        if (string.IsNullOrWhiteSpace(expected)) return false;
+        if (!req.Headers.TryGetValue("X-Beamforge-Token", out var providedVals)) return false;
+        var provided = providedVals.FirstOrDefault() ?? "";
+        var a = System.Text.Encoding.UTF8.GetBytes(expected);
+        var b = System.Text.Encoding.UTF8.GetBytes(provided);
+        return a.Length == b.Length && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
     private static string SanitizeFileName(string name) =>
         new(name.Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_').ToArray());
+}
+
+/// <summary>
+/// Background watchdog failing stale extraction runs on a 10s PeriodicTimer
+/// (threshold from GEMINI_WATCHDOG_TIMEOUT_SECONDS, default 30s).
+/// </summary>
+public sealed class ExtractionWatchdogService(BeamforgeAppContext ctx) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var threshold = TimeSpan.FromSeconds(Math.Max(5, ctx.Env.GeminiWatchdogTimeoutSeconds));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                try { ctx.Repo.FailStaleExtractionRuns(threshold); }
+                catch { /* keep watchdog alive on transient SQLite lock */ }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
 }
