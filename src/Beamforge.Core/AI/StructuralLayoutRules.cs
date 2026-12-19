@@ -27,14 +27,29 @@ public static class StructuralLayoutRules
         var defaultColWidthIn = resolvedDefaults?["structure"]?["columnWidthIn"]?.GetValue<double>() ?? 9.0;
         var defaultColDepthIn = resolvedDefaults?["structure"]?["columnDepthIn"]?.GetValue<double>() ?? 12.0;
 
-        // Normalize existing columns so every column connects floor-to-floor (level to next level)
+        // If exterior walls have a unified thickness, make columns squarish matching the exterior wall width!
+        var extWidths = extraction.Walls
+            .Where(w => string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase) && w.ThicknessIn > 0)
+            .Select(w => w.ThicknessIn)
+            .OrderBy(x => x)
+            .ToList();
+        if (extWidths.Count > 0)
+        {
+            double extW = extWidths[extWidths.Count / 2];
+            defaultColWidthIn = extW;
+            defaultColDepthIn = extW;
+        }
+
+        // Normalize existing columns so every column is square matching exterior wall width and spans floor-to-floor
         for (int i = 0; i < extraction.Columns.Count; i++)
         {
             var c = extraction.Columns[i];
-            if (Math.Abs(c.HeightFt - floorHeightFt) > 1e-3 || c.HeightFt <= 0)
+            extraction.Columns[i] = c with
             {
-                extraction.Columns[i] = c with { HeightFt = floorHeightFt };
-            }
+                WidthIn = defaultColWidthIn,
+                DepthIn = defaultColDepthIn,
+                HeightFt = floorHeightFt
+            };
         }
 
         var intersections = FindWallIntersections(extraction.Walls);
@@ -69,6 +84,63 @@ public static class StructuralLayoutRules
                 floorHeightFt,
                 0.95,
                 $"Auto-column at {node.WallIds.Count}-wall intersection ({wallList}), spanning floor-to-floor ({floorHeightFt:0.##} ft)"));
+        }
+    }
+
+    /// <summary>
+    /// Trims wall endpoints flush to the face of square intersection columns so exterior/interior walls
+    /// stop cleanly at column faces and never cross or overhang corners.
+    /// </summary>
+    public static void TrimWallsToColumnFaces(FloorExtraction extraction)
+    {
+        if (extraction.Walls.Count == 0 || extraction.Columns.Count == 0)
+            return;
+
+        for (int i = 0; i < extraction.Walls.Count; i++)
+        {
+            var w = extraction.Walls[i];
+            double dx = w.EndFt.X - w.StartFt.X;
+            double dy = w.EndFt.Y - w.StartFt.Y;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1.5) continue;
+
+            double ux = dx / len, uy = dy / len;
+            double startTrim = 0.0;
+            double endTrim = 0.0;
+
+            foreach (var col in extraction.Columns)
+            {
+                double halfColFt = Math.Max(0.25, (Math.Max(col.WidthIn, col.DepthIn) / 12.0) * 0.5);
+                double ds = GeometryValidator.Distance(w.StartFt, col.CenterFt);
+                double de = GeometryValidator.Distance(w.EndFt, col.CenterFt);
+
+                if (ds <= halfColFt + 0.6)
+                {
+                    // Project column center onto wall axis and trim past column center to its inner face
+                    double proj = (col.CenterFt.X - w.StartFt.X) * ux + (col.CenterFt.Y - w.StartFt.Y) * uy;
+                    double targetTrim = proj + halfColFt;
+                    if (targetTrim > startTrim && targetTrim < len * 0.4)
+                        startTrim = targetTrim;
+                }
+                if (de <= halfColFt + 0.6)
+                {
+                    double proj = (w.EndFt.X - col.CenterFt.X) * ux + (w.EndFt.Y - col.CenterFt.Y) * uy;
+                    double targetTrim = proj + halfColFt;
+                    if (targetTrim > endTrim && targetTrim < len * 0.4)
+                        endTrim = targetTrim;
+                }
+            }
+
+            if (startTrim > 0.01 || endTrim > 0.01)
+            {
+                double remaining = len - startTrim - endTrim;
+                if (remaining >= 0.75)
+                {
+                    var newStart = new Point2D(Math.Round(w.StartFt.X + startTrim * ux, 3), Math.Round(w.StartFt.Y + startTrim * uy, 3));
+                    var newEnd = new Point2D(Math.Round(w.EndFt.X - endTrim * ux, 3), Math.Round(w.EndFt.Y - endTrim * uy, 3));
+                    extraction.Walls[i] = w with { StartFt = newStart, EndFt = newEnd };
+                }
+            }
         }
     }
 

@@ -348,6 +348,13 @@ public sealed class BuildErrorRecord
     public string CreatedAt { get; set; } = "";
 }
 
+public sealed class CadUnderlayInfo
+{
+    public string FilePath { get; set; } = "";
+    public double OffsetXFt { get; set; }
+    public double OffsetYFt { get; set; }
+}
+
 public sealed class BridgeJob
 {
     public string JobId { get; set; } = Guid.NewGuid().ToString("N");
@@ -360,6 +367,7 @@ public sealed class BridgeJob
     public double? CeilingHeightFt { get; set; } = 9.0;
     public string? TemplatePath { get; set; }
     public string? DynPath { get; set; }
+    public CadUnderlayInfo? CadUnderlay { get; set; }
     public string Units { get; set; } = "feet-inches";
     public List<string> TransactionOrder { get; set; } =
     [

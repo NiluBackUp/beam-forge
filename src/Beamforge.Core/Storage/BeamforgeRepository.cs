@@ -193,8 +193,47 @@ public sealed class BeamforgeRepository(SqliteDb db)
                 "DELETE FROM elements WHERE floor_id = @fid AND revit_unique_id IS NULL;",
                 ("fid", floorId));
 
-            foreach (var el in elements)
+            var otherFloorIds = db.Query(
+                    "SELECT id FROM elements WHERE floor_id <> @fid;",
+                    ("fid", floorId))
+                .Select(r => r.TryGetValue("id", out var v) ? v?.ToString() ?? "" : "")
+                .Where(id => !string.IsNullOrEmpty(id))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var elemList = elements.ToList();
+            var renameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var shortTag = floorId.Length >= 6 ? floorId[^6..].ToUpperInvariant() : floorId.ToUpperInvariant();
+            foreach (var el in elemList)
             {
+                if (otherFloorIds.Contains(el.Id))
+                {
+                    var candidate = $"{shortTag}-{el.Id}";
+                    int bump = 2;
+                    while (otherFloorIds.Contains(candidate) || renameMap.ContainsValue(candidate))
+                    {
+                        candidate = $"{shortTag}-{el.Id}-{bump++}";
+                    }
+                    renameMap[el.Id] = candidate;
+                }
+            }
+
+            foreach (var el in elemList)
+            {
+                if (renameMap.TryGetValue(el.Id, out var newId))
+                    el.Id = newId;
+                if (renameMap.Count > 0 && !string.IsNullOrWhiteSpace(el.GeometryJson))
+                {
+                    var updatedGeom = el.GeometryJson;
+                    foreach (var kv in renameMap)
+                    {
+                        updatedGeom = updatedGeom
+                            .Replace($"\"hostWallBfId\": \"{kv.Key}\"", $"\"hostWallBfId\": \"{kv.Value}\"")
+                            .Replace($"\"hostWallBfId\":\"{kv.Key}\"", $"\"hostWallBfId\":\"{kv.Value}\"")
+                            .Replace($"\"columnBfId\": \"{kv.Key}\"", $"\"columnBfId\": \"{kv.Value}\"")
+                            .Replace($"\"roomBfId\": \"{kv.Key}\"", $"\"roomBfId\": \"{kv.Value}\"");
+                    }
+                    el.GeometryJson = updatedGeom;
+                }
                 el.ProjectId = projectId;
                 el.FloorId = floorId;
                 UpsertElement(el);

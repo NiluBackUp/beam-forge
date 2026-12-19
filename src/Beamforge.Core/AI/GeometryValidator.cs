@@ -67,12 +67,12 @@ public static class GeometryValidator
             for (int i = 0; i < exteriorWalls.Count; i++)
             {
                 var w = exteriorWalls[i];
-                if (!HasMatchingNeighborEndpoint(w.StartFt, exteriorWalls, i))
+                if (!HasMatchingNeighborEndpoint(w.StartFt, exteriorWalls, i) && !IsTerminatedAtColumnFace(w.StartFt, plan.Columns))
                 {
                     issues.Add(new("EXTERIOR_LOOP_OPEN", "warning", "wall", w.BfId,
                         $"Exterior wall {w.BfId} start ({w.StartFt.X:0.##}, {w.StartFt.Y:0.##}) does not close cleanly onto another exterior wall."));
                 }
-                if (!HasMatchingNeighborEndpoint(w.EndFt, exteriorWalls, i))
+                if (!HasMatchingNeighborEndpoint(w.EndFt, exteriorWalls, i) && !IsTerminatedAtColumnFace(w.EndFt, plan.Columns))
                 {
                     issues.Add(new("EXTERIOR_LOOP_OPEN", "warning", "wall", w.BfId,
                         $"Exterior wall {w.BfId} end ({w.EndFt.X:0.##}, {w.EndFt.Y:0.##}) does not close cleanly onto another exterior wall."));
@@ -229,6 +229,17 @@ public static class GeometryValidator
         }
 
         return issues;
+    }
+
+    private static bool IsTerminatedAtColumnFace(Point2D pt, List<ExtractedColumn> columns)
+    {
+        foreach (var col in columns)
+        {
+            double halfColFt = Math.Max(0.25, Math.Max(col.WidthIn, col.DepthIn) / 24.0);
+            if (Distance(pt, col.CenterFt) <= halfColFt + 0.75)
+                return true;
+        }
+        return false;
     }
 
     private static bool HasMatchingNeighborEndpoint(Point2D pt, List<ExtractedWall> walls, int selfIdx)

@@ -32,6 +32,13 @@ public sealed record CachedOpeningContext(
     double SillIn,
     double LintelIn);
 
+public sealed record CachedRoomContext(
+    string BfId,
+    string Name,
+    string? RoomType,
+    CachedPoint2D CenterFt,
+    List<CachedPoint2D> PolygonFt);
+
 public sealed record CachedScaleContext(
     string Text,
     double PixelsPerFoot,
@@ -49,6 +56,7 @@ public sealed class CachedPlanContext
     public List<CachedWallContext> Walls { get; set; } = [];
     public List<CachedColumnContext> Columns { get; set; } = [];
     public List<CachedOpeningContext> Openings { get; set; } = [];
+    public List<CachedRoomContext> Rooms { get; set; } = [];
     public bool Approved { get; set; }
     public string UpdatedAt { get; set; } = "";
 }
@@ -157,6 +165,15 @@ public sealed class PlanContextCache
                 o.LintelIn))
             .ToList();
 
+        var rooms = extraction.Rooms
+            .Select(r => new CachedRoomContext(
+                r.BfId,
+                r.Name,
+                r.RoomType,
+                new CachedPoint2D(Math.Round(r.CenterFt.X, 3), Math.Round(r.CenterFt.Y, 3)),
+                r.PolygonFt.Select(pt => new CachedPoint2D(Math.Round(pt.X, 3), Math.Round(pt.Y, 3))).ToList()))
+            .ToList();
+
         var context = new CachedPlanContext
         {
             PlanSha256 = safeHash,
@@ -172,6 +189,7 @@ public sealed class PlanContextCache
             Walls = walls,
             Columns = columns,
             Openings = openings,
+            Rooms = rooms,
             Approved = approved,
             UpdatedAt = DateTimeOffset.UtcNow.ToString("O")
         };
@@ -194,6 +212,7 @@ public sealed class PlanContextCache
         var walls = new List<CachedWallContext>();
         var columns = new List<CachedColumnContext>();
         var openings = new List<CachedOpeningContext>();
+        var rooms = new List<CachedRoomContext>();
 
         foreach (var el in elements)
         {
@@ -234,6 +253,21 @@ public sealed class PlanContextCache
                 var lintelIn = ReadDouble(p, "lintelIn", sillIn + heightIn);
                 openings.Add(new CachedOpeningContext(el.Id, el.BfCode, cat, hostId, c, widthIn, heightIn, sillIn, lintelIn));
             }
+            else if (cat == "room")
+            {
+                if (!TryReadPoint(g, "centerFt", out var c))
+                    continue;
+                var poly = new List<CachedPoint2D>();
+                if (g.TryGetProperty("polygonFt", out var polyArr) && polyArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in polyArr.EnumerateArray())
+                    {
+                        if (TryReadDouble(item, "x", out var px) && TryReadDouble(item, "y", out var py))
+                            poly.Add(new CachedPoint2D(Math.Round(px, 3), Math.Round(py, 3)));
+                    }
+                }
+                rooms.Add(new CachedRoomContext(el.Id, ReadString(p, "name") ?? el.TypeName ?? el.Id, ReadString(p, "roomType"), c, poly));
+            }
         }
 
         double? spanW = null, spanH = null;
@@ -262,6 +296,7 @@ public sealed class PlanContextCache
             Walls = walls,
             Columns = columns,
             Openings = openings,
+            Rooms = rooms,
             Approved = approved,
             UpdatedAt = DateTimeOffset.UtcNow.ToString("O")
         };
@@ -330,7 +365,18 @@ public sealed class PlanContextCache
                 "Cached approved opening"));
         }
 
-        ext.Notes.Add($"Loaded from cached {(ctx.Approved ? "approved" : "extracted")} context ({ctx.Walls.Count} walls, {ctx.Columns.Count} columns, {ctx.Openings.Count} openings).");
+        foreach (var r in ctx.Rooms ?? [])
+        {
+            ext.Rooms.Add(new ExtractedRoom(
+                r.BfId, "ROOM", r.Name, r.RoomType ?? "room",
+                r.PolygonFt.Select(pt => new Point2D(pt.X, pt.Y)).ToList(),
+                new Point2D(r.CenterFt.X, r.CenterFt.Y),
+                Math.Max(8.0, ctx.FloorHeightFt - 1.0),
+                0.98,
+                "Cached approved room"));
+        }
+
+        ext.Notes.Add($"Loaded from cached {(ctx.Approved ? "approved" : "extracted")} context ({ctx.Walls.Count} walls, {ctx.Columns.Count} columns, {ctx.Openings.Count} openings, {ext.Rooms.Count} rooms).");
         return ext;
     }
 

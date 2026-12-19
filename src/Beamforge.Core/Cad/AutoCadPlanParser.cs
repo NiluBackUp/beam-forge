@@ -327,6 +327,7 @@ public static class AutoCadPlanParser
         var normLines = cad.Lines.Select(l => l with { StartFt = Norm(l.StartFt), EndFt = Norm(l.EndFt) }).ToList();
         var normArcs = cad.Arcs.Select(a => a with { CenterFt = Norm(a.CenterFt) }).ToList();
         var normInserts = cad.Inserts.Select(i => i with { PositionFt = Norm(i.PositionFt) }).ToList();
+        var normTexts = cad.Texts.Select(t => t with { PositionFt = Norm(t.PositionFt) }).ToList();
 
         double spanW = Math.Max(1.0, maxX - minX);
         double spanH = Math.Max(1.0, maxY - minY);
@@ -347,6 +348,9 @@ public static class AutoCadPlanParser
                 (int)Math.Clamp(Math.Ceiling(spanH * pxPerFt) + (int)(previewPadPx * 2), 480, 1600))
         };
 
+        // Record exact CAD normalization origin so Revit can align the imported CAD underlay directly underneath built walls
+        extraction.Notes.Add($"CAD_ORIGIN_OFFSET_FT={Math.Round(minX, 4)},{Math.Round(minY, 4)}");
+
         // 1. Identify walls: prefer lines on wall layers (excluding non-wall tokens like FURN, DIM, HATCH, etc.);
         // fallback to non-excluded long lines if layer names are generic "0".
         var wallLines = normLines
@@ -360,21 +364,27 @@ public static class AutoCadPlanParser
                 .ToList();
         }
 
-        // Collapse parallel double-line walls (offset by 3" to 15") and duplicate overlapping wall lines into single centerlines
+        // Collapse parallel double-line walls (offset by 3" to 25.8", including 400mm/500mm masonry walls) into single solid centerlines
         var rawWallSegments = CollapseParallelWallPairs(wallLines, spanW, spanH, floorHeightFt, defaults);
 
-        // Stitch overlapping or nearly-touching collinear wall segments (<= 0.35 ft gap) BEFORE hosting openings
-        var stitchedWalls = StitchCollinearWalls(rawWallSegments, maxGapFt: 0.35);
+        // Remove perpendicular door-jamb / wall-thickness end-cap stubs left between collapsed double-line wall faces
+        var deStubbedWalls = RemoveWallThicknessEndCaps(rawWallSegments);
 
-        // Keep only meaningful walls (>= 1.0 ft) and assign clean contiguous IDs
+        // Stitch overlapping or nearly-touching collinear wall segments (<= 0.35 ft gap) BEFORE hosting openings
+        var stitchedWalls = StitchCollinearWalls(deStubbedWalls, maxGapFt: 0.35);
+
+        // Eliminate any surviving parallel dual walls closer than 1.85 ft with significant overlap
+        var solidWalls = ConsolidateNearbyParallelWalls(stitchedWalls, maxCenterDistFt: 1.85);
+
+        // Keep only meaningful solid walls (>= 1.0 ft) and assign clean contiguous IDs
         int finalWallIdx = 1;
-        foreach (var w in stitchedWalls.Where(w => GeometryValidator.Distance(w.StartFt, w.EndFt) >= 1.0))
+        foreach (var w in solidWalls.Where(w => GeometryValidator.Distance(w.StartFt, w.EndFt) >= 1.0))
         {
             extraction.Walls.Add(w with { BfId = $"WL-{finalWallIdx:00}" });
             finalWallIdx++;
         }
 
-        // 2. Detect Openings (doors, windows, and visible wall openings) from CAD blocks, arcs, opening-layer lines, and wall gaps
+        // 2. Detect Openings (ONLY doors and windows, plus explicit CAD opening blocks) from CAD blocks, arcs, and window layers
         int doorIdx = 1, winIdx = 1, openIdx = 1;
 
         foreach (var ins in normInserts)
@@ -382,7 +392,7 @@ public static class AutoCadPlanParser
             var tagUpper = $"{ins.Layer} {ins.BlockName}".ToUpperInvariant();
             if (IsDoorTag(tagUpper) && !IsNonOpeningLayer(ins.Layer))
             {
-                var host = FindClosestWall(ins.PositionFt, extraction.Walls, 1.5);
+                var host = FindClosestWall(ins.PositionFt, extraction.Walls, 1.8);
                 if (host is not null)
                 {
                     var widthIn = Math.Clamp(Math.Abs(ins.ScaleX) * 36.0, 24.0, 96.0);
@@ -396,7 +406,7 @@ public static class AutoCadPlanParser
             }
             else if (IsWindowLayer(tagUpper) && !IsNonOpeningLayer(ins.Layer))
             {
-                var host = FindClosestWall(ins.PositionFt, extraction.Walls, 1.5);
+                var host = FindClosestWall(ins.PositionFt, extraction.Walls, 1.8);
                 if (host is not null)
                 {
                     var widthIn = Math.Clamp(Math.Abs(ins.ScaleX) * 36.0, 20.0, 96.0);
@@ -412,7 +422,7 @@ public static class AutoCadPlanParser
             }
             else if (tagUpper.Contains("OPEN", StringComparison.Ordinal) && !IsNonOpeningLayer(ins.Layer))
             {
-                var host = FindClosestWall(ins.PositionFt, extraction.Walls, 1.5);
+                var host = FindClosestWall(ins.PositionFt, extraction.Walls, 1.8);
                 if (host is not null)
                 {
                     extraction.Openings.Add(new ExtractedOpening(
@@ -432,7 +442,7 @@ public static class AutoCadPlanParser
             if (sweep > 180) sweep = 360 - sweep;
             if (arc.RadiusFt >= 2.0 && arc.RadiusFt <= 4.2 && sweep >= 70 && sweep <= 110)
             {
-                var host = FindClosestWall(arc.CenterFt, extraction.Walls, 1.0);
+                var host = FindClosestWall(arc.CenterFt, extraction.Walls, 1.6);
                 if (host is not null)
                 {
                     var widthIn = Math.Round(arc.RadiusFt * 12.0, 1);
@@ -456,7 +466,7 @@ public static class AutoCadPlanParser
             var lenFt = GeometryValidator.Distance(wl.StartFt, wl.EndFt);
             if (lenFt < 1.2 || lenFt > 12.0) continue;
             var mid = new Point2D((wl.StartFt.X + wl.EndFt.X) / 2.0, (wl.StartFt.Y + wl.EndFt.Y) / 2.0);
-            var host = FindClosestWall(mid, extraction.Walls, 1.0);
+            var host = FindClosestWall(mid, extraction.Walls, 1.6);
             if (host is null) continue;
             var center = ProjectOntoWall(mid, host);
             if (extraction.Openings.Any(o => GeometryValidator.Distance(o.CenterFt, center) < 1.5)) continue;
@@ -472,16 +482,28 @@ public static class AutoCadPlanParser
             winIdx++;
         }
 
-        // Detect explicit wall-gap openings where two collinear wall segments leave a 1.75–10 ft doorway/opening gap
-        // and re-host ALL existing openings from both merged walls onto the surviving wall BfId.
+        // Bridge collinear wall gaps solidly (no wall gaps left in model!) and classify doorway gaps as Doors (D1/D2), NOT generic OPENINGs
         var wallIdRemap = DetectCollinearWallGapOpenings(extraction, ref doorIdx, ref openIdx);
 
         // Final safety pass: resolve any remapped host IDs, drop unhostable openings, clamp widths & centers within host wall bounds, and deduplicate within 1.5 ft.
         SanitizeAndClampOpenings(extraction, wallIdRemap);
 
-        // 3. Deterministic 2-to-3 wall intersection columns spanning floor-to-floor
-        // (Rooms, furniture, dimensions, and annotations are intentionally excluded for exact CAD fidelity.)
+        // 3. Enforce exterior-only windows & unified wall widths (interior wall = EXACTLY half of exterior wall!)
+        UnifyExteriorAndInteriorWallWidths(extraction, defaults);
+        EnforceExteriorOnlyWindows(extraction);
+
+        // 4. Detect enclosed rooms bounded by solid walls and guarantee every enclosed room has at least one door for movement
+        var roomResult = RoomTopologyAnalyzer.DetectRoomsAndEnsureDoors(extraction, normTexts, floorHeightFt);
+        if (roomResult.DoorsAdded > 0)
+        {
+            SanitizeAndClampOpenings(extraction, []);
+        }
+
+        // 5. Place squarish columns matching exterior wall width at 2-to-3 wall intersections (floor-to-floor)
+        //    and trim every wall flush to the face of each column so walls never cross corners!
         StructuralLayoutRules.ApplyWallIntersectionColumns(extraction, floorHeightFt, defaults);
+        StructuralLayoutRules.TrimWallsToColumnFaces(extraction);
+        SanitizeAndClampOpenings(extraction, []);
 
         // Tighten ImageBoundsPx and scale cleanly around final extracted walls/columns/openings with 60 px padding per side
         var extractedPts = extraction.Walls.SelectMany(w => new[] { w.StartFt, w.EndFt })
@@ -504,7 +526,7 @@ public static class AutoCadPlanParser
                 (int)Math.Clamp(Math.Ceiling(eSpanH * fitPxPerFt) + (int)(previewPadPx * 2), 480, 1600));
         }
 
-        extraction.Notes.Add($"Parsed {cad.Lines.Count} CAD lines, {cad.Arcs.Count} arcs, {cad.Inserts.Count} blocks -> {extraction.Walls.Count} walls (exact widths), {extraction.Columns.Count} floor-to-floor columns, {extraction.Openings.Count} openings (rooms/furniture/annotations excluded).");
+        extraction.Notes.Add($"Parsed {cad.Lines.Count} CAD lines, {cad.Arcs.Count} arcs, {cad.Inserts.Count} blocks -> {extraction.Walls.Count} solid walls (exact widths, zero dual walls), {extraction.Columns.Count} floor-to-floor columns, {extraction.Openings.Count(o => o.Kind == "door")} doors ({roomResult.DoorsAdded} added for connectivity), {extraction.Openings.Count(o => o.Kind == "window")} windows, {extraction.Rooms.Count} enclosed rooms.");
         return extraction;
     }
 
@@ -563,55 +585,59 @@ public static class AutoCadPlanParser
 
             Point2D s = a.StartFt;
             Point2D e = a.EndFt;
-            double thickIn = intThick;
+            double thickIn = 0.0;
             bool pairedOppositeFace = false;
             double shiftX = 0, shiftY = 0;
 
-            // Look for offset parallel partner lines (opposite face at 3"–15") and duplicate same-face lines (<= 3")
+            // Gather parallel candidates sorted by perpendicular distance so we always pair with the true opposite face (up to 2.15 ft / ~25.8")
+            var candidates = new List<(int Index, double PerpFt, double SignedOffset)>();
+            double nx = -uy, ny = ux;
             for (int j = i + 1; j < ordered.Count; j++)
             {
                 if (used[j]) continue;
                 var b = ordered[j];
                 if (!AreParallelAndOverlapping(a.StartFt, a.EndFt, b.StartFt, b.EndFt, out var perpDistFt))
                     continue;
+                if (perpDistFt <= 2.15)
+                {
+                    double signedOffset = (b.StartFt.X - a.StartFt.X) * nx + (b.StartFt.Y - a.StartFt.Y) * ny;
+                    candidates.Add((j, perpDistFt, signedOffset));
+                }
+            }
+            candidates.Sort((x, y) => x.PerpFt.CompareTo(y.PerpFt));
 
-                if (perpDistFt < 0.25)
+            foreach (var cand in candidates)
+            {
+                if (cand.PerpFt < 0.25)
                 {
                     // Duplicate or nearly coincident overlapping CAD line on the same face
-                    used[j] = true;
+                    used[cand.Index] = true;
                 }
-                else if (perpDistFt <= 1.25)
+                else if (!pairedOppositeFace)
                 {
-                    if (!pairedOppositeFace)
+                    pairedOppositeFace = true;
+                    used[cand.Index] = true;
+                    thickIn = Math.Round(cand.PerpFt * 12.0, 2);
+                    shiftX = 0.5 * cand.SignedOffset * nx;
+                    shiftY = 0.5 * cand.SignedOffset * ny;
+                    s = new Point2D(a.StartFt.X + shiftX, a.StartFt.Y + shiftY);
+                    e = new Point2D(a.EndFt.X + shiftX, a.EndFt.Y + shiftY);
+                }
+                else
+                {
+                    // Also consume collinear continuation segments lying on the same paired opposite face
+                    double existingOffset = (shiftX * nx + shiftY * ny) * 2.0;
+                    if (Math.Abs(cand.SignedOffset - existingOffset) <= 0.18)
                     {
-                        pairedOppositeFace = true;
-                        used[j] = true;
-                        thickIn = Math.Round(perpDistFt * 12.0, 2);
-                        // Compute signed perpendicular offset vector from line a to b.StartFt (keeps centerline strictly parallel)
-                        double nx = -uy, ny = ux;
-                        double signedOffset = (b.StartFt.X - a.StartFt.X) * nx + (b.StartFt.Y - a.StartFt.Y) * ny;
-                        shiftX = 0.5 * signedOffset * nx;
-                        shiftY = 0.5 * signedOffset * ny;
-                        s = new Point2D(a.StartFt.X + shiftX, a.StartFt.Y + shiftY);
-                        e = new Point2D(a.EndFt.X + shiftX, a.EndFt.Y + shiftY);
-                    }
-                    else
-                    {
-                        // Check if b lies along the same already-paired opposite face
-                        double nx = -uy, ny = ux;
-                        double signedOffset = (b.StartFt.X - a.StartFt.X) * nx + (b.StartFt.Y - a.StartFt.Y) * ny;
-                        double existingOffset = (shiftX * nx + shiftY * ny) * 2.0;
-                        if (Math.Abs(signedOffset - existingOffset) <= 0.15)
-                        {
-                            used[j] = true;
-                        }
+                        used[cand.Index] = true;
                     }
                 }
             }
 
             bool layerSaysExt = a.Layer.Contains("EXT", StringComparison.OrdinalIgnoreCase);
             bool layerSaysInt = a.Layer.Contains("INT", StringComparison.OrdinalIgnoreCase);
-            const double perimTol = 0.6;
+            // Account for collapsed double-line wall half-thickness so exterior wall centerlines match the perimeter
+            double perimTol = Math.Max(0.6, (thickIn / 12.0) * 0.65 + 0.15);
             // Require BOTH endpoints on the same perimeter edge so interior partitions touching the perimeter stay internal
             bool onPerimeter =
                 (s.X <= wallMinX + perimTol && e.X <= wallMinX + perimTol) ||
@@ -619,7 +645,7 @@ public static class AutoCadPlanParser
                 (s.Y <= wallMinY + perimTol && e.Y <= wallMinY + perimTol) ||
                 (s.Y >= wallMaxY - perimTol && e.Y >= wallMaxY - perimTol);
 
-            bool isExterior = layerSaysExt || (!layerSaysInt && (onPerimeter || thickIn >= 7.5));
+            bool isExterior = layerSaysExt || (!layerSaysInt && onPerimeter);
 
             double rawThickIn = thickIn > 0 ? thickIn : (isExterior ? extThick : intThick);
             double exactThickIn = RoundToQuarterInch(rawThickIn);
@@ -643,6 +669,135 @@ public static class AutoCadPlanParser
             wallIdx++;
         }
 
+        return walls;
+    }
+
+    /// <summary>
+    /// Removes short perpendicular door-jamb / wall-thickness end-cap stubs left behind when
+    /// double-line CAD walls are collapsed into single solid centerlines.
+    /// </summary>
+    private static List<ExtractedWall> RemoveWallThicknessEndCaps(List<ExtractedWall> input)
+    {
+        var result = new List<ExtractedWall>(input.Count);
+        foreach (var candidate in input)
+        {
+            double len = GeometryValidator.Distance(candidate.StartFt, candidate.EndFt);
+            if (len > 2.25)
+            {
+                result.Add(candidate);
+                continue;
+            }
+
+            double cdx = candidate.EndFt.X - candidate.StartFt.X;
+            double cdy = candidate.EndFt.Y - candidate.StartFt.Y;
+            var mid = new Point2D((candidate.StartFt.X + candidate.EndFt.X) * 0.5, (candidate.StartFt.Y + candidate.EndFt.Y) * 0.5);
+
+            bool isEndCap = false;
+            foreach (var other in input)
+            {
+                if (ReferenceEquals(other, candidate)) continue;
+                double oLen = GeometryValidator.Distance(other.StartFt, other.EndFt);
+                if (oLen < Math.Max(3.0, len * 2.0)) continue;
+
+                double odx = other.EndFt.X - other.StartFt.X;
+                double ody = other.EndFt.Y - other.StartFt.Y;
+                double dot = Math.Abs((cdx * odx + cdy * ody) / Math.Max(1e-6, len * oLen));
+                if (dot > 0.25) continue;
+
+                double maxBandFt = Math.Max(1.0, (other.ThicknessIn / 12.0) * 0.65 + 0.35);
+                if (len <= (other.ThicknessIn / 12.0) + 0.45)
+                {
+                    var dMid = GeometryValidator.PointToSegmentDistance(mid, other.StartFt, other.EndFt, out _);
+                    var dS = GeometryValidator.PointToSegmentDistance(candidate.StartFt, other.StartFt, other.EndFt, out _);
+                    var dE = GeometryValidator.PointToSegmentDistance(candidate.EndFt, other.StartFt, other.EndFt, out _);
+                    if (dMid <= maxBandFt && (dS <= maxBandFt || dE <= maxBandFt))
+                    {
+                        isEndCap = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!isEndCap)
+                result.Add(candidate);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Consolidates any surviving closely-spaced parallel dual walls (&lt; maxCenterDistFt apart with overlap)
+    /// into a single solid wall centerline so there are never dual/overlapping walls in the model.
+    /// </summary>
+    private static List<ExtractedWall> ConsolidateNearbyParallelWalls(List<ExtractedWall> input, double maxCenterDistFt = 1.85)
+    {
+        var walls = input
+            .OrderByDescending(w => GeometryValidator.Distance(w.StartFt, w.EndFt))
+            .ToList();
+
+        bool merged = true;
+        while (merged)
+        {
+            merged = false;
+            for (int i = 0; i < walls.Count; i++)
+            {
+                var w1 = walls[i];
+                double dx1 = w1.EndFt.X - w1.StartFt.X, dy1 = w1.EndFt.Y - w1.StartFt.Y;
+                double len1 = Math.Sqrt(dx1 * dx1 + dy1 * dy1);
+                if (len1 < 0.5) continue;
+                double ux = dx1 / len1, uy = dy1 / len1;
+                double nx = -uy, ny = ux;
+
+                for (int j = i + 1; j < walls.Count; j++)
+                {
+                    var w2 = walls[j];
+                    if (!AreParallelAndOverlapping(w1.StartFt, w1.EndFt, w2.StartFt, w2.EndFt, out var perpDistFt))
+                        continue;
+                    if (perpDistFt >= maxCenterDistFt)
+                        continue;
+
+                    double p1 = (w2.StartFt.X - w1.StartFt.X) * ux + (w2.StartFt.Y - w1.StartFt.Y) * uy;
+                    double p2 = (w2.EndFt.X - w1.StartFt.X) * ux + (w2.EndFt.Y - w1.StartFt.Y) * uy;
+                    double minP = Math.Min(p1, p2), maxP = Math.Max(p1, p2);
+                    double overlap = Math.Min(len1, maxP) - Math.Max(0.0, minP);
+                    double len2 = GeometryValidator.Distance(w2.StartFt, w2.EndFt);
+                    if (overlap < Math.Min(1.5, Math.Min(len1, len2) * 0.5))
+                        continue;
+
+                    bool isExt = string.Equals(w1.Kind, "external", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(w2.Kind, "external", StringComparison.OrdinalIgnoreCase);
+                    double signedOffset = (w2.StartFt.X - w1.StartFt.X) * nx + (w2.StartFt.Y - w1.StartFt.Y) * ny;
+                    // Average centerline only if both represent similar-length paired faces; otherwise keep dominant centerline
+                    double shift = (len2 >= len1 * 0.55 && perpDistFt >= 0.35) ? 0.5 * signedOffset : 0.0;
+                    double newMinT = Math.Min(0.0, minP);
+                    double newMaxT = Math.Max(len1, maxP);
+                    var newStart = new Point2D(
+                        Math.Round(w1.StartFt.X + newMinT * ux + shift * nx, 3),
+                        Math.Round(w1.StartFt.Y + newMinT * uy + shift * ny, 3));
+                    var newEnd = new Point2D(
+                        Math.Round(w1.StartFt.X + newMaxT * ux + shift * nx, 3),
+                        Math.Round(w1.StartFt.Y + newMaxT * uy + shift * ny, 3));
+
+                    double mergedThick = perpDistFt >= 0.35 && len2 >= len1 * 0.55
+                        ? RoundToQuarterInch(Math.Max(Math.Max(w1.ThicknessIn, w2.ThicknessIn), perpDistFt * 12.0))
+                        : RoundToQuarterInch(Math.Max(w1.ThicknessIn, w2.ThicknessIn));
+
+                    walls[i] = w1 with
+                    {
+                        StartFt = newStart,
+                        EndFt = newEnd,
+                        ThicknessIn = mergedThick,
+                        Kind = isExt ? "external" : "internal",
+                        BfCode = isExt ? "BF-EXT-9IN" : "BF-INT-4.5IN",
+                        IsStructural = w1.IsStructural || w2.IsStructural || isExt,
+                        WallType = $"BF-CAD-{mergedThick:0.##}IN"
+                    };
+                    walls.RemoveAt(j);
+                    merged = true;
+                    break;
+                }
+                if (merged) break;
+            }
+        }
         return walls;
     }
 
@@ -726,6 +881,12 @@ public static class AutoCadPlanParser
 
                     bool isExt = string.Equals(w1.Kind, "external", StringComparison.OrdinalIgnoreCase) ||
                                  string.Equals(w2.Kind, "external", StringComparison.OrdinalIgnoreCase);
+
+                    // Only bridge large gaps (> 4.5 ft) when an opening/door/window is actually inside them,
+                    // so we never create false openings across courtyards or side-by-side plan spaces.
+                    if (gap > 4.5 && !gapAlreadyHasOpening)
+                        continue;
+
                     var extTemplate = string.Equals(w1.Kind, "external", StringComparison.OrdinalIgnoreCase) ? w1 : w2;
                     double bridgedThick = RoundToQuarterInch(Math.Max(w1.ThicknessIn, w2.ThicknessIn));
                     var bridged = w1 with
@@ -770,12 +931,14 @@ public static class AutoCadPlanParser
 
                     if (!gapAlreadyHasOpening)
                     {
-                        var widthIn = Math.Round(gap * 12.0, 1);
+                        // Classify doorway-sized gaps (1.75–4.5 ft) strictly as Door openings (D1 exterior / D2 interior)
+                        var widthIn = Math.Round(Math.Clamp(gap * 12.0, 28.0, 48.0), 1);
+                        var doorCode = isExt ? "D1" : "D2";
                         extraction.Openings.Add(new ExtractedOpening(
-                            $"OP-{openIdx:00}", "OPENING", "opening", $"OP{openIdx:00}", survivingId,
-                            center, widthIn, 84.0, 0.0, 84.0, null, 0.88,
-                            $"Visible wall opening gap ({gap:0.##} ft) between {w1.BfId} and {deletedId}"));
-                        openIdx++;
+                            $"DR-{doorIdx:00}", doorCode, "door", $"D{doorIdx:00}", survivingId,
+                            center, widthIn, 84.0, 0.0, 84.0, "inward", 0.90,
+                            $"Doorway gap ({gap:0.##} ft) bridged in solid wall between {w1.BfId} and {deletedId}"));
+                        doorIdx++;
                     }
 
                     mergedAny = true;
@@ -864,53 +1027,262 @@ public static class AutoCadPlanParser
         kind.Equals("door", StringComparison.OrdinalIgnoreCase) ? 0 :
         kind.Equals("window", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
 
-    public static byte[] RenderCadPreviewPng(FloorExtraction extraction)
+    /// <summary>
+    /// Detects side-by-side floor plans in a single CAD sheet separated by a clear empty vertical band (&gt;= 4 ft).
+    /// Returns plans ordered as: Right plan (Level 1), Left plan (Level 2), matching multi-storey stacking.
+    /// </summary>
+    public static List<(string SuggestedName, int LevelIndex, ParsedCadDrawing Drawing)> SplitSideBySidePlans(ParsedCadDrawing cad)
+    {
+        var wallLines = cad.Lines
+            .Where(l => IsWallLayer(l.Layer) && GeometryValidator.Distance(l.StartFt, l.EndFt) >= 1.0)
+            .ToList();
+        if (wallLines.Count < 8)
+            return [("Level 1", 0, cad)];
+
+        double minX = wallLines.Min(l => Math.Min(l.StartFt.X, l.EndFt.X));
+        double maxX = wallLines.Max(l => Math.Max(l.StartFt.X, l.EndFt.X));
+        double totalW = maxX - minX;
+        if (totalW < 28.0)
+            return [("Level 1", 0, cad)];
+
+        // Build X-occupancy histogram (0.5 ft bins) across wall segments
+        const double binFt = 0.5;
+        int bins = (int)Math.Ceiling(totalW / binFt) + 1;
+        var occupied = new bool[bins];
+        foreach (var l in wallLines)
+        {
+            int b0 = Math.Clamp((int)Math.Floor((Math.Min(l.StartFt.X, l.EndFt.X) - minX) / binFt), 0, bins - 1);
+            int b1 = Math.Clamp((int)Math.Floor((Math.Max(l.StartFt.X, l.EndFt.X) - minX) / binFt), 0, bins - 1);
+            for (int b = b0; b <= b1; b++) occupied[b] = true;
+        }
+
+        // Find the widest empty vertical band strictly inside the drawing (leaving >= 10 ft on both sides)
+        int bestStart = -1, bestLen = 0;
+        int curStart = -1;
+        int marginBins = (int)Math.Ceiling(10.0 / binFt);
+        for (int b = marginBins; b < bins - marginBins; b++)
+        {
+            if (!occupied[b])
+            {
+                if (curStart < 0) curStart = b;
+                int len = b - curStart + 1;
+                if (len > bestLen) { bestLen = len; bestStart = curStart; }
+            }
+            else
+            {
+                curStart = -1;
+            }
+        }
+
+        if (bestLen * binFt < 4.0)
+            return [("Level 1", 0, cad)];
+
+        double splitX = minX + (bestStart + bestLen * 0.5) * binFt;
+
+        ParsedCadDrawing FilterByX(bool isRight)
+        {
+            bool Keep(double x) => isRight ? x >= splitX : x < splitX;
+            var sub = new ParsedCadDrawing
+            {
+                SourceFormat = cad.SourceFormat,
+                Lines = cad.Lines.Where(l => Keep((l.StartFt.X + l.EndFt.X) * 0.5)).ToList(),
+                Arcs = cad.Arcs.Where(a => Keep(a.CenterFt.X)).ToList(),
+                Inserts = cad.Inserts.Where(i => Keep(i.PositionFt.X)).ToList(),
+                Texts = cad.Texts.Where(t => Keep(t.PositionFt.X)).ToList(),
+                Notes = [.. cad.Notes, isRight ? "Right plan assigned to Level 1 (base)." : "Left plan assigned to Level 2 (stacked over Level 1)."]
+            };
+            return sub;
+        }
+
+        var right = FilterByX(isRight: true);
+        var left = FilterByX(isRight: false);
+        if (right.Lines.Count < 4 || left.Lines.Count < 4)
+            return [("Level 1", 0, cad)];
+
+        // Right plan -> Level 1 (0'-0"), Left plan -> Level 2 (+floorHeightFt)
+        return
+        [
+            ("Level 1", 0, right),
+            ("Level 2", 1, left)
+        ];
+    }
+
+    /// <summary>
+    /// Prefixes all element IDs and internal references (hostWallBfId, columnBfId, etc.)
+    /// with a unique floor tag (e.g. "L1", "L2") so multiple floors never collide in SQLite.
+    /// </summary>
+    public static void ApplyFloorIdPrefix(FloorExtraction extraction, string prefix)
+    {
+        var p = string.IsNullOrWhiteSpace(prefix) ? "F1" : prefix.Trim().TrimEnd('-').ToUpperInvariant();
+        string Map(string id) => id.StartsWith(p + "-", StringComparison.OrdinalIgnoreCase) ? id : $"{p}-{id}";
+
+        extraction.Walls = extraction.Walls.Select(w => w with { BfId = Map(w.BfId) }).ToList();
+        extraction.Columns = extraction.Columns.Select(c => c with { BfId = Map(c.BfId) }).ToList();
+        extraction.Openings = extraction.Openings.Select(o => o with
+        {
+            BfId = Map(o.BfId),
+            HostWallBfId = string.IsNullOrWhiteSpace(o.HostWallBfId) ? o.HostWallBfId : Map(o.HostWallBfId)
+        }).ToList();
+        extraction.Rooms = extraction.Rooms.Select(r => r with { BfId = Map(r.BfId) }).ToList();
+        extraction.Beams = extraction.Beams.Select(b => b with
+        {
+            BfId = Map(b.BfId),
+            StartColumnBfId = string.IsNullOrWhiteSpace(b.StartColumnBfId) ? b.StartColumnBfId : Map(b.StartColumnBfId),
+            EndColumnBfId = string.IsNullOrWhiteSpace(b.EndColumnBfId) ? b.EndColumnBfId : Map(b.EndColumnBfId)
+        }).ToList();
+        extraction.Footings = extraction.Footings.Select(f => f with
+        {
+            BfId = Map(f.BfId),
+            ColumnBfId = string.IsNullOrWhiteSpace(f.ColumnBfId) ? f.ColumnBfId : Map(f.ColumnBfId)
+        }).ToList();
+        extraction.Slabs = extraction.Slabs.Select(s => s with { BfId = Map(s.BfId) }).ToList();
+        extraction.Stairs = extraction.Stairs.Select(s => s with { BfId = Map(s.BfId) }).ToList();
+        extraction.Ceilings = extraction.Ceilings.Select(c => c with { BfId = Map(c.BfId) }).ToList();
+        extraction.Furniture = extraction.Furniture.Select(f => f with { BfId = Map(f.BfId), RoomBfId = string.IsNullOrWhiteSpace(f.RoomBfId) ? f.RoomBfId : Map(f.RoomBfId) }).ToList();
+        extraction.Fixtures = extraction.Fixtures.Select(f => f with { BfId = Map(f.BfId), RoomBfId = string.IsNullOrWhiteSpace(f.RoomBfId) ? f.RoomBfId : Map(f.RoomBfId) }).ToList();
+    }
+
+    private static void UnifyExteriorAndInteriorWallWidths(FloorExtraction extraction, JsonObject? defaults)
+    {
+        var extWalls = extraction.Walls
+            .Where(w => string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase) && w.ThicknessIn > 0)
+            .OrderBy(w => w.ThicknessIn)
+            .ToList();
+
+        double extDefault = defaults?["walls"]?["externalThicknessIn"]?.GetValue<double>() ?? 10.0;
+        double extThick = extWalls.Count > 0
+            ? Math.Round(extWalls[extWalls.Count / 2].ThicknessIn * 2.0) / 2.0 // nearest 0.5"
+            : extDefault;
+        extThick = Math.Clamp(extThick, 3.0, 24.0);
+        // Rule: interior wall thickness is always EXACTLY half of the exterior wall thickness
+        double intThick = Math.Round((extThick * 0.5) * 4.0) / 4.0;
+
+        for (int i = 0; i < extraction.Walls.Count; i++)
+        {
+            var w = extraction.Walls[i];
+            bool isExt = string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase);
+            double target = isExt ? extThick : intThick;
+            extraction.Walls[i] = w with
+            {
+                ThicknessIn = target,
+                WallType = $"BF-CAD-{target:0.##}IN",
+                BfCode = isExt ? "BF-EXT-9IN" : "BF-INT-4.5IN"
+            };
+        }
+    }
+
+    private static void EnforceExteriorOnlyWindows(FloorExtraction extraction)
+    {
+        var extWalls = extraction.Walls
+            .Where(w => string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (extWalls.Count == 0) return;
+
+        var extIds = extWalls.Select(w => w.BfId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var kept = new List<ExtractedOpening>(extraction.Openings.Count);
+        foreach (var op in extraction.Openings)
+        {
+            if (!op.Kind.Equals("window", StringComparison.OrdinalIgnoreCase))
+            {
+                kept.Add(op);
+                continue;
+            }
+            if (extIds.Contains(op.HostWallBfId))
+            {
+                kept.Add(op);
+                continue;
+            }
+            // Try reassigning to nearest exterior wall within 2.5 ft; otherwise drop interior window
+            var nearestExt = FindClosestWall(op.CenterFt, extWalls, 2.5);
+            if (nearestExt is not null)
+            {
+                kept.Add(op with { HostWallBfId = nearestExt.BfId, CenterFt = ProjectOntoWall(op.CenterFt, nearestExt) });
+            }
+        }
+        extraction.Openings = kept;
+    }
+
+    public static byte[] RenderCadPreviewPng(FloorExtraction extraction, ParsedCadDrawing? rawCad = null, double originXFt = 0, double originYFt = 0)
     {
         int w = Math.Clamp(extraction.ImageBoundsPx.Width, 640, 2000);
         int h = Math.Clamp(extraction.ImageBoundsPx.Height, 480, 1600);
         double pxPerFt = extraction.Scale.PixelsPerFoot > 0 ? extraction.Scale.PixelsPerFoot : 24.0;
         const int pad = 60;
 
-        // RGBA buffer (white background)
+        // Crisp architectural drafting white background so imported AutoCAD drawing is unmistakably visible
         var pixels = new byte[w * h * 4];
         for (int i = 0; i < pixels.Length; i += 4)
         {
-            pixels[i] = 250; pixels[i + 1] = 250; pixels[i + 2] = 252; pixels[i + 3] = 255;
+            pixels[i] = 252; pixels[i + 1] = 253; pixels[i + 2] = 255; pixels[i + 3] = 255;
         }
 
-        // Draw walls (dark charcoal, thick)
-        foreach (var wall in extraction.Walls)
+        // Draw high-contrast ORIGINAL AutoCAD linework & arcs directly underneath Revit walls
+        if (rawCad is not null)
         {
-            int x1 = (int)Math.Round(pad + wall.StartFt.X * pxPerFt);
-            int y1 = (int)Math.Round(pad + wall.StartFt.Y * pxPerFt);
-            int x2 = (int)Math.Round(pad + wall.EndFt.X * pxPerFt);
-            int y2 = (int)Math.Round(pad + wall.EndFt.Y * pxPerFt);
-            DrawLineThick(pixels, w, h, x1, y1, x2, y2, wall.Kind == "external" ? 3 : 2, 24, 34, 48);
-        }
-
-        // Draw openings (doors green, windows blue, openings amber)
-        foreach (var op in extraction.Openings)
-        {
-            int cx = (int)Math.Round(pad + op.CenterFt.X * pxPerFt);
-            int cy = (int)Math.Round(pad + op.CenterFt.Y * pxPerFt);
-            var (r, g, b) = op.Kind switch
+            foreach (var l in rawCad.Lines)
             {
-                "door" => ((byte)22, (byte)163, (byte)74),
-                "window" => ((byte)2, (byte)132, (byte)199),
-                _ => ((byte)217, (byte)119, (byte)6)
-            };
-            FillRect(pixels, w, h, cx - 5, cy - 5, 10, 10, r, g, b);
-        }
+                if (IsAnnotationLayer(l.Layer)) continue;
+                int x1 = (int)Math.Round(pad + (l.StartFt.X - originXFt) * pxPerFt);
+                int y1 = (int)Math.Round(pad + (l.StartFt.Y - originYFt) * pxPerFt);
+                int x2 = (int)Math.Round(pad + (l.EndFt.X - originXFt) * pxPerFt);
+                int y2 = (int)Math.Round(pad + (l.EndFt.Y - originYFt) * pxPerFt);
+                bool isWall = IsWallLayer(l.Layer);
+                bool isWin = IsWindowLayer(l.Layer);
+                var (r, g, b) = isWall
+                    ? ((byte)55, (byte)85, (byte)130)      // crisp blueprint blue for CAD walls
+                    : isWin
+                        ? ((byte)14, (byte)116, (byte)144) // teal for CAD windows
+                        : ((byte)148, (byte)163, (byte)184); // subtle slate for CAD furniture/stairs/detail
+                DrawLineThick(pixels, w, h, x1, y1, x2, y2, 0, r, g, b);
+            }
 
-        // Draw columns (red squares)
-        foreach (var col in extraction.Columns)
+            foreach (var arc in rawCad.Arcs)
+            {
+                if (IsAnnotationLayer(arc.Layer)) continue;
+                DrawArcThin(pixels, w, h,
+                    pad + (arc.CenterFt.X - originXFt) * pxPerFt,
+                    pad + (arc.CenterFt.Y - originYFt) * pxPerFt,
+                    arc.RadiusFt * pxPerFt,
+                    arc.StartAngleDeg, arc.EndAngleDeg,
+                    90, 145, 110);
+            }
+        }
+        else
         {
-            int cx = (int)Math.Round(pad + col.CenterFt.X * pxPerFt);
-            int cy = (int)Math.Round(pad + col.CenterFt.Y * pxPerFt);
-            FillRect(pixels, w, h, cx - 4, cy - 4, 8, 8, 220, 38, 38);
+            // Fallback preview when no raw CAD lines are supplied
+            foreach (var wall in extraction.Walls)
+            {
+                int x1 = (int)Math.Round(pad + wall.StartFt.X * pxPerFt);
+                int y1 = (int)Math.Round(pad + wall.StartFt.Y * pxPerFt);
+                int x2 = (int)Math.Round(pad + wall.EndFt.X * pxPerFt);
+                int y2 = (int)Math.Round(pad + wall.EndFt.Y * pxPerFt);
+                DrawLineThick(pixels, w, h, x1, y1, x2, y2, 1, 90, 115, 150);
+            }
         }
 
         return EncodeRgbaPng(pixels, w, h);
+    }
+
+    private static void DrawArcThin(byte[] px, int w, int h, double cx, double cy, double r, double a1Deg, double a2Deg, byte cr, byte cg, byte cb)
+    {
+        if (r < 2 || r > 800) return;
+        double start = a1Deg * Math.PI / 180.0;
+        double end = a2Deg * Math.PI / 180.0;
+        double sweep = end - start;
+        if (sweep <= 0) sweep += Math.PI * 2.0;
+        if (sweep > Math.PI * 2.0) sweep = Math.PI * 2.0;
+        int steps = Math.Clamp((int)Math.Ceiling(r * sweep), 8, 120);
+        for (int i = 0; i <= steps; i++)
+        {
+            double ang = start + sweep * i / steps;
+            int x = (int)Math.Round(cx + Math.Cos(ang) * r);
+            int y = (int)Math.Round(cy + Math.Sin(ang) * r);
+            if ((uint)x < (uint)w && (uint)y < (uint)h)
+            {
+                int idx = (y * w + x) * 4;
+                px[idx] = cr; px[idx + 1] = cg; px[idx + 2] = cb; px[idx + 3] = 255;
+            }
+        }
     }
 
     private static byte[] EncodeRgbaPng(byte[] rgba, int width, int height)
