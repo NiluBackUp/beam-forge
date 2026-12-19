@@ -1,0 +1,111 @@
+{
+  "schemaVersion": "1.0",
+  "floorName": "First Floor",
+  "scale": {
+    "text": "1/4\" = 1'-0\"",
+    "pixelsPerFoot": 24.0,
+    "overallWidthFt": 36.0,
+    "overallDepthFt": 28.0,
+    "confidence": 0.96,
+    "evidence": "Title note: FIRST FLOOR PLAN SCALE: 1/4\" = 1'-0\"; OVERALL WIDTH: 36'-0\""
+  },
+  "constructionSystem": {
+    "system": "wood-frame",
+    "wallNotes": [
+      "EXTERIOR 2x6 @ 16\" OC WITH VINYL SIDING",
+      "INTERIOR 2x4 @ 16\" OC"
+    ],
+    "confidence": 0.95,
+    "evidence": "Plan construction notes specify 2x6 exterior framing with vinyl siding and 2x4 interior partitions."
+  },
+  "units": "decimal-feet",
+  "imageBoundsPx": { "width": 1440, "height": 1040 },
+  "grids": [
+    { "id": "GR-A", "label": "A", "axis": "X", "positionFt": 0.0, "confidence": 0.95, "evidence": "West exterior wall line" },
+    { "id": "GR-B", "label": "B", "axis": "X", "positionFt": 14.0, "confidence": 0.93, "evidence": "Family / Dining partition" },
+    { "id": "GR-C", "label": "C", "axis": "X", "positionFt": 24.0, "confidence": 0.95, "evidence": "Living / Garage separation wall" },
+    { "id": "GR-D", "label": "D", "axis": "X", "positionFt": 36.0, "confidence": 0.95, "evidence": "East exterior wall line (36'-0\")" },
+    { "id": "GR-1", "label": "1", "axis": "Y", "positionFt": 0.0, "confidence": 0.95, "evidence": "North exterior wall line" },
+    { "id": "GR-2", "label": "2", "axis": "Y", "positionFt": 16.0, "confidence": 0.93, "evidence": "Main corridor / bedroom wall" },
+    { "id": "GR-3", "label": "3", "axis": "Y", "positionFt": 28.0, "confidence": 0.95, "evidence": "South exterior wall line" }
+  ],
+  "walls": [
+    { "bfId": "WL-EXT-N", "bfCode": "BF-EXT-9IN", "kind": "external", "startFt": { "x": 0, "y": 0 }, "endFt": { "x": 36, "y": 0 }, "thicknessIn": 9.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-EXT-9IN", "confidence": 0.96, "evidence": "North exterior 2x6 wall (36'-0\")" },
+    { "bfId": "WL-EXT-E", "bfCode": "BF-EXT-9IN", "kind": "external", "startFt": { "x": 36, "y": 0 }, "endFt": { "x": 36, "y": 28 }, "thicknessIn": 9.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-EXT-9IN", "confidence": 0.96, "evidence": "East exterior garage wall" },
+    { "bfId": "WL-EXT-S", "bfCode": "BF-EXT-9IN", "kind": "external", "startFt": { "x": 36, "y": 28 }, "endFt": { "x": 0, "y": 28 }, "thicknessIn": 9.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-EXT-9IN", "confidence": 0.96, "evidence": "South exterior entry/porch/garage wall" },
+    { "bfId": "WL-EXT-W", "bfCode": "BF-EXT-9IN", "kind": "external", "startFt": { "x": 0, "y": 28 }, "endFt": { "x": 0, "y": 0 }, "thicknessIn": 9.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-EXT-9IN", "confidence": 0.96, "evidence": "West exterior 2x6 wall" },
+    { "bfId": "WL-INT-1", "bfCode": "BF-INT-4.5IN", "kind": "internal", "startFt": { "x": 14, "y": 0 }, "endFt": { "x": 14, "y": 16 }, "thicknessIn": 4.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-INT-4.5IN", "confidence": 0.93, "evidence": "Family/Dining-Kitchen 2x4 partition" },
+    { "bfId": "WL-INT-2", "bfCode": "BF-STR-9IN", "kind": "structural", "startFt": { "x": 24, "y": 0 }, "endFt": { "x": 24, "y": 28 }, "thicknessIn": 9.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-STR-9IN", "confidence": 0.95, "evidence": "Garage fire-separation bearing wall" },
+    { "bfId": "WL-INT-3", "bfCode": "BF-INT-4.5IN", "kind": "internal", "startFt": { "x": 0, "y": 16 }, "endFt": { "x": 24, "y": 16 }, "thicknessIn": 4.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-INT-4.5IN", "confidence": 0.94, "evidence": "North/South zone 2x4 partition" },
+    { "bfId": "WL-INT-4", "bfCode": "BF-INT-4.5IN", "kind": "internal", "startFt": { "x": 10, "y": 16 }, "endFt": { "x": 10, "y": 28 }, "thicknessIn": 4.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-INT-4.5IN", "confidence": 0.92, "evidence": "Bedroom/Bath 2x4 wall" },
+    { "bfId": "WL-INT-5", "bfCode": "BF-INT-4.5IN", "kind": "internal", "startFt": { "x": 18, "y": 16 }, "endFt": { "x": 18, "y": 28 }, "thicknessIn": 4.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-INT-4.5IN", "confidence": 0.92, "evidence": "Bath/Entry 2x4 wall" }
+  ],
+  "openings": [
+    { "bfId": "DR-01", "bfCode": "D1", "kind": "door", "tag": "01", "hostWallBfId": "WL-EXT-S", "centerFt": { "x": 20.5, "y": 28 }, "widthIn": 36, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "inward", "confidence": 0.95, "evidence": "Door tag 01 at Entry from Porch" },
+    { "bfId": "DR-02", "bfCode": "D3", "kind": "door", "tag": "02", "hostWallBfId": "WL-INT-3", "centerFt": { "x": 14.2, "y": 16 }, "widthIn": 27, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "inward", "confidence": 0.91, "evidence": "Door tag 02 to Bath" },
+    { "bfId": "DR-03", "bfCode": "D2", "kind": "door", "tag": "03", "hostWallBfId": "WL-INT-4", "centerFt": { "x": 10, "y": 20 }, "widthIn": 30, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "inward", "confidence": 0.92, "evidence": "Door tag 03 to Bedroom" },
+    { "bfId": "DR-04", "bfCode": "D2", "kind": "door", "tag": "04", "hostWallBfId": "WL-INT-5", "centerFt": { "x": 18, "y": 19.5 }, "widthIn": 30, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "inward", "confidence": 0.91, "evidence": "Door tag 04 at Entry/Hall" },
+    { "bfId": "DR-05", "bfCode": "D2", "kind": "door", "tag": "05", "hostWallBfId": "WL-INT-1", "centerFt": { "x": 14, "y": 11 }, "widthIn": 30, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "inward", "confidence": 0.92, "evidence": "Door tag 05 between Family & Kitchen" },
+    { "bfId": "DR-06", "bfCode": "D2", "kind": "door", "tag": "06", "hostWallBfId": "WL-INT-2", "centerFt": { "x": 24, "y": 18 }, "widthIn": 30, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "inward", "confidence": 0.93, "evidence": "Door tag 06 between House and 1-Car Garage" },
+    { "bfId": "DR-07", "bfCode": "D1", "kind": "door", "tag": "07", "hostWallBfId": "WL-EXT-N", "centerFt": { "x": 8, "y": 0 }, "widthIn": 36, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "outward", "confidence": 0.94, "evidence": "Door tag 07 opening onto Deck" },
+    { "bfId": "DR-08", "bfCode": "D-GAR", "kind": "door", "tag": "08", "hostWallBfId": "WL-EXT-S", "centerFt": { "x": 30, "y": 28 }, "widthIn": 108, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "overhead", "confidence": 0.95, "evidence": "Door tag 08 1-Car Garage overhead door" },
+    { "bfId": "DR-19", "bfCode": "D2", "kind": "door", "tag": "19", "hostWallBfId": "WL-INT-2", "centerFt": { "x": 24, "y": 8 }, "widthIn": 30, "heightIn": 84, "sillIn": 0, "lintelIn": 84, "swingDirection": "inward", "confidence": 0.90, "evidence": "Door tag 19 garage service/storage door" },
+    { "bfId": "WN-01", "bfCode": "W1", "kind": "window", "tag": "W1", "hostWallBfId": "WL-EXT-W", "centerFt": { "x": 0, "y": 8 }, "widthIn": 48, "heightIn": 48, "sillIn": 36, "lintelIn": 84, "confidence": 0.93, "evidence": "Family Room West Window W1" },
+    { "bfId": "WN-02", "bfCode": "W2", "kind": "window", "tag": "W2", "hostWallBfId": "WL-EXT-S", "centerFt": { "x": 5, "y": 28 }, "widthIn": 36, "heightIn": 48, "sillIn": 36, "lintelIn": 84, "confidence": 0.93, "evidence": "Bedroom South Window W2" },
+    { "bfId": "WN-03", "bfCode": "W3", "kind": "window", "tag": "W3", "hostWallBfId": "WL-EXT-S", "centerFt": { "x": 14, "y": 28 }, "widthIn": 24, "heightIn": 24, "sillIn": 60, "lintelIn": 84, "confidence": 0.92, "evidence": "Bath high ventilator window W3 (sill 5'-0\")" }
+  ],
+  "rooms": [
+    { "bfId": "RM-FAM", "bfCode": "ROOM", "name": "FAMILY ROOM", "roomType": "living", "polygonFt": [{ "x": 0, "y": 0 }, { "x": 14, "y": 0 }, { "x": 14, "y": 16 }, { "x": 0, "y": 16 }], "centerFt": { "x": 7, "y": 8 }, "ceilingHeightFt": 9.0, "confidence": 0.95, "evidence": "Label FAMILY ROOM" },
+    { "bfId": "RM-DIN", "bfCode": "ROOM", "name": "DINING ROOM", "roomType": "dining", "polygonFt": [{ "x": 14, "y": 0 }, { "x": 24, "y": 0 }, { "x": 24, "y": 8 }, { "x": 14, "y": 8 }], "centerFt": { "x": 19, "y": 4 }, "ceilingHeightFt": 9.0, "confidence": 0.94, "evidence": "Label DINING ROOM" },
+    { "bfId": "RM-KIT", "bfCode": "ROOM", "name": "KITCHEN", "roomType": "kitchen", "polygonFt": [{ "x": 14, "y": 8 }, { "x": 24, "y": 8 }, { "x": 24, "y": 16 }, { "x": 14, "y": 16 }], "centerFt": { "x": 19, "y": 12 }, "ceilingHeightFt": 9.0, "confidence": 0.94, "evidence": "Label KITCHEN" },
+    { "bfId": "RM-DECK", "bfCode": "ROOM", "name": "DECK", "roomType": "deck", "polygonFt": [{ "x": 0, "y": -8 }, { "x": 16, "y": -8 }, { "x": 16, "y": 0 }, { "x": 0, "y": 0 }], "centerFt": { "x": 8, "y": -4 }, "ceilingHeightFt": 9.0, "confidence": 0.94, "evidence": "Label DECK" },
+    { "bfId": "RM-BED", "bfCode": "ROOM", "name": "BEDROOM", "roomType": "bedrooms", "polygonFt": [{ "x": 0, "y": 16 }, { "x": 10, "y": 16 }, { "x": 10, "y": 28 }, { "x": 0, "y": 28 }], "centerFt": { "x": 5, "y": 22 }, "ceilingHeightFt": 9.0, "confidence": 0.94, "evidence": "Label BEDROOM" },
+    { "bfId": "RM-BATH", "bfCode": "ROOM", "name": "BATH", "roomType": "bath", "polygonFt": [{ "x": 10, "y": 16 }, { "x": 18, "y": 16 }, { "x": 18, "y": 28 }, { "x": 10, "y": 28 }], "centerFt": { "x": 14, "y": 22 }, "ceilingHeightFt": 9.0, "confidence": 0.94, "evidence": "Label BATH" },
+    { "bfId": "RM-ENT", "bfCode": "ROOM", "name": "ENTRY", "roomType": "entry", "polygonFt": [{ "x": 18, "y": 16 }, { "x": 24, "y": 16 }, { "x": 24, "y": 28 }, { "x": 18, "y": 28 }], "centerFt": { "x": 21, "y": 22 }, "ceilingHeightFt": 9.0, "confidence": 0.93, "evidence": "Label ENTRY" },
+    { "bfId": "RM-PRCH", "bfCode": "ROOM", "name": "PORCH", "roomType": "porch", "polygonFt": [{ "x": 12, "y": 28 }, { "x": 24, "y": 28 }, { "x": 24, "y": 33 }, { "x": 12, "y": 33 }], "centerFt": { "x": 18, "y": 30.5 }, "ceilingHeightFt": 9.0, "confidence": 0.93, "evidence": "Label PORCH" },
+    { "bfId": "RM-GAR", "bfCode": "ROOM", "name": "1-CAR GARAGE", "roomType": "garage", "polygonFt": [{ "x": 24, "y": 0 }, { "x": 36, "y": 0 }, { "x": 36, "y": 28 }, { "x": 24, "y": 28 }], "centerFt": { "x": 30, "y": 14 }, "ceilingHeightFt": 10.0, "confidence": 0.95, "evidence": "Label 1-CAR GARAGE" }
+  ],
+  "columns": [
+    { "bfId": "COL-01", "bfCode": "COL", "centerFt": { "x": 0, "y": 0 }, "widthIn": 9, "depthIn": 12, "heightFt": 10.0, "confidence": 0.9, "evidence": "Grid A-1 corner" },
+    { "bfId": "COL-02", "bfCode": "COL", "centerFt": { "x": 24, "y": 0 }, "widthIn": 9, "depthIn": 12, "heightFt": 10.0, "confidence": 0.9, "evidence": "Grid C-1 bearing intersection" },
+    { "bfId": "COL-03", "bfCode": "COL", "centerFt": { "x": 24, "y": 28 }, "widthIn": 9, "depthIn": 12, "heightFt": 10.0, "confidence": 0.9, "evidence": "Grid C-3 bearing intersection" },
+    { "bfId": "COL-04", "bfCode": "COL", "centerFt": { "x": 36, "y": 0 }, "widthIn": 9, "depthIn": 12, "heightFt": 10.0, "confidence": 0.9, "evidence": "Grid D-1 corner" }
+  ],
+  "beams": [
+    { "bfId": "BM-01", "bfCode": "BM", "startFt": { "x": 0, "y": 0 }, "endFt": { "x": 24, "y": 0 }, "widthIn": 9, "depthIn": 12, "startColumnBfId": "COL-01", "endColumnBfId": "COL-02", "confidence": 0.9, "evidence": "North header beam under 5\" slab" },
+    { "bfId": "BM-02", "bfCode": "BM", "startFt": { "x": 24, "y": 0 }, "endFt": { "x": 24, "y": 28 }, "widthIn": 9, "depthIn": 12, "startColumnBfId": "COL-02", "endColumnBfId": "COL-03", "confidence": 0.9, "evidence": "Garage bearing girder under 5\" slab" }
+  ],
+  "footings": [
+    { "bfId": "FTG-01", "bfCode": "FTG", "centerFt": { "x": 0, "y": 0 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "COL-01", "confidence": 0.89, "evidence": "Footing under COL-01" },
+    { "bfId": "FTG-02", "bfCode": "FTG", "centerFt": { "x": 24, "y": 0 }, "lengthIn": 72, "widthIn": 48, "depthIn": 18, "columnBfId": "COL-02", "confidence": 0.89, "evidence": "Footing under COL-02" }
+  ],
+  "slabs": [
+    { "bfId": "SLB-01", "bfCode": "SLB", "kind": "floor", "polygonFt": [{ "x": 0, "y": 0 }, { "x": 36, "y": 0 }, { "x": 36, "y": 28 }, { "x": 0, "y": 28 }], "thicknessIn": 5, "elevationOffsetFt": 0, "confidence": 0.95, "evidence": "First floor main 5\" slab" },
+    { "bfId": "SLB-FND", "bfCode": "SLB-FND", "kind": "foundation", "polygonFt": [{ "x": 0, "y": 0 }, { "x": 36, "y": 0 }, { "x": 36, "y": 28 }, { "x": 0, "y": 28 }], "thicknessIn": 6, "elevationOffsetFt": -4.0, "confidence": 0.9, "evidence": "Foundation slab" }
+  ],
+  "stairs": [
+    { "bfId": "STR-01", "bfCode": "STR", "startFt": { "x": 14.5, "y": 16.5 }, "endFt": { "x": 22.0, "y": 19.5 }, "widthIn": 36, "riserIn": 7.0, "treadIn": 11.0, "riserCount": 17, "direction": "up", "targetFloor": "Second Floor", "confidence": 0.93, "evidence": "Note: UP 17 RISERS" },
+    { "bfId": "STR-02", "bfCode": "STR", "startFt": { "x": 14.5, "y": 19.5 }, "endFt": { "x": 22.0, "y": 19.5 }, "widthIn": 36, "riserIn": 7.0, "treadIn": 11.0, "riserCount": 15, "direction": "down", "targetFloor": "Basement", "confidence": 0.93, "evidence": "Note: DN 15 RISERS TO BASEMENT" }
+  ],
+  "ceilings": [
+    { "bfId": "CLG-01", "bfCode": "CLG", "polygonFt": [{ "x": 0, "y": 0 }, { "x": 24, "y": 0 }, { "x": 24, "y": 28 }, { "x": 0, "y": 28 }], "heightFt": 9.0, "confidence": 0.92, "evidence": "Living area ceiling at 9'-0\"" }
+  ],
+  "furniture": [
+    { "bfId": "FRN-01", "bfCode": "SOFA", "itemType": "sofa", "roomBfId": "RM-FAM", "centerFt": { "x": 4.5, "y": 5.0 }, "rotationDeg": 0, "confidence": 0.88, "evidence": "Family room seating" },
+    { "bfId": "FRN-02", "bfCode": "TABLE", "itemType": "table", "roomBfId": "RM-DIN", "centerFt": { "x": 19.0, "y": 4.0 }, "rotationDeg": 0, "confidence": 0.88, "evidence": "Dining table" },
+    { "bfId": "FRN-03", "bfCode": "BED", "itemType": "bed", "roomBfId": "RM-BED", "centerFt": { "x": 4.5, "y": 22.0 }, "rotationDeg": 90, "confidence": 0.89, "evidence": "Bedroom bed" },
+    { "bfId": "FRN-04", "bfCode": "COUNTER", "itemType": "counter", "roomBfId": "RM-KIT", "centerFt": { "x": 22.0, "y": 11.5 }, "rotationDeg": 90, "confidence": 0.88, "evidence": "Kitchen counter" },
+    { "bfId": "FRN-05", "bfCode": "STOVE", "itemType": "stove", "roomBfId": "RM-KIT", "centerFt": { "x": 22.0, "y": 9.5 }, "rotationDeg": 90, "confidence": 0.87, "evidence": "Kitchen range" }
+  ],
+  "fixtures": [
+    { "bfId": "FIX-01", "bfCode": "WC", "itemType": "water-closet", "roomBfId": "RM-BATH", "centerFt": { "x": 12.0, "y": 25.0 }, "rotationDeg": 0, "confidence": 0.90, "evidence": "Bath water closet" },
+    { "bfId": "FIX-02", "bfCode": "BASIN", "itemType": "wash-basin", "roomBfId": "RM-BATH", "centerFt": { "x": 15.5, "y": 25.0 }, "rotationDeg": 0, "confidence": 0.90, "evidence": "Bath wash basin" },
+    { "bfId": "FIX-03", "bfCode": "SHOWER", "itemType": "shower", "roomBfId": "RM-BATH", "centerFt": { "x": 15.5, "y": 18.5 }, "rotationDeg": 0, "confidence": 0.89, "evidence": "Bath shower stall" }
+  ],
+  "notes": [
+    "SCALE: 1/4\" = 1'-0\"",
+    "OVERALL WIDTH: 36'-0\"",
+    "WALL NOTES: EXTERIOR 2x6 @ 16\" OC WITH VINYL SIDING; INTERIOR 2x4 @ 16\" OC",
+    "STAIRS: UP 17 RISERS / DN 15 RISERS TO BASEMENT"
+  ]
+}
