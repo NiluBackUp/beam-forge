@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beamforge.local/contracts/extraction.schema.json",
+  "title": "Beamforge Floor Plan Extraction Contract",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "floorName",
+    "scale",
+    "constructionSystem",
+    "units",
+    "imageBoundsPx",
+    "walls",
+    "openings",
+    "rooms",
+    "columns",
+    "beams",
+    "footings",
+    "slabs",
+    "stairs",
+    "ceilings",
+    "furniture",
+    "fixtures",
+    "notes"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0" },
+    "floorName": { "type": "string" },
+    "scale": {
+      "type": "object",
+      "required": ["text", "pixelsPerFoot", "confidence"],
+      "properties": {
+        "text": { "type": "string" },
+        "pixelsPerFoot": { "type": "number", "exclusiveMinimum": 0 },
+        "overallWidthFt": { "type": "number" },
+        "overallDepthFt": { "type": "number" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "evidence": { "type": "string" }
+      }
+    },
+    "constructionSystem": {
+      "type": "object",
+      "required": ["system", "wallNotes", "confidence", "evidence"],
+      "properties": {
+        "system": {
+          "type": "string",
+          "enum": ["wood-frame", "masonry", "reinforced-concrete", "steel-frame", "hybrid", "unknown"]
+        },
+        "wallNotes": { "type": "array", "items": { "type": "string" } },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "evidence": { "type": "string" }
+      }
+    },
+    "units": { "type": "string", "enum": ["decimal-feet", "feet-inches"] },
+    "imageBoundsPx": {
+      "type": "object",
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "grids": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "axis", "positionFt", "confidence"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "axis": { "type": "string", "enum": ["X", "Y"] },
+          "positionFt": { "type": "number" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "walls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "kind", "startFt", "endFt", "thicknessIn", "heightFt", "isStructural", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "kind": { "type": "string", "enum": ["external", "internal", "structural"] },
+          "startFt": { "$ref": "#/$defs/point2d" },
+          "endFt": { "$ref": "#/$defs/point2d" },
+          "thicknessIn": { "type": "number", "exclusiveMinimum": 0 },
+          "heightFt": { "type": "number", "exclusiveMinimum": 0 },
+          "isStructural": { "type": "boolean" },
+          "wallType": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "openings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "kind", "hostWallBfId", "centerFt", "widthIn", "heightIn", "sillIn", "lintelIn", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "kind": { "type": "string", "enum": ["door", "window"] },
+          "tag": { "type": "string" },
+          "hostWallBfId": { "type": "string" },
+          "centerFt": { "$ref": "#/$defs/point2d" },
+          "widthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "heightIn": { "type": "number", "exclusiveMinimum": 0 },
+          "sillIn": { "type": "number", "minimum": 0 },
+          "lintelIn": { "type": "number", "exclusiveMinimum": 0 },
+          "swingDirection": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "rooms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "name", "polygonFt", "centerFt", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "name": { "type": "string" },
+          "roomType": { "type": "string" },
+          "polygonFt": { "type": "array", "minItems": 3, "items": { "$ref": "#/$defs/point2d" } },
+          "centerFt": { "$ref": "#/$defs/point2d" },
+          "ceilingHeightFt": { "type": "number", "exclusiveMinimum": 0 },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "centerFt", "widthIn", "depthIn", "heightFt", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "centerFt": { "$ref": "#/$defs/point2d" },
+          "widthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "depthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "heightFt": { "type": "number", "exclusiveMinimum": 0 },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "beams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "startFt", "endFt", "widthIn", "depthIn", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "startFt": { "$ref": "#/$defs/point2d" },
+          "endFt": { "$ref": "#/$defs/point2d" },
+          "widthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "depthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "startColumnBfId": { "type": "string" },
+          "endColumnBfId": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "footings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "centerFt", "lengthIn", "widthIn", "depthIn", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "centerFt": { "$ref": "#/$defs/point2d" },
+          "lengthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "widthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "depthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "columnBfId": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "slabs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "kind", "polygonFt", "thicknessIn", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "kind": { "type": "string", "enum": ["floor", "foundation", "deck", "porch", "garage"] },
+          "polygonFt": { "type": "array", "minItems": 3, "items": { "$ref": "#/$defs/point2d" } },
+          "thicknessIn": { "type": "number", "exclusiveMinimum": 0 },
+          "elevationOffsetFt": { "type": "number" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "stairs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "startFt", "endFt", "widthIn", "riserIn", "treadIn", "riserCount", "direction", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "startFt": { "$ref": "#/$defs/point2d" },
+          "endFt": { "$ref": "#/$defs/point2d" },
+          "widthIn": { "type": "number", "exclusiveMinimum": 0 },
+          "riserIn": { "type": "number", "exclusiveMinimum": 0 },
+          "treadIn": { "type": "number", "exclusiveMinimum": 0 },
+          "riserCount": { "type": "integer", "minimum": 1 },
+          "direction": { "type": "string", "enum": ["up", "down"] },
+          "targetFloor": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "ceilings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["bfId", "bfCode", "polygonFt", "heightFt", "confidence", "evidence"],
+        "properties": {
+          "bfId": { "type": "string" },
+          "bfCode": { "type": "string" },
+          "polygonFt": { "type": "array", "minItems": 3, "items": { "$ref": "#/$defs/point2d" } },
+          "heightFt": { "type": "number", "exclusiveMinimum": 0 },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "furniture": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/placedItem" }
+    },
+    "fixtures": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/placedItem" }
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "point2d": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "placedItem": {
+      "type": "object",
+      "required": ["bfId", "bfCode", "itemType", "roomBfId", "centerFt", "rotationDeg", "confidence", "evidence"],
+      "properties": {
+        "bfId": { "type": "string" },
+        "bfCode": { "type": "string" },
+        "itemType": { "type": "string" },
+        "roomBfId": { "type": "string" },
+        "centerFt": { "$ref": "#/$defs/point2d" },
+        "rotationDeg": { "type": "number" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "evidence": { "type": "string" }
+      }
+    }
+  }
+}

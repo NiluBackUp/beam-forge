@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beamforge.local/contracts/bridge-job.schema.json",
+  "title": "Beamforge Revit Bridge Job Contract",
+  "type": "object",
+  "required": [
+    "jobId",
+    "action",
+    "projectId",
+    "floorId",
+    "floorName",
+    "levelElevationFt",
+    "floorHeightFt",
+    "units",
+    "elements"
+  ],
+  "properties": {
+    "jobId": { "type": "string" },
+    "action": {
+      "type": "string",
+      "enum": ["build_floor", "update_elements", "delete_elements", "sync_elements"]
+    },
+    "projectId": { "type": "string" },
+    "floorId": { "type": "string" },
+    "floorName": { "type": "string" },
+    "levelElevationFt": { "type": "number" },
+    "floorHeightFt": { "type": "number" },
+    "ceilingHeightFt": { "type": ["number", "null"] },
+    "templatePath": { "type": ["string", "null"] },
+    "dynPath": { "type": ["string", "null"] },
+    "units": { "type": "string", "const": "feet-inches" },
+    "transactionOrder": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "ceilings", "rooms", "furniture"]
+      }
+    },
+    "elements": {
+      "type": "array",
+      "items": { "$ref": "element.schema.json" }
+    }
+  }
+}

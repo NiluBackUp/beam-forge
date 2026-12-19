@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beamforge.local/contracts/parameter.schema.json",
+  "title": "Beamforge Hierarchical Parameter Override Contract",
+  "type": "object",
+  "required": ["scope", "targetId", "overrides"],
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": ["global", "project", "floor", "type", "element"]
+    },
+    "targetId": {
+      "type": "string",
+      "description": "Global='default', projectId, floorId, bfCode (e.g. D1, W2), or element bfId"
+    },
+    "projectId": { "type": ["string", "null"] },
+    "floorId": { "type": ["string", "null"] },
+    "overrides": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

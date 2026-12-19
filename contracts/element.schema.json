@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beamforge.local/contracts/element.schema.json",
+  "title": "Beamforge Element Contract",
+  "type": "object",
+  "required": [
+    "id",
+    "projectId",
+    "floorId",
+    "bfCode",
+    "category",
+    "geometry",
+    "parameters",
+    "status"
+  ],
+  "properties": {
+    "id": { "type": "string" },
+    "projectId": { "type": "string" },
+    "floorId": { "type": "string" },
+    "bfCode": { "type": "string" },
+    "category": {
+      "type": "string",
+      "enum": [
+        "footing",
+        "column",
+        "beam",
+        "wall",
+        "slab",
+        "door",
+        "window",
+        "stair",
+        "ceiling",
+        "room",
+        "furniture",
+        "fixture"
+      ]
+    },
+    "familyName": { "type": ["string", "null"] },
+    "typeName": { "type": ["string", "null"] },
+    "geometry": { "type": "object" },
+    "parameters": { "type": "object" },
+    "revitUniqueId": { "type": ["string", "null"] },
+    "revitElementId": { "type": ["integer", "null"] },
+    "status": {
+      "type": "string",
+      "enum": ["planned", "approved", "built", "modified", "deleted_in_revit", "error"]
+    },
+    "createdAt": { "type": "string" },
+    "updatedAt": { "type": "string" }
+  }
+}
