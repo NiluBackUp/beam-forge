@@ -2,7 +2,7 @@
 // Mirrors src/Beamforge.Core/Geometry/PlanTransform.cs and revit/Beamforge.extension/lib/beamforge/transform.py.
 // Never invents silent origin (e.g. 60,60) or scale defaults (e.g. 24 px/ft).
 
-export function createPlanTransform(scale) {
+function createPlanTransform(scale) {
   if (!scale) return null;
   const pxPerFt = Number(scale.pixelsPerFoot);
   const origin = scale.originPx;
@@ -73,7 +73,7 @@ export function createPlanTransform(scale) {
   };
 }
 
-export function calibrateFromTwoPoints(p1Px, p2Px, realDistanceFt, originPx = null, imageSizePx = null) {
+function calibrateFromTwoPoints(p1Px, p2Px, realDistanceFt, originPx = null, imageSizePx = null) {
   const dx = Number(p2Px.x) - Number(p1Px.x);
   const dy = Number(p2Px.y) - Number(p1Px.y);
   const distPx = Math.hypot(dx, dy);
@@ -98,4 +98,7 @@ export function calibrateFromTwoPoints(p1Px, p2Px, realDistanceFt, originPx = nu
 
 if (typeof window !== "undefined") {
   window.BeamforgeTransform = { createPlanTransform, calibrateFromTwoPoints };
+}
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { createPlanTransform, calibrateFromTwoPoints };
 }
