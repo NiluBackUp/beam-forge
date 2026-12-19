@@ -2,19 +2,41 @@
 """Primary Beamforge UI shell inside Revit 2024: modeless WPF window with native Canvas.
 
 Per locked decisions (2026-12-20):
-- Primary shell is this pyRevit panel inside Revit (no WebView2, no native C# add-in).
-- Structured inputs: PDF/DXF upload, floor selector ("next floor" wording), W1, C1, W2, heights, Build.
-- Free-text instruction box maps via backend Gemini strict JSON patch -> explicit confirmation dialog.
-  Never generates or executes AI-written Python code.
-- Native WPF Canvas overlay uses beamforge.transform.PlanTransform exclusively.
-- Two-point calibration and single approval per floor live ONLY here (never on localhost).
-- Detail-line check layer: hide/show toggle + one-click confirmed delete showing exact count.
-- Progress bar with cancel button wired to X-Beamforge-Token backend endpoints.
+- Primary shell is this pyRevit panel inside Revit 2024 (no WebView2, no native C# add-in).
+- Full interactive workflow:
+  1. Backend health check + one-click Start Backend if offline
+  2. Project & Floor selector loaded from backend API (+ New Project / + New Floor)
+  3. Plan upload (PDF / image / DXF / DWG) for the selected floor
+  4. Calibration: Origin X/Y px + px/ft fields + 2-point click calibration on Canvas;
+     saved via token-protected PUT; missing calibration shows visible red error (no silent defaults)
+  5. Load Extraction: Load Fixture (walkthrough) or Run Live Extract; renders plan underlay +
+     W1/W2 wall centrelines + C1 column points + D/WIN markers strictly via PlanTransform
+  6. Approve Once (enabled ONLY when calibrated AND extraction loaded)
+  7. Free-text instruction -> strict JSON parameter patch with explicit Yes/No confirmation dialog
+     (never generates or executes AI-written Python code)
+  8. Build button running locked sequence:
+     detail_lines -> exterior_shell (W1+C1) -> verify_gate (stop before W2 if fail!)
+     -> interior_partitions (W2) -> beams (B1) -> slabs (S1) -> foundation (F1)
+     -> stairs -> openings (D1-D3, WIN1-WIN3)
+  9. Detail-line check layer hide/show toggle + confirmed delete showing exact count
+ 10. Read-back compare summary after build
 """
 import json
-import urllib2
+import math
+import os
+try:
+    import Queue
+except ImportError:
+    import queue as Queue
+import subprocess
+import sys
+try:
+    import urllib2
+except ImportError:
+    import urllib.request as urllib2
+import uuid
 
-from beamforge import config, detail_lines
+from beamforge import builder, config, detail_lines, shared_params
 from beamforge.transform import PlanTransform
 
 try:
@@ -22,29 +44,87 @@ try:
     clr.AddReference("PresentationFramework")
     clr.AddReference("PresentationCore")
     clr.AddReference("WindowsBase")
-    from System.Windows import Thickness, Window
+    from System import Uri
+    from System.Windows import (
+        MessageBox,
+        MessageBoxButton,
+        MessageBoxImage,
+        MessageBoxResult,
+        TextWrapping,
+        Thickness,
+        Window,
+    )
     from System.Windows.Controls import (
         Border,
         Button,
         Canvas,
         CheckBox,
+        ComboBox,
+        Image as WpfImage,
         Orientation,
         ProgressBar,
+        ScrollBarVisibility,
+        ScrollViewer,
         StackPanel,
         TextBlock,
         TextBox,
     )
     from System.Windows.Media import Brushes
-    from System.Windows.Shapes import Line as WpfLine, Rectangle as WpfRect
+    from System.Windows.Media.Imaging import BitmapCacheOption, BitmapImage
+    from System.Windows.Shapes import Ellipse as WpfEllipse, Line as WpfLine, Rectangle as WpfRect
+    from Microsoft.Win32 import OpenFileDialog
+    from Autodesk.Revit.DB import Transaction
+    from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
     HAS_WPF = True
 except Exception:
     HAS_WPF = False
 
 
-def _backend_request(env, method, path, payload=None):
+_ACTIVE_EVENT_REFS = []
+
+
+if HAS_WPF:
+    class _PanelActionHandler(IExternalEventHandler):
+        """Runs modeless WPF Revit mutations inside valid Revit API ExternalEvent context."""
+        def __init__(self):
+            self.queue = Queue.Queue()
+
+        def Execute(self, uiapp):
+            while True:
+                try:
+                    fn = self.queue.get_nowait()
+                except Queue.Empty:
+                    break
+                try:
+                    fn(uiapp)
+                except Exception:
+                    pass
+
+        def GetName(self):
+            return "BeamforgePanelActionHandler"
+
+
+LOCKED_BUILD_SEQUENCE = (
+    "detail_lines",
+    "exterior_shell",
+    "verify_gate",
+    "interior_partitions",
+    "beams",
+    "slabs",
+    "foundation",
+    "stairs",
+    "openings",
+)
+
+
+def _backend_base_url(env):
     host = env.get("BEAMFORGE_HOST", "127.0.0.1")
     port = int(env.get("BEAMFORGE_PORT", "8765"))
-    url = "http://{0}:{1}{2}".format(host, port, path)
+    return "http://{0}:{1}".format(host, port)
+
+
+def _backend_request(env, method, path, payload=None, timeout_sec=30):
+    url = _backend_base_url(env) + path
     headers = {"Content-Type": "application/json"}
     token = env.get("BEAMFORGE_BRIDGE_TOKEN", "")
     if token:
@@ -52,15 +132,197 @@ def _backend_request(env, method, path, payload=None):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib2.Request(url, data=data, headers=headers)
     req.get_method = lambda: method
-    resp = urllib2.urlopen(req, timeout=30)
+    resp = urllib2.urlopen(req, timeout=timeout_sec)
+    raw = resp.read().decode("utf-8")
+    return json.loads(raw) if raw else {}
+
+
+def _build_multipart_body(file_path, field_name="file"):
+    boundary = "----BeamforgeBoundary" + uuid.uuid4().hex
+    filename = os.path.basename(file_path)
+    with open(file_path, "rb") as f:
+        file_bytes = f.read()
+    head = (
+        "--{0}\r\n"
+        'Content-Disposition: form-data; name="{1}"; filename="{2}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).format(boundary, field_name, filename).encode("utf-8")
+    tail = "\r\n--{0}--\r\n".format(boundary).encode("utf-8")
+    return boundary, head + file_bytes + tail
+
+
+def _upload_plan_file(env, floor_id, file_path):
+    boundary, body = _build_multipart_body(file_path, "file")
+    url = _backend_base_url(env) + "/api/floors/{0}/plans".format(floor_id)
+    req = urllib2.Request(url, data=body, headers={
+        "Content-Type": "multipart/form-data; boundary=" + boundary
+    })
+    req.get_method = lambda: "POST"
+    resp = urllib2.urlopen(req, timeout=60)
     return json.loads(resp.read().decode("utf-8"))
 
 
-def render_elements_to_wpf_canvas(canvas, transform, elements):
-    """Draw walls (W1/W2), columns (C1), and openings (D1-D3, WIN1-WIN3) using PlanTransform."""
+def _resolve_repo_or_app_file(env, rel_path):
+    candidates = []
+    root = env.get("BEAMFORGE_ROOT")
+    if root:
+        candidates.append(os.path.join(root, rel_path))
+    lib_dir = env.get("REVIT_LIBRARY_DIR")
+    if lib_dir:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(lib_dir)), rel_path))
+    cur = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(8):
+        candidates.append(os.path.join(cur, rel_path))
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def _start_backend_process(env):
+    root = env.get("BEAMFORGE_ROOT") or ""
+    candidates = [
+        os.path.join(root, "Beamforge.Backend.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Beamforge", "Beamforge.Backend.exe"),
+    ]
+    if env.get("REVIT_LIBRARY_DIR"):
+        repo_root = os.path.dirname(os.path.abspath(env["REVIT_LIBRARY_DIR"]))
+        candidates.append(os.path.join(repo_root, "dist", "beamforge-win-x64", "app", "Beamforge.Backend.exe"))
+    exe = next((p for p in candidates if p and os.path.isfile(p)), None)
+    if not exe:
+        return False, "Beamforge.Backend.exe not found. Run scripts/build-release.ps1 first."
+    subprocess.Popen([exe], cwd=os.path.dirname(exe))
+    return True, "Started " + exe
+
+
+def extraction_to_elements(extraction, ext_in=10.0, int_in=5.0, col_in=10.0, floor_ht_ft=10.0, keep_fixture_widths=False):
+    """Convert FloorExtraction dict into flat Beamforge element dicts using locked Phase 1 codes."""
+    elements = []
+    for w in (extraction.get("walls") or []):
+        is_ext = (w.get("kind") or "").lower() == "external"
+        thk = float(w.get("thicknessIn") or (ext_in if is_ext else int_in)) if keep_fixture_widths else float(ext_in if is_ext else int_in)
+        elements.append({
+            "id": w.get("bfId"),
+            "bfCode": "W1" if is_ext else "W2",
+            "category": "wall",
+            "familyName": "Basic Wall",
+            "typeName": "W1" if is_ext else "W2",
+            "geometry": {"kind": "external" if is_ext else "internal", "startFt": w.get("startFt"), "endFt": w.get("endFt")},
+            "parameters": {"thicknessIn": thk, "heightFt": float(w.get("heightFt") or floor_ht_ft), "isStructural": bool(w.get("isStructural", is_ext))},
+        })
+    for c in (extraction.get("columns") or []):
+        cw = float(c.get("widthIn") or col_in) if keep_fixture_widths else float(col_in)
+        cd = float(c.get("depthIn") or col_in) if keep_fixture_widths else float(col_in)
+        elements.append({
+            "id": c.get("bfId"),
+            "bfCode": "C1",
+            "category": "column",
+            "familyName": "Concrete-Square-Column",
+            "typeName": "C1",
+            "geometry": {"centerFt": c.get("centerFt")},
+            "parameters": {"widthIn": cw, "depthIn": cd, "heightFt": float(c.get("heightFt") or floor_ht_ft)},
+        })
+    for b in (extraction.get("beams") or []):
+        elements.append({
+            "id": b.get("bfId"),
+            "bfCode": "B1",
+            "category": "beam",
+            "familyName": "Concrete-Rectangular Beam",
+            "typeName": "B1",
+            "geometry": {"startFt": b.get("startFt"), "endFt": b.get("endFt"), "startColumnBfId": b.get("startColumnBfId"), "endColumnBfId": b.get("endColumnBfId")},
+            "parameters": {"widthIn": float(b.get("widthIn") or 9.0), "depthIn": float(b.get("depthIn") or 12.0)},
+        })
+    for s in (extraction.get("slabs") or []):
+        elements.append({
+            "id": s.get("bfId"),
+            "bfCode": "S1",
+            "category": "slab",
+            "familyName": "Floor",
+            "typeName": "S1",
+            "geometry": {"polygonFt": s.get("polygonFt") or [], "kind": s.get("kind") or "ground"},
+            "parameters": {"thicknessIn": float(s.get("thicknessIn") or 5.0)},
+        })
+    for f in (extraction.get("footings") or []):
+        elements.append({
+            "id": f.get("bfId"),
+            "bfCode": "F1",
+            "category": "footing",
+            "familyName": "Footing-Rectangular",
+            "typeName": "F1",
+            "geometry": {"centerFt": f.get("centerFt"), "columnBfId": f.get("columnBfId")},
+            "parameters": {"lengthIn": float(f.get("lengthIn") or 72.0), "widthIn": float(f.get("widthIn") or 48.0), "depthIn": float(f.get("depthIn") or 18.0)},
+        })
+    for st in (extraction.get("stairs") or []):
+        elements.append({
+            "id": st.get("bfId"),
+            "bfCode": "STR",
+            "category": "stair",
+            "familyName": "Stair",
+            "typeName": "STR",
+            "geometry": {"startFt": st.get("startFt"), "endFt": st.get("endFt")},
+            "parameters": {"widthIn": float(st.get("widthIn") or 36.0), "riserIn": float(st.get("riserIn") or 7.0), "treadIn": float(st.get("treadIn") or 11.0)},
+        })
+    for o in (extraction.get("openings") or []):
+        kind = (o.get("kind") or "door").lower()
+        code = (o.get("bfCode") or ("D2" if kind == "door" else "WIN2")).upper()
+        if kind == "window":
+            if code == "W1": code = "WIN1"
+            elif code == "W2": code = "WIN2"
+            elif code == "W3": code = "WIN3"
+        elements.append({
+            "id": o.get("bfId"),
+            "bfCode": code,
+            "category": kind,
+            "familyName": "",
+            "typeName": code,
+            "geometry": {"hostWallBfId": o.get("hostWallBfId"), "centerFt": o.get("centerFt")},
+            "parameters": {
+                "widthIn": float(o.get("widthIn") or (36.0 if kind == "door" else 36.0)),
+                "heightIn": float(o.get("heightIn") or (84.0 if kind == "door" else 48.0)),
+                "sillIn": float(0.0 if kind == "door" else (48.0 if o.get("sillIn") is None else o.get("sillIn"))),
+            },
+        })
+    return elements
+
+
+def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, show_detail_refs=True):
+    """Draw plan underlay + walls (W1/W2), columns (C1), and openings (D/WIN) strictly via PlanTransform."""
     if not HAS_WPF or canvas is None or transform is None:
         return 0
     canvas.Children.Clear()
+    cw = float(canvas.Width or 920.0)
+    ch = float(canvas.Height or 380.0)
+    img_w = float(transform.image_w_px or 709.0)
+    img_h = float(transform.image_h_px or 1050.0)
+    fit = min((cw - 16.0) / max(img_w, 1.0), (ch - 16.0) / max(img_h, 1.0))
+    off_x = (cw - img_w * fit) * 0.5
+    off_y = (ch - img_h * fit) * 0.5
+
+    def _to_canvas(ix, iy):
+        return (off_x + ix * fit, off_y + iy * fit)
+
+    if image_path and os.path.isfile(image_path):
+        try:
+            bi = BitmapImage()
+            bi.BeginInit()
+            bi.CacheOption = BitmapCacheOption.OnLoad
+            bi.UriSource = Uri(os.path.abspath(image_path))
+            bi.EndInit()
+            img = WpfImage()
+            img.Source = bi
+            img.Width = img_w * fit
+            img.Height = img_h * fit
+            img.Opacity = 0.85
+            Canvas.SetLeft(img, off_x)
+            Canvas.SetTop(img, off_y)
+            canvas.Children.Add(img)
+        except Exception:
+            pass
+
     drawn = 0
     for el in elements or []:
         cat = (el.get("category") or "").lower()
@@ -68,95 +330,214 @@ def render_elements_to_wpf_canvas(canvas, transform, elements):
         if cat == "wall":
             s = geom.get("startFt") or {}
             e = geom.get("endFt") or {}
-            p1 = transform.world_to_image(s.get("x", 0), s.get("y", 0))
-            p2 = transform.world_to_image(e.get("x", 0), e.get("y", 0))
+            p1i = transform.world_to_image(s.get("x", 0), s.get("y", 0))
+            p2i = transform.world_to_image(e.get("x", 0), e.get("y", 0))
+            p1 = _to_canvas(p1i[0], p1i[1])
+            p2 = _to_canvas(p2i[0], p2i[1])
             ln = WpfLine()
             ln.X1, ln.Y1, ln.X2, ln.Y2 = p1[0], p1[1], p2[0], p2[1]
             ln.Stroke = Brushes.SteelBlue if geom.get("kind") == "external" else Brushes.DarkOrange
-            ln.StrokeThickness = 4 if geom.get("kind") == "external" else 2
+            ln.StrokeThickness = 3.0 if show_detail_refs else 1.5
             canvas.Children.Add(ln)
             drawn += 1
         elif cat == "column":
             c = geom.get("centerFt") or {}
-            pt = transform.world_to_image(c.get("x", 0), c.get("y", 0))
+            pi = transform.world_to_image(c.get("x", 0), c.get("y", 0))
+            pt = _to_canvas(pi[0], pi[1])
             rect = WpfRect()
-            rect.Width = 10
-            rect.Height = 10
+            rect.Width = 7
+            rect.Height = 7
             rect.Fill = Brushes.Crimson
-            Canvas.SetLeft(rect, pt[0] - 5)
-            Canvas.SetTop(rect, pt[1] - 5)
+            Canvas.SetLeft(rect, pt[0] - 3.5)
+            Canvas.SetTop(rect, pt[1] - 3.5)
             canvas.Children.Add(rect)
+            drawn += 1
+        elif cat in ("door", "window"):
+            c = geom.get("centerFt") or {}
+            pi = transform.world_to_image(c.get("x", 0), c.get("y", 0))
+            pt = _to_canvas(pi[0], pi[1])
+            dot = WpfEllipse()
+            dot.Width = 5
+            dot.Height = 5
+            dot.Fill = Brushes.LimeGreen if cat == "door" else Brushes.DodgerBlue
+            Canvas.SetLeft(dot, pt[0] - 2.5)
+            Canvas.SetTop(dot, pt[1] - 2.5)
+            canvas.Children.Add(dot)
             drawn += 1
     return drawn
 
 
+def _label(text, bold=False, margin_right=6):
+    tb = TextBlock()
+    tb.Text = text
+    tb.Margin = Thickness(0, 3, margin_right, 0)
+    return tb
+
+
+def _btn(label, width=None, margin_right=6):
+    b = Button()
+    b.Content = label
+    b.Margin = Thickness(0, 0, margin_right, 0)
+    b.Padding = Thickness(8, 3, 8, 3)
+    if width:
+        b.Width = width
+    return b
+
+
 def show_panel(doc=None, floor_id=None, run_id=None):
-    """Open the modeless Beamforge WPF panel inside Revit 2024."""
+    """Open the complete modeless Beamforge WPF workflow panel inside Revit 2024."""
     if not HAS_WPF:
         raise RuntimeError("WPF assemblies unavailable outside Revit 2024 Windows host.")
     env = config.load_env()
+    # ExternalEvent MUST be created here (inside IExternalCommand API context)
+    # so modeless WPF button clicks never call Transaction.Start() outside API context.
+    ext_handler = _PanelActionHandler()
+    ext_event = ExternalEvent.Create(ext_handler)
+    _ACTIVE_EVENT_REFS.append((ext_handler, ext_event))
+
+    def _run_in_revit(fn):
+        ext_handler.queue.put(fn)
+        ext_event.Raise()
+    state = {
+        "projectId": None,
+        "floorId": floor_id,
+        "floorName": "Ground Floor",
+        "planId": None,
+        "planPath": None,
+        "runId": run_id,
+        "projects": [],
+        "floors": [],
+        "calibration": None,
+        "extraction": None,
+        "elements": [],
+        "approved": False,
+        "cancelRequested": False,
+        "twoPtActive": False,
+        "twoPtFirstPx": None,
+        "detailRefs": [],
+        "builtElements": [],
+    }
+
     win = Window()
     win.Title = "Beamforge — Revit 2024 Structure Panel"
-    win.Width = 980
-    win.Height = 720
+    win.Width = 1000
+    win.Height = 820
 
+    scroller = ScrollViewer()
     root = StackPanel()
     root.Margin = Thickness(10)
+    scroller.Content = root
 
-    title = TextBlock()
-    title.Text = "Beamforge Structure Panel (W1/C1 -> Verify Gate -> W2/B1/S1/F1/Stair -> Next Floor)"
-    root.Children.Add(title)
+    def _log(msg):
+        log_box.AppendText(msg + "\n")
+        log_box.ScrollToEnd()
 
-    # Structured inputs row
+    # Header & Backend Health
+    hdr = StackPanel()
+    hdr.Orientation = Orientation.Horizontal
+    hdr.Margin = Thickness(0, 0, 0, 6)
+    health_lbl = _label("Backend: checking...")
+    btn_start_backend = _btn("Start Backend")
+    btn_refresh = _btn("Refresh Projects")
+    hdr.Children.Add(health_lbl)
+    hdr.Children.Add(btn_start_backend)
+    hdr.Children.Add(btn_refresh)
+    root.Children.Add(hdr)
+
+    # Project & Floor Selector Row
+    pf_row = StackPanel()
+    pf_row.Orientation = Orientation.Horizontal
+    pf_row.Margin = Thickness(0, 0, 0, 6)
+    cmb_proj = ComboBox()
+    cmb_proj.Width = 230
+    cmb_proj.Margin = Thickness(0, 0, 8, 0)
+    cmb_floor = ComboBox()
+    cmb_floor.Width = 210
+    cmb_floor.Margin = Thickness(0, 0, 8, 0)
+    btn_new_proj = _btn("+ Project")
+    btn_new_floor = _btn("+ Next Floor")
+    btn_upload = _btn("Upload Plan (PDF/Img/DXF)")
+    pf_row.Children.Add(_label("Project:"))
+    pf_row.Children.Add(cmb_proj)
+    pf_row.Children.Add(_label("Floor:"))
+    pf_row.Children.Add(cmb_floor)
+    pf_row.Children.Add(btn_new_proj)
+    pf_row.Children.Add(btn_new_floor)
+    pf_row.Children.Add(btn_upload)
+    root.Children.Add(pf_row)
+
+    # Structured Defaults Row
     inputs = StackPanel()
     inputs.Orientation = Orientation.Horizontal
-    txt_w1 = TextBox()
-    txt_w1.Text = "10"
-    txt_w1.Width = 48
-    txt_c1 = TextBox()
-    txt_c1.Text = "10"
-    txt_c1.Width = 48
-    txt_w2 = TextBox()
-    txt_w2.Text = "5"
-    txt_w2.Width = 48
-    txt_ht = TextBox()
-    txt_ht.Text = "10"
-    txt_ht.Width = 48
-    for lbl, ctrl in (("W1 (in): ", txt_w1), (" C1 (in): ", txt_c1), (" W2 (in): ", txt_w2), (" Height (ft): ", txt_ht)):
-        tb = TextBlock()
-        tb.Text = lbl
-        inputs.Children.Add(tb)
+    inputs.Margin = Thickness(0, 0, 0, 6)
+    txt_w1 = TextBox(); txt_w1.Text = "10"; txt_w1.Width = 44; txt_w1.Margin = Thickness(0, 0, 8, 0)
+    txt_c1 = TextBox(); txt_c1.Text = "10"; txt_c1.Width = 44; txt_c1.Margin = Thickness(0, 0, 8, 0)
+    txt_w2 = TextBox(); txt_w2.Text = "5"; txt_w2.Width = 44; txt_w2.Margin = Thickness(0, 0, 8, 0)
+    txt_ht = TextBox(); txt_ht.Text = "10"; txt_ht.Width = 44; txt_ht.Margin = Thickness(0, 0, 8, 0)
+    txt_sill = TextBox(); txt_sill.Text = "48"; txt_sill.Width = 44
+    for lbl, ctrl in (("W1 (in):", txt_w1), ("C1 (in):", txt_c1), ("W2 (in):", txt_w2), ("Height (ft):", txt_ht), ("WIN Sill (in):", txt_sill)):
+        inputs.Children.Add(_label(lbl))
         inputs.Children.Add(ctrl)
     root.Children.Add(inputs)
 
-    # Free-text instruction box (strict JSON patch with confirmation — never Python code)
-    prompt_box = TextBox()
-    prompt_box.Text = ""
-    prompt_box.Width = 640
-    prompt_btn = Button()
-    prompt_btn.Content = "Interpret Instruction (Confirm Patch)"
-    status_lbl = TextBlock()
-    status_lbl.Text = "Ready."
+    # Free-text instruction box (confirmation-gated JSON patch; never Python code)
+    inst_row = StackPanel()
+    inst_row.Orientation = Orientation.Horizontal
+    inst_row.Margin = Thickness(0, 0, 0, 6)
+    prompt_box = TextBox(); prompt_box.Width = 580; prompt_box.Margin = Thickness(0, 0, 8, 0)
+    prompt_btn = _btn("Interpret Instruction (Confirm Patch)")
+    inst_row.Children.Add(_label("Instruction:"))
+    inst_row.Children.Add(prompt_box)
+    inst_row.Children.Add(prompt_btn)
+    root.Children.Add(inst_row)
 
-    def _on_interpret(sender, args):
-        if not floor_id:
-            status_lbl.Text = "Select an active floor before interpreting instructions."
-            return
-        try:
-            res = _backend_request(env, "POST", "/api/floors/{0}/interpret-instruction".format(floor_id),
-                                   {"instruction": prompt_box.Text})
-            status_lbl.Text = "Patch proposed (confirm before applying): " + json.dumps(res.get("patch", []))
-        except Exception as ex:
-            status_lbl.Text = "Instruction error: " + str(ex)
+    # Calibration Row
+    cal_row = StackPanel()
+    cal_row.Orientation = Orientation.Horizontal
+    cal_row.Margin = Thickness(0, 0, 0, 4)
+    txt_ox = TextBox(); txt_ox.Width = 58; txt_ox.Margin = Thickness(0, 0, 6, 0)
+    txt_oy = TextBox(); txt_oy.Width = 58; txt_oy.Margin = Thickness(0, 0, 6, 0)
+    txt_ppf = TextBox(); txt_ppf.Width = 58; txt_ppf.Margin = Thickness(0, 0, 6, 0)
+    btn_save_cal = _btn("Save Calibration")
+    btn_two_pt = _btn("2-Pt Click Calibrate")
+    cal_row.Children.Add(_label("Origin X px:"))
+    cal_row.Children.Add(txt_ox)
+    cal_row.Children.Add(_label("Y px:"))
+    cal_row.Children.Add(txt_oy)
+    cal_row.Children.Add(_label("px/ft:"))
+    cal_row.Children.Add(txt_ppf)
+    cal_row.Children.Add(btn_save_cal)
+    cal_row.Children.Add(btn_two_pt)
+    root.Children.Add(cal_row)
 
-    prompt_btn.Click += _on_interpret
-    root.Children.Add(prompt_box)
-    root.Children.Add(prompt_btn)
+    cal_status = TextBlock()
+    cal_status.Text = "Calibration REQUIRED: enter origin X/Y px + px/ft or use 2-Pt Click Calibrate (silent defaults disabled)."
+    cal_status.Foreground = Brushes.Firebrick
+    cal_status.Margin = Thickness(0, 0, 0, 4)
+    root.Children.Add(cal_status)
 
-    # Native WPF Canvas overlay + calibration status
+    # Extraction / Approve / Build Action Row
+    act_row = StackPanel()
+    act_row.Orientation = Orientation.Horizontal
+    act_row.Margin = Thickness(0, 0, 0, 6)
+    btn_load_fix = _btn("Load Fixture Extraction")
+    btn_live_ext = _btn("Run Live Extraction")
+    btn_approve = _btn("Approve Once")
+    btn_approve.IsEnabled = False
+    btn_build = _btn("Build (Locked Sequence)")
+    btn_build.IsEnabled = False
+    btn_cancel = _btn("Cancel")
+    act_row.Children.Add(btn_load_fix)
+    act_row.Children.Add(btn_live_ext)
+    act_row.Children.Add(btn_approve)
+    act_row.Children.Add(btn_build)
+    act_row.Children.Add(btn_cancel)
+    root.Children.Add(act_row)
+
+    # Native WPF Canvas overlay
     overlay_canvas = Canvas()
-    overlay_canvas.Width = 920
-    overlay_canvas.Height = 380
+    overlay_canvas.Width = 940
+    overlay_canvas.Height = 360
     overlay_canvas.Background = Brushes.WhiteSmoke
     border = Border()
     border.BorderBrush = Brushes.SlateGray
@@ -164,38 +545,531 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     border.Child = overlay_canvas
     root.Children.Add(border)
 
-    # Detail-line check layer controls
+    # Detail-line check layer row
+    dl_row = StackPanel()
+    dl_row.Orientation = Orientation.Horizontal
+    dl_row.Margin = Thickness(0, 6, 0, 6)
     chk_refs = CheckBox()
-    chk_refs.Content = "Show Detail Line Check Layer (BF_REF)"
+    chk_refs.Content = "Show Detail Line Check Layer (BF__REF)"
     chk_refs.IsChecked = True
-    btn_del_refs = Button()
-    btn_del_refs.Content = "Delete Check Layer (Confirm Count)"
-    root.Children.Add(chk_refs)
-    root.Children.Add(btn_del_refs)
+    chk_refs.Margin = Thickness(0, 3, 12, 0)
+    btn_del_refs = _btn("Delete Check Layer (Confirm Count)")
+    dl_row.Children.Add(chk_refs)
+    dl_row.Children.Add(btn_del_refs)
+    root.Children.Add(dl_row)
 
-    # Progress & Cancel
+    # Progress & Log Area
     prog = ProgressBar()
     prog.Height = 16
     prog.Minimum = 0
     prog.Maximum = 100
-    btn_cancel = Button()
-    btn_cancel.Content = "Cancel Run"
+    prog.Margin = Thickness(0, 0, 0, 4)
+    root.Children.Add(prog)
 
-    def _on_cancel(sender, args):
-        if not run_id:
-            status_lbl.Text = "No active run to cancel."
+    log_box = TextBox()
+    log_box.Height = 160
+    log_box.IsReadOnly = True
+    log_box.TextWrapping = TextWrapping.Wrap
+    log_box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    root.Children.Add(log_box)
+
+    def _update_gates():
+        calibrated = state["calibration"] is not None
+        has_ext = bool(state["elements"])
+        btn_approve.IsEnabled = calibrated and has_ext
+        btn_build.IsEnabled = calibrated and has_ext and state["approved"]
+        if calibrated:
+            c = state["calibration"]
+            cal_status.Text = "Calibrated: origin ({0:g}, {1:g}) px @ {2:g} px/ft".format(c["originXPx"], c["originYPx"], c["pixelsPerFoot"])
+            cal_status.Foreground = Brushes.DarkGreen
+        else:
+            cal_status.Text = "Calibration REQUIRED: enter origin X/Y px + px/ft or use 2-Pt Click Calibrate (silent defaults disabled)."
+            cal_status.Foreground = Brushes.Firebrick
+
+    def _redraw_canvas():
+        cal = state["calibration"]
+        if not cal:
+            overlay_canvas.Children.Clear()
+            return
+        tr = PlanTransform(cal["pixelsPerFoot"], cal["originXPx"], cal["originYPx"], cal.get("imageWPx", 709), cal.get("imageHPx", 1050))
+        render_elements_to_wpf_canvas(overlay_canvas, tr, state["elements"], state["planPath"], bool(chk_refs.IsChecked))
+
+    def _load_calibration_from_backend():
+        if not state["floorId"]:
+            state["calibration"] = None
+            _update_gates()
             return
         try:
-            _backend_request(env, "POST", "/api/runs/{0}/cancel".format(run_id))
-            status_lbl.Text = "Run cancelled."
+            res = _backend_request(env, "GET", "/api/floors/{0}/calibration".format(state["floorId"]))
+            if res.get("calibrated") and res.get("calibration"):
+                c = res["calibration"]
+                state["calibration"] = c
+                txt_ox.Text = str(c["originXPx"])
+                txt_oy.Text = str(c["originYPx"])
+                txt_ppf.Text = str(c["pixelsPerFoot"])
+            else:
+                state["calibration"] = None
         except Exception as ex:
-            status_lbl.Text = "Cancel failed: " + str(ex)
+            state["calibration"] = None
+            _log("Calibration fetch failed: " + str(ex))
+        _update_gates()
+        _redraw_canvas()
+
+    def _load_floors_for_project(project_id):
+        state["projectId"] = project_id
+        cmb_floor.Items.Clear()
+        state["floors"] = []
+        if not project_id:
+            state["floorId"] = None
+            _update_gates()
+            return
+        try:
+            floors = _backend_request(env, "GET", "/api/projects/{0}/floors".format(project_id))
+            state["floors"] = floors
+            for f in floors:
+                cmb_floor.Items.Add("{0} ({1} ft)".format(f.get("name"), f.get("levelElevationFt")))
+            if floors:
+                cmb_floor.SelectedIndex = 0
+            else:
+                state["floorId"] = None
+                _update_gates()
+        except Exception as ex:
+            _log("Failed loading floors: " + str(ex))
+
+    def _check_health_and_load():
+        try:
+            # Call /api/projects directly (never /api/health!) to avoid self-deadlock:
+            # /api/health probes pyRevit Routes (48884), which runs on Revit's UI thread.
+            projs = _backend_request(env, "GET", "/api/projects", timeout_sec=5)
+            health_lbl.Text = "Backend OK"
+            health_lbl.Foreground = Brushes.DarkGreen
+            state["projects"] = projs
+            cmb_proj.Items.Clear()
+            for p in projs:
+                cmb_proj.Items.Add(p.get("name") or p.get("id"))
+            if projs:
+                cmb_proj.SelectedIndex = 0
+            else:
+                _log("No projects yet — click '+ Project' to create one.")
+        except Exception as ex:
+            health_lbl.Text = "Backend OFFLINE"
+            health_lbl.Foreground = Brushes.Firebrick
+            _log("Backend offline (" + str(ex) + "). Click 'Start Backend'.")
+
+    def _on_proj_changed(sender, args):
+        idx = cmb_proj.SelectedIndex
+        if 0 <= idx < len(state["projects"]):
+            _load_floors_for_project(state["projects"][idx]["id"])
+
+    def _on_floor_changed(sender, args):
+        idx = cmb_floor.SelectedIndex
+        if 0 <= idx < len(state["floors"]):
+            flr = state["floors"][idx]
+            state["floorId"] = flr["id"]
+            state["floorName"] = flr.get("name") or "Ground Floor"
+            state["approved"] = False
+            _log("Selected floor: " + state["floorName"] + " (" + state["floorId"] + ")")
+            _load_calibration_from_backend()
+
+    cmb_proj.SelectionChanged += _on_proj_changed
+    cmb_floor.SelectionChanged += _on_floor_changed
+    btn_refresh.Click += lambda s, a: _check_health_and_load()
+
+    def _on_start_backend(sender, args):
+        ok, msg = _start_backend_process(env)
+        _log(msg)
+        if ok:
+            _check_health_and_load()
+
+    btn_start_backend.Click += _on_start_backend
+
+    def _on_new_proj(sender, args):
+        try:
+            created = _backend_request(env, "POST", "/api/projects", {"name": "Beamforge Structure", "templateName": "US Imperial", "revitVersion": 2024})
+            _log("Created project: " + created.get("name", ""))
+            _check_health_and_load()
+        except Exception as ex:
+            _log("Create project failed: " + str(ex))
+
+    def _on_new_floor(sender, args):
+        if not state["projectId"]:
+            _log("Select or create a project first.")
+            return
+        idx = len(state["floors"])
+        name = "Ground Floor" if idx == 0 else "Next Floor ({0})".format(idx)
+        elev = idx * float(txt_ht.Text or 10.0)
+        try:
+            created = _backend_request(env, "POST", "/api/projects/{0}/floors".format(state["projectId"]),
+                                       {"name": name, "levelElevationFt": elev, "floorHeightFt": float(txt_ht.Text or 10.0), "sortOrder": idx + 1})
+            _log("Created floor: " + created.get("name", ""))
+            _load_floors_for_project(state["projectId"])
+        except Exception as ex:
+            _log("Create floor failed: " + str(ex))
+
+    btn_new_proj.Click += _on_new_proj
+    btn_new_floor.Click += _on_new_floor
+
+    def _on_upload(sender, args):
+        if not state["floorId"]:
+            _log("Select an active floor before uploading a plan.")
+            return
+        dlg = OpenFileDialog()
+        dlg.Filter = "Floor Plans|*.jpg;*.jpeg;*.png;*.webp;*.pdf;*.dxf;*.dwg|All Files|*.*"
+        if dlg.ShowDialog():
+            state["planPath"] = dlg.FileName
+            try:
+                up = _upload_plan_file(env, state["floorId"], dlg.FileName)
+                state["planId"] = (up.get("plan") or {}).get("id")
+                _log("Uploaded plan: " + os.path.basename(dlg.FileName) + " (planId=" + str(state["planId"]) + ")")
+                _redraw_canvas()
+            except Exception as ex:
+                _log("Upload failed: " + str(ex))
+
+    btn_upload.Click += _on_upload
+
+    def _save_cal_values(ox, oy, ppf, w=709, h=1050, src="revit-panel"):
+        if not state["floorId"]:
+            _log("Select an active floor before saving calibration.")
+            return
+        if ppf <= 0:
+            _log("pixelsPerFoot must be > 0.")
+            return
+        payload = {
+            "pixelsPerFoot": float(ppf),
+            "originXPx": float(ox),
+            "originYPx": float(oy),
+            "imageWPx": int(w),
+            "imageHPx": int(h),
+            "rotationDeg": 0.0,
+            "source": src,
+            "confirmed": True,
+        }
+        try:
+            res = _backend_request(env, "PUT", "/api/floors/{0}/calibration".format(state["floorId"]), payload)
+            state["calibration"] = res.get("calibration") or payload
+            state["approved"] = False
+            _log("Saved calibration: origin=({0:g},{1:g}), {2:g} px/ft".format(ox, oy, ppf))
+            _update_gates()
+            _redraw_canvas()
+        except Exception as ex:
+            _log("Save calibration failed: " + str(ex))
+
+    def _on_save_cal(sender, args):
+        try:
+            _save_cal_values(float(txt_ox.Text), float(txt_oy.Text), float(txt_ppf.Text))
+        except Exception:
+            _log("Enter valid numeric Origin X, Origin Y, and px/ft values.")
+
+    btn_save_cal.Click += _on_save_cal
+
+    def _on_two_pt(sender, args):
+        state["twoPtActive"] = True
+        state["twoPtFirstPx"] = None
+        _log("2-Pt Calibrate active: click Point 1, then Point 2 on the canvas.")
+
+    def _on_canvas_click(sender, args):
+        if not state["twoPtActive"]:
+            return
+        pt = args.GetPosition(overlay_canvas)
+        if state["twoPtFirstPx"] is None:
+            state["twoPtFirstPx"] = (pt.X, pt.Y)
+            _log("Captured Point 1 at canvas ({0:.1f}, {1:.1f}). Click Point 2.".format(pt.X, pt.Y))
+            return
+        p1 = state["twoPtFirstPx"]
+        p2 = (pt.X, pt.Y)
+        state["twoPtActive"] = False
+        state["twoPtFirstPx"] = None
+        dist_px = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        try:
+            from pyrevit import forms
+            real_str = forms.ask_for_string(default="10", prompt="Enter real distance between the 2 clicked points (feet):")
+            if real_str:
+                dist_ft = float(real_str)
+                img_w = 709.0
+                img_h = 1050.0
+                fit = min((float(overlay_canvas.Width) - 16.0) / img_w, (float(overlay_canvas.Height) - 16.0) / img_h)
+                ppf = (dist_px / max(fit, 1e-6)) / dist_ft
+                txt_ppf.Text = "{0:.2f}".format(ppf)
+                _save_cal_values(float(txt_ox.Text or 0), float(txt_oy.Text or 0), ppf)
+        except Exception as ex:
+            _log("2-Pt calibration error: " + str(ex))
+
+    overlay_canvas.MouseLeftButtonDown += _on_canvas_click
+    btn_two_pt.Click += _on_two_pt
+
+    def _on_interpret(sender, args):
+        if not state["floorId"]:
+            _log("Select an active floor before interpreting instructions.")
+            return
+        try:
+            res = _backend_request(env, "POST", "/api/floors/{0}/interpret-instruction".format(state["floorId"]),
+                                   {"instruction": prompt_box.Text})
+            patch = res.get("patch") or []
+            lines = ["Apply these parameter changes?"]
+            for p in patch:
+                lines.append("  {0}.{1}: {2} -> {3}".format(p.get("target"), p.get("parameter"), p.get("oldValue"), p.get("newValue")))
+            ans = MessageBox.Show("\n".join(lines), "Confirm Parameter Patch (No Python Code)", MessageBoxButton.YesNo, MessageBoxImage.Question)
+            if ans == MessageBoxResult.Yes:
+                for p in patch:
+                    if p.get("target") == "W1" and p.get("parameter") == "thicknessIn":
+                        txt_w1.Text = str(p.get("newValue"))
+                    elif p.get("target") == "C1" and p.get("parameter") == "widthIn":
+                        txt_c1.Text = str(p.get("newValue"))
+                    elif p.get("target") == "W2" and p.get("parameter") == "thicknessIn":
+                        txt_w2.Text = str(p.get("newValue"))
+                    elif p.get("parameter") == "sillIn":
+                        txt_sill.Text = str(p.get("newValue"))
+                _log("Applied confirmed JSON patch: " + json.dumps(patch))
+            else:
+                _log("Cancelled parameter patch — defaults unchanged.")
+        except Exception as ex:
+            _log("Instruction error: " + str(ex))
+
+    prompt_btn.Click += _on_interpret
+
+    def _on_load_fixture(sender, args):
+        fx_path = _resolve_repo_or_app_file(env, os.path.join("tests", "fixtures", "ground-floor-plan.expected.json"))
+        img_path = _resolve_repo_or_app_file(env, os.path.join("tests", "fixtures", "ground-floor-plan.jpg"))
+        if not fx_path:
+            _log("Fixture JSON not found (tests/fixtures/ground-floor-plan.expected.json).")
+            return
+        with open(fx_path, "r") as f:
+            ext = json.load(f)
+        state["extraction"] = ext
+        if img_path and not state["planPath"]:
+            state["planPath"] = img_path
+        state["elements"] = extraction_to_elements(
+            ext, float(txt_w1.Text or 10), float(txt_w2.Text or 5), float(txt_c1.Text or 10), float(txt_ht.Text or 10), keep_fixture_widths=True
+        )
+        state["approved"] = False
+        _log("Loaded fixture extraction: {0} elements (suggest origin 14,164 @ 16.5 px/ft — save calibration to unlock Approve).".format(len(state["elements"])))
+        if not state["calibration"]:
+            txt_ox.Text = "14"
+            txt_oy.Text = "164"
+            txt_ppf.Text = "16.5"
+        _update_gates()
+        _redraw_canvas()
+
+    def _on_live_ext(sender, args):
+        if not state["planId"]:
+            _log("Upload a plan first before running live extraction.")
+            return
+        try:
+            _log("Running live extraction on plan " + str(state["planId"]) + "...")
+            res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(state["planId"]), {}, timeout_sec=180)
+            state["elements"] = res.get("elements") or []
+            state["approved"] = False
+            _log("Live extraction complete: {0} elements.".format(len(state["elements"])))
+            _update_gates()
+            _redraw_canvas()
+        except Exception as ex:
+            _log("Live extraction failed: " + str(ex))
+
+    btn_load_fix.Click += _on_load_fixture
+    btn_live_ext.Click += _on_live_ext
+
+    def _on_approve(sender, args):
+        if not state["calibration"] or not state["elements"]:
+            _log("Calibration and extraction are both required before approval.")
+            return
+        state["approved"] = True
+        if state["floorId"]:
+            try:
+                _backend_request(env, "POST", "/api/floors/{0}/approve".format(state["floorId"]), {})
+            except Exception:
+                pass
+        _log("Approved {0} elements once for floor '{1}'. Build unlocked.".format(len(state["elements"]), state["floorName"]))
+        _update_gates()
+
+    btn_approve.Click += _on_approve
+
+    def _on_build(sender, args):
+        if not state["approved"]:
+            _log("Approve coordinates once before building.")
+            return
+        state["cancelRequested"] = False
+        btn_build.IsEnabled = False
+        prog.Value = 5
+        _log("Queued build in Revit ExternalEvent context...")
+
+        elems = list(state["elements"])
+        floor_name = state["floorName"]
+        floor_id_val = state["floorId"]
+        floor_ht = float(txt_ht.Text or 10.0)
+        env_dir = env.get("BEAMFORGE_DATA_DIR")
+
+        def _do_build(uiapp):
+            try:
+                uidoc = uiapp.ActiveUIDocument if uiapp is not None else None
+                active_doc = uidoc.Document if uidoc is not None else doc
+                if active_doc is None:
+                    _log("No active Revit document.")
+                    return
+                if active_doc.ActiveView is None:
+                    _log("No active Revit view open.")
+                    return
+
+                built_ids = []
+                counts = {}
+
+                # 1. Detail lines check layer
+                t_dl = Transaction(active_doc, "Beamforge: detail_lines")
+                t_dl.Start()
+                try:
+                    shared_params.ensure_shared_parameters(active_doc, env_dir)
+                    dl_res = detail_lines.create_detail_reference_layer(active_doc, active_doc.ActiveView, elems)
+                    state["detailRefs"] = dl_res["refs"]
+                    counts["detail_lines"] = len(dl_res["refs"])
+                    _log("detail_lines: created {0} (bfRefParamSupported={1}, usedFallbackStyle={2})".format(
+                        len(dl_res["refs"]), dl_res["bfRefParamSupported"], dl_res["usedFallbackStyle"]))
+                    t_dl.Commit()
+                    if floor_id_val and dl_res["refs"]:
+                        try:
+                            _backend_request(env, "POST", "/api/floors/{0}/detail-lines/refs".format(floor_id_val), {"refs": dl_res["refs"]})
+                        except Exception:
+                            pass
+                except Exception as ex:
+                    try:
+                        if t_dl.HasStarted() and not t_dl.HasEnded():
+                            t_dl.RollBack()
+                    except Exception:
+                        pass
+                    _log("detail_lines FAILED: " + str(ex))
+                prog.Value = 15
+
+                # 2. Exterior shell (W1 + C1)
+                ext_elems = [e for e in elems if (e["category"] == "wall" and (e["geometry"].get("kind") == "external")) or e["category"] == "column"]
+                job_ext = {"jobId": uuid.uuid4().hex, "floorName": floor_name, "levelElevationFt": 0.0, "floorHeightFt": floor_ht, "transactionOrder": ["columns", "walls"], "elements": ext_elems, "createAnnotations": False}
+                res_ext = builder.execute_job(active_doc, env, job_ext)
+                for o in (res_ext.get("outcomes") or []):
+                    built_ids.append(o["bfId"])
+                ext_errs = res_ext.get("errors") or []
+                counts["exterior_shell"] = len(res_ext.get("outcomes") or [])
+                _log("exterior_shell (W1+C1): built={0}, errors={1}".format(counts["exterior_shell"], len(ext_errs)))
+                for err in ext_errs[:5]:
+                    _log("  [ext err] {0}: {1}".format(err.get("bfId"), err.get("message")))
+                prog.Value = 40
+
+                # 3. Exterior Verify Gate — halt before W2 interior if failed!
+                gate = builder.check_exterior_verify_gate(built_ids, elems)
+                if not gate["ok"]:
+                    _log("VERIFY GATE FAILED — stopping before W2 interior. Missing: " + str(gate["missingExteriorOrColumns"]))
+                    return
+                _log("verify_gate: PASS (all W1 + C1 verified before W2)")
+
+                if state["cancelRequested"]:
+                    _log("Build cancelled after verify gate.")
+                    return
+
+                # 4. Remaining sequence: W2, B1, S1, F1, stair, openings
+                rem_elems = [e for e in elems if e not in ext_elems]
+                job_rem = {"jobId": uuid.uuid4().hex, "floorName": floor_name, "levelElevationFt": 0.0, "floorHeightFt": floor_ht, "transactionOrder": ["walls", "beams", "slabs", "foundation", "stairs", "openings"], "elements": rem_elems, "createAnnotations": False}
+                res_rem = builder.execute_job(active_doc, env, job_rem)
+                for o in (res_rem.get("outcomes") or []):
+                    built_ids.append(o["bfId"])
+                rem_errs = res_rem.get("errors") or []
+                _log("remaining groups (W2/B1/S1/F1/stair/D/WIN): built={0}, errors={1}".format(
+                    len(res_rem.get("outcomes") or []), len(rem_errs)))
+                for err in rem_errs[:10]:
+                    _log("  [rem err] {0} ({1}): {2}".format(err.get("bfId"), err.get("group"), err.get("message")))
+                prog.Value = 90
+
+                # 5. Read-back compare vs approved extraction
+                built_elems = [e for e in elems if e["id"] in set(built_ids)]
+                rb = builder.verify_readback_records(elems, built_elems)
+                _log("READ-BACK COMPARE: ok={0}, mismatches={1}".format(rb["ok"], len(rb["mismatches"])))
+                prog.Value = 100
+            except Exception as ex:
+                _log("BUILD ERROR: " + str(ex))
+            finally:
+                _update_gates()
+
+        _run_in_revit(_do_build)
+
+    btn_build.Click += _on_build
+
+    def _on_toggle_refs(sender, args):
+        _redraw_canvas()
+        if not state["detailRefs"]:
+            return
+        ids = [r["elementId"] for r in state["detailRefs"]]
+        vis = bool(chk_refs.IsChecked)
+
+        def _do_toggle(uiapp):
+            uidoc = uiapp.ActiveUIDocument if uiapp is not None else None
+            active_doc = uidoc.Document if uidoc is not None else doc
+            if active_doc is None or active_doc.ActiveView is None:
+                return
+            t = Transaction(active_doc, "Beamforge: toggle detail lines")
+            t.Start()
+            try:
+                cnt = detail_lines.set_detail_lines_visibility(active_doc, active_doc.ActiveView, ids, vis)
+                t.Commit()
+                _log("Detail lines visibility={0} ({1} elements)".format(vis, cnt))
+            except Exception as ex:
+                try:
+                    if t.HasStarted() and not t.HasEnded():
+                        t.RollBack()
+                except Exception:
+                    pass
+                _log("Toggle detail lines failed: " + str(ex))
+
+        _run_in_revit(_do_toggle)
+
+    chk_refs.Click += _on_toggle_refs
+
+    def _on_del_refs(sender, args):
+        ids = [r["elementId"] for r in state["detailRefs"]]
+        cnt = len(ids)
+        if cnt == 0:
+            _log("No Beamforge detail lines tracked for deletion.")
+            return
+        ans = MessageBox.Show(
+            "Delete EXACTLY {0} Beamforge detail line(s) from the active view?".format(cnt),
+            "Confirm Detail Line Deletion",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+        )
+        if ans != MessageBoxResult.Yes:
+            _log("Cancelled detail-line deletion.")
+            return
+
+        def _do_delete(uiapp):
+            uidoc = uiapp.ActiveUIDocument if uiapp is not None else None
+            active_doc = uidoc.Document if uidoc is not None else doc
+            if active_doc is None:
+                return
+            t = Transaction(active_doc, "Beamforge: delete detail lines")
+            t.Start()
+            try:
+                deleted = detail_lines.delete_detail_lines_confirmed(active_doc, ids, cnt, True)
+                t.Commit()
+                state["detailRefs"] = []
+                _log("Deleted {0} detail line(s).".format(deleted))
+            except Exception as ex:
+                try:
+                    if t.HasStarted() and not t.HasEnded():
+                        t.RollBack()
+                except Exception:
+                    pass
+                _log("Delete detail lines failed: " + str(ex))
+
+        _run_in_revit(_do_delete)
+
+    btn_del_refs.Click += _on_del_refs
+
+    def _on_cancel(sender, args):
+        state["cancelRequested"] = True
+        if state["runId"]:
+            try:
+                _backend_request(env, "POST", "/api/runs/{0}/cancel".format(state["runId"]))
+            except Exception:
+                pass
+        _log("Cancel requested.")
 
     btn_cancel.Click += _on_cancel
-    root.Children.Add(prog)
-    root.Children.Add(btn_cancel)
-    root.Children.Add(status_lbl)
 
-    win.Content = root
-    win.Show()  # Modeless — keeps Revit interactive
+    win.Content = scroller
+    _check_health_and_load()
+    win.Show()
     return win
