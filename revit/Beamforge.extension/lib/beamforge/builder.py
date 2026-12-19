@@ -27,6 +27,7 @@ try:
         Floor,
         FloorType,
         GeometryInstance,
+        Grid,
         IFailuresPreprocessor,
         ImportColorMode,
         ImportInstance,
@@ -46,11 +47,20 @@ try:
         ViewPlan,
         Wall,
         WallKind,
+        WallLocationLine,
         WallType,
+        WallUtils,
         XYZ,
     )
     from Autodesk.Revit.DB.Architecture import Room
     from Autodesk.Revit.DB.Structure import StructuralType
+    # StairsEditScope lives in Autodesk.Revit.DB; StairsRun/Justification live in .Architecture!
+    try:
+        from Autodesk.Revit.DB import StairsEditScope
+        from Autodesk.Revit.DB.Architecture import StairsRun, StairsRunJustification
+        HAS_STAIRS_API = True
+    except Exception:
+        HAS_STAIRS_API = False
     HAS_REVIT = True
 except ImportError as _revit_import_err:
     HAS_REVIT = False
@@ -132,16 +142,1688 @@ def _is_structural_column_symbol(sym):
     return True
 
 
-def ensure_level(doc, name, elevation_ft):
+def ensure_level(doc, name, elevation_ft, prefer_existing_at_elev=True):
     elev = float(elevation_ft)
     target_name = family_loader.to_text(name)
-    for lvl in FilteredElementCollector(doc).OfClass(Level):
-        lvl_name = _get_element_name(lvl)
-        if lvl_name == target_name or abs(lvl.Elevation - elev) < 1e-3:
+    levels = list(FilteredElementCollector(doc).OfClass(Level))
+    if prefer_existing_at_elev:
+        for lvl in levels:
+            if abs(lvl.Elevation - elev) < 1e-3:
+                return lvl
+    for lvl in levels:
+        if _get_element_name(lvl) == target_name:
             return lvl
     lvl = Level.Create(doc, elev)
     _set_element_name(lvl, target_name)
     return lvl
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python Structural Geometry Rules (unit-tested outside Revit as well)
+# ---------------------------------------------------------------------------
+
+def _seg_pts(geom):
+    s = geom.get("startFt") or {}
+    e = geom.get("endFt") or {}
+    return (float(s.get("x", 0.0)), float(s.get("y", 0.0))), (float(e.get("x", 0.0)), float(e.get("y", 0.0)))
+
+
+def build_exterior_footprint_polygon(elements, join_tol_ft=0.75):
+    """Chain exterior wall segments into an ordered polygon [(x, y), ...] for inside/outside tests."""
+    segs = []
+    for el in (elements or []):
+        if (el.get("category") or "").lower() != "wall":
+            continue
+        geom = el.get("geometry") or {}
+        if (geom.get("kind") or "").lower() != "external":
+            continue
+        p1, p2 = _seg_pts(geom)
+        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 0.05:
+            segs.append((p1, p2))
+    if len(segs) < 3:
+        return []
+
+    used = [False] * len(segs)
+    used[0] = True
+    poly = [segs[0][0], segs[0][1]]
+    for _ in range(len(segs) - 1):
+        cur = poly[-1]
+        best_idx = -1
+        best_dist = None
+        best_next = None
+        for i in range(len(segs)):
+            if used[i]:
+                continue
+            a, b = segs[i]
+            da = math.hypot(a[0] - cur[0], a[1] - cur[1])
+            db = math.hypot(b[0] - cur[0], b[1] - cur[1])
+            if da <= db:
+                if best_dist is None or da < best_dist:
+                    best_dist = da
+                    best_idx = i
+                    best_next = b
+            else:
+                if best_dist is None or db < best_dist:
+                    best_dist = db
+                    best_idx = i
+                    best_next = a
+        if best_idx < 0 or best_dist is None or best_dist > join_tol_ft:
+            break
+        used[best_idx] = True
+        poly.append(best_next)
+
+    if len(poly) >= 4 and math.hypot(poly[-1][0] - poly[0][0], poly[-1][1] - poly[0][1]) <= join_tol_ft:
+        poly.pop()
+    return poly if len(poly) >= 3 else []
+
+
+def footprint_centroid(elements):
+    """Average midpoint of exterior walls (fallback when polygon is open)."""
+    xs = []
+    ys = []
+    for el in (elements or []):
+        if (el.get("category") or "").lower() != "wall":
+            continue
+        geom = el.get("geometry") or {}
+        if (geom.get("kind") or "").lower() != "external":
+            continue
+        p1, p2 = _seg_pts(geom)
+        xs.append(0.5 * (p1[0] + p2[0]))
+        ys.append(0.5 * (p1[1] + p2[1]))
+    if not xs:
+        return None
+    return (sum(xs) / float(len(xs)), sum(ys) / float(len(ys)))
+
+
+def point_in_polygon(pt, polygon):
+    """Even-odd ray casting test for rectilinear/arbitrary closed 2D polygon."""
+    if not polygon or len(polygon) < 3:
+        return False
+    x = float(pt[0])
+    y = float(pt[1])
+    inside = False
+    n = len(polygon)
+    j = n - 1
+    for i in range(n):
+        xi, yi = float(polygon[i][0]), float(polygon[i][1])
+        xj, yj = float(polygon[j][0]), float(polygon[j][1])
+        if ((yi > y) != (yj > y)):
+            x_int = (xj - xi) * (y - yi) / ((yj - yi) if abs(yj - yi) > 1e-12 else 1e-12) + xi
+            if x < x_int:
+                inside = not inside
+        j = i
+    return inside
+
+
+def needs_exterior_wall_flip(mid_xy, orientation_xy, polygon, centroid_xy=None, probe_ft=0.5):
+    """Return True if a Revit exterior wall's Orientation (exterior/brick normal) points INTO the building."""
+    ox, oy = float(orientation_xy[0]), float(orientation_xy[1])
+    mag = math.hypot(ox, oy)
+    if mag < 1e-6:
+        return False
+    nx, ny = ox / mag, oy / mag
+    mx, my = float(mid_xy[0]), float(mid_xy[1])
+    if polygon and len(polygon) >= 3:
+        test_pt = (mx + nx * float(probe_ft), my + ny * float(probe_ft))
+        return point_in_polygon(test_pt, polygon)
+    if centroid_xy is not None:
+        vx = mx - float(centroid_xy[0])
+        vy = my - float(centroid_xy[1])
+        return (nx * vx + ny * vy) < 0.0
+    return False
+
+
+def needs_opening_flip(facing_xy, host_exterior_orientation_xy):
+    """Return True if a hosted exterior door/window faces inward relative to its host wall's exterior normal."""
+    fx, fy = float(facing_xy[0]), float(facing_xy[1])
+    hx, hy = float(host_exterior_orientation_xy[0]), float(host_exterior_orientation_xy[1])
+    return (fx * hx + fy * hy) < 0.0
+
+
+def slice_wall_around_columns(wall_el, columns, snap_tol_ft=0.35, min_seg_ft=0.15):
+    """Split a wall wherever ANY column hits its start, middle, or end so walls stop flush at column faces."""
+    geom = wall_el.get("geometry") or {}
+    s = geom.get("startFt") or {}
+    e = geom.get("endFt") or {}
+    x1, y1 = float(s.get("x", 0.0)), float(s.get("y", 0.0))
+    x2, y2 = float(e.get("x", 0.0)), float(e.get("y", 0.0))
+    dx, dy = x2 - x1, y2 - y1
+    seg_len = math.hypot(dx, dy)
+    if seg_len < min_seg_ft or not columns:
+        return [wall_el]
+
+    ux, uy = dx / seg_len, dy / seg_len
+    cuts = []
+    for col in columns:
+        cg = col.get("geometry") or col
+        c = cg.get("centerFt") or {}
+        cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        parms = col.get("parameters") or col
+        w_ft = float(parms.get("widthIn") or 10.0) / 12.0
+        d_ft = float(parms.get("depthIn") or (w_ft * 12.0)) / 12.0
+        half_proj = abs(ux) * (w_ft * 0.5) + abs(uy) * (d_ft * 0.5)
+        half_perp = abs(-uy) * (w_ft * 0.5) + abs(ux) * (d_ft * 0.5)
+
+        rx, ry = cx - x1, cy - y1
+        s_col = rx * ux + ry * uy
+        perp = abs(-rx * uy + ry * ux)
+        if perp > half_perp + float(snap_tol_ft):
+            continue
+        if s_col + half_proj <= -float(snap_tol_ft) or s_col - half_proj >= seg_len + float(snap_tol_ft):
+            continue
+        cuts.append((max(0.0, s_col - half_proj), min(seg_len, s_col + half_proj)))
+
+    if not cuts:
+        return [wall_el]
+
+    # Merge overlapping cut intervals
+    cuts.sort()
+    merged = [list(cuts[0])]
+    for a, b in cuts[1:]:
+        if a <= merged[-1][1] + 0.01:
+            if b > merged[-1][1]:
+                merged[-1][1] = b
+        else:
+            merged.append([a, b])
+
+    spans = []
+    cur = 0.0
+    for a, b in merged:
+        if a - cur >= min_seg_ft:
+            spans.append((cur, a))
+        cur = max(cur, b)
+    if seg_len - cur >= min_seg_ft:
+        spans.append((cur, seg_len))
+
+    if not spans:
+        # Columns completely fill the span — omit redundant wall stub so it never overlaps columns!
+        return []
+
+    base_id = wall_el.get("id") or ""
+    result = []
+    for idx, (s0, s1) in enumerate(spans):
+        sub = dict(wall_el)
+        sub_geom = dict(geom)
+        sub_geom["startFt"] = {"x": round(x1 + ux * s0, 4), "y": round(y1 + uy * s0, 4)}
+        sub_geom["endFt"] = {"x": round(x1 + ux * s1, 4), "y": round(y1 + uy * s1, 4)}
+        sub_geom["sourceWallBfId"] = base_id
+        sub["geometry"] = sub_geom
+        sub["id"] = base_id if len(spans) == 1 else "{0}__S{1}".format(base_id, idx + 1)
+        result.append(sub)
+    return result
+
+
+def rehost_and_reposition_openings(openings, sliced_walls, margin_ft=0.90):
+    """Map each opening onto its matching sliced wall sub-segment and nudge clear of column faces/wall ends."""
+    by_source = {}
+    by_id = {}
+    for w in (sliced_walls or []):
+        wid = w.get("id")
+        src = (w.get("geometry") or {}).get("sourceWallBfId") or wid
+        by_id[wid] = w
+        by_source.setdefault(src, []).append(w)
+
+    repositioned = []
+    adjusted_count = 0
+    for op in (openings or []):
+        new_op = dict(op)
+        og = dict(op.get("geometry") or {})
+        parms = dict(op.get("parameters") or {})
+        orig_host = og.get("hostWallBfId")
+        candidates = by_source.get(orig_host) or ([by_id[orig_host]] if orig_host in by_id else [])
+        if not candidates:
+            repositioned.append(new_op)
+            continue
+
+        c = og.get("centerFt") or {}
+        cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        half_w = float(parms.get("widthIn") or 30.0) / 24.0
+
+        # Pick sliced segment whose span contains or is closest to opening center
+        best_w = None
+        best_dist = None
+        best_proj = None
+        for w in candidates:
+            p1, p2 = _seg_pts(w.get("geometry") or {})
+            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+            L = math.hypot(dx, dy)
+            if L < 0.05:
+                continue
+            ux, uy = dx / L, dy / L
+            t = (cx - p1[0]) * ux + (cy - p1[1]) * uy
+            clamped = max(0.0, min(L, t))
+            px, py = p1[0] + ux * clamped, p1[1] + uy * clamped
+            d = math.hypot(cx - px, cy - py)
+            if best_dist is None or d < best_dist:
+                best_dist = d
+                best_w = w
+                best_proj = (p1, ux, uy, L, t)
+
+        if best_w is not None and best_proj is not None:
+            p1, ux, uy, L, t = best_proj
+            og["hostWallBfId"] = best_w.get("id")
+            lo = half_w + float(margin_ft)
+            hi = L - half_w - float(margin_ft)
+            if hi >= lo:
+                new_t = max(lo, min(hi, t))
+            else:
+                new_t = L * 0.5
+            if abs(new_t - t) > 0.02:
+                og["centerFt"] = {"x": round(p1[0] + ux * new_t, 4), "y": round(p1[1] + uy * new_t, 4)}
+                og["repositionedForClearance"] = True
+                adjusted_count += 1
+        new_op["geometry"] = og
+        new_op["parameters"] = parms
+        repositioned.append(new_op)
+    return repositioned, adjusted_count
+
+
+def synthesize_missing_column_footings(columns, existing_footings, default_len_in=60.0, default_wid_in=60.0, default_dep_in=18.0):
+    """Ensure EVERY column has an isolated F1 footing beneath it (never leave a column floating without foundation)."""
+    existing = list(existing_footings or [])
+    synth = []
+    idx = 1
+    for col in (columns or []):
+        if find_matching_footing(col, existing + synth) is not None:
+            continue
+        col_id = col.get("id") or col.get("bfId") or "COL-{0}".format(idx)
+        c = (col.get("geometry") or col).get("centerFt") or {}
+        synth.append({
+            "id": "AUTO-FTG-{0:02d}".format(idx),
+            "bfCode": "F1",
+            "category": "footing",
+            "ownerCategory": "foundation",
+            "familyName": "Footing-Rectangular",
+            "typeName": "F1",
+            "geometry": {
+                "centerFt": {"x": round(float(c.get("x", 0.0)), 4), "y": round(float(c.get("y", 0.0)), 4)},
+                "columnBfId": col_id,
+                "synthesized": True,
+            },
+            "parameters": {
+                "lengthIn": float(default_len_in),
+                "widthIn": float(default_wid_in),
+                "depthIn": float(default_dep_in),
+            },
+        })
+        idx += 1
+    return synth
+
+
+def _is_parallel_close_beam(a, b, min_spacing_ft=2.0, min_overlap_ft=0.75):
+    """Return True when two parallel beams overlap lengthwise and sit closer than min_spacing_ft."""
+    ap1, ap2 = _seg_pts(a.get("geometry") or a)
+    bp1, bp2 = _seg_pts(b.get("geometry") or b)
+    ah = abs(ap2[1] - ap1[1]) <= abs(ap2[0] - ap1[0])
+    bh = abs(bp2[1] - bp1[1]) <= abs(bp2[0] - bp1[0])
+    if ah != bh:
+        return False
+    if ah:
+        gap = abs(0.5 * (ap1[1] + ap2[1]) - 0.5 * (bp1[1] + bp2[1]))
+        ov = min(max(ap1[0], ap2[0]), max(bp1[0], bp2[0])) - max(min(ap1[0], ap2[0]), min(bp1[0], bp2[0]))
+    else:
+        gap = abs(0.5 * (ap1[0] + ap2[0]) - 0.5 * (bp1[0] + bp2[0]))
+        ov = min(max(ap1[1], ap2[1]), max(bp1[1], bp2[1])) - max(min(ap1[1], ap2[1]), min(bp1[1], bp2[1]))
+    return gap < float(min_spacing_ft) and ov > float(min_overlap_ft)
+
+
+def _trim_beam_around_parallel_conflicts(beam_list, min_spacing_ft=2.0):
+    """Drop redundant synthesized side-by-side beams closer than min_spacing_ft to a main column/wall beam."""
+    # Prefer existing primary beams over synthesized beams, and longer main wall lines over bump-out slivers
+    def _rank(b):
+        bg = b.get("geometry") or b
+        is_synth = 1 if bg.get("synthesized") else 0
+        p1, p2 = _seg_pts(bg)
+        length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        return (is_synth, -length)
+
+    ordered = sorted(list(beam_list or []), key=_rank)
+    kept = []
+    dropped_ids = set()
+    for b in ordered:
+        bg = b.get("geometry") or b
+        conflict = False
+        for k in kept:
+            if _is_parallel_close_beam(b, k, min_spacing_ft=min_spacing_ft):
+                conflict = True
+                break
+        if conflict and bg.get("synthesized"):
+            dropped_ids.add(b.get("id"))
+            continue
+        kept.append(b)
+    return kept, dropped_ids
+
+
+def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in=9.0, default_depth_in=12.0, axis_tol_ft=0.5, dup_tol_ft=1.25, min_beam_spacing_ft=2.0):
+    """Build a continuous interconnecting B1 beam grid linking ALL columns AND running above ALL W1/W2 walls,
+    rejecting redundant side-by-side beams closer than min_beam_spacing_ft."""
+    existing = list(existing_beams or [])
+    col_beams = synthesize_column_intersection_beams(
+        columns, existing, default_width_in=default_width_in, default_depth_in=default_depth_in,
+        axis_tol_ft=axis_tol_ft, dup_tol_ft=dup_tol_ft,
+    )
+    pool = existing + col_beams
+    wall_beams = []
+    idx = len(col_beams) + 1
+
+    for w in (walls or []):
+        if (w.get("category") or "").lower() != "wall":
+            continue
+        p1, p2 = _seg_pts(w.get("geometry") or {})
+        seg_len = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        if seg_len < 0.75:
+            continue
+        horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+        covered = False
+        for b in pool:
+            bp1, bp2 = _seg_pts(b.get("geometry") or b)
+            b_horiz = abs(bp2[1] - bp1[1]) <= abs(bp2[0] - bp1[0])
+            if horiz and b_horiz and abs(0.5 * (p1[1] + p2[1]) - 0.5 * (bp1[1] + bp2[1])) <= min_beam_spacing_ft:
+                wlo, whi = min(p1[0], p2[0]), max(p1[0], p2[0])
+                blo, bhi = min(bp1[0], bp2[0]) - 0.5, max(bp1[0], bp2[0]) + 0.5
+                if blo <= wlo and bhi >= whi:
+                    covered = True
+                    break
+            elif (not horiz) and (not b_horiz) and abs(0.5 * (p1[0] + p2[0]) - 0.5 * (bp1[0] + bp2[0])) <= min_beam_spacing_ft:
+                wlo, whi = min(p1[1], p2[1]), max(p1[1], p2[1])
+                blo, bhi = min(bp1[1], bp2[1]) - 0.5, max(bp1[1], bp2[1]) + 0.5
+                if blo <= wlo and bhi >= whi:
+                    covered = True
+                    break
+        if covered:
+            continue
+        beam_el = {
+            "id": "AUTO-BM-{0:02d}".format(idx),
+            "bfCode": "B1",
+            "category": "beam",
+            "ownerCategory": "beams",
+            "familyName": "Concrete-Rectangular Beam",
+            "typeName": "B1",
+            "geometry": {
+                "startFt": {"x": round(p1[0], 4), "y": round(p1[1], 4)},
+                "endFt": {"x": round(p2[0], 4), "y": round(p2[1], 4)},
+                "aboveWallBfId": w.get("id"),
+                "synthesized": True,
+            },
+            "parameters": {
+                "widthIn": float(default_width_in),
+                "depthIn": float(default_depth_in),
+            },
+        }
+        wall_beams.append(beam_el)
+        pool.append(beam_el)
+        idx += 1
+
+    # Drop any synthesized side-by-side sliver beams closer than min_beam_spacing_ft
+    existing_ids = set(b.get("id") for b in existing)
+    kept, _ = _trim_beam_around_parallel_conflicts(existing + col_beams + wall_beams, min_spacing_ft=min_beam_spacing_ft)
+    return [b for b in kept if b.get("id") not in existing_ids]
+
+
+def detect_room_blockages(walls, openings, rooms=None):
+    """Identify potential blocking/duplicate walls that obstruct doors or leave rooms inaccessible."""
+    flagged = []
+    seen = set()
+    wlist = list(walls or [])
+    olist = list(openings or [])
+
+    # 1. Duplicate/overlapping parallel wall segments
+    for i in range(len(wlist)):
+        w1 = wlist[i]
+        p1, p2 = _seg_pts(w1.get("geometry") or {})
+        l1 = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        if l1 < 0.05:
+            continue
+        for j in range(i + 1, len(wlist)):
+            w2 = wlist[j]
+            q1, q2 = _seg_pts(w2.get("geometry") or {})
+            l2 = math.hypot(q2[0] - q1[0], q2[1] - q1[1])
+            if l2 < 0.05:
+                continue
+            same_fwd = math.hypot(p1[0] - q1[0], p1[1] - q1[1]) < 0.25 and math.hypot(p2[0] - q2[0], p2[1] - q2[1]) < 0.25
+            same_rev = math.hypot(p1[0] - q2[0], p1[1] - q2[1]) < 0.25 and math.hypot(p2[0] - q1[0], p2[1] - q1[1]) < 0.25
+            if same_fwd or same_rev:
+                wid = w2.get("id")
+                if wid not in seen:
+                    seen.add(wid)
+                    flagged.append({"wallId": wid, "reason": "Duplicate wall overlapping {0}".format(w1.get("id"))})
+
+    # 2. Non-host walls directly crossing/blocking a door swing/opening center
+    for op in olist:
+        if (op.get("category") or "").lower() != "door":
+            continue
+        host_id = (op.get("geometry") or {}).get("hostWallBfId")
+        host_src = host_id.split("__S")[0] if host_id else ""
+        c = (op.get("geometry") or {}).get("centerFt") or {}
+        cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        half_w = float((op.get("parameters") or {}).get("widthIn") or 30.0) / 24.0
+        for w in wlist:
+            wid = w.get("id")
+            wsrc = (w.get("geometry") or {}).get("sourceWallBfId") or wid
+            if wid == host_id or wsrc == host_src:
+                continue
+            p1, p2 = _seg_pts(w.get("geometry") or {})
+            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+            L = math.hypot(dx, dy)
+            if L < 0.05:
+                continue
+            u = max(0.0, min(1.0, ((cx - p1[0]) * dx + (cy - p1[1]) * dy) / (L * L)))
+            px, py = p1[0] + u * dx, p1[1] + u * dy
+            dist = math.hypot(cx - px, cy - py)
+            if dist < half_w * 0.65:
+                if wid not in seen:
+                    seen.add(wid)
+                    flagged.append({"wallId": wid, "reason": "Potentially blocks door {0} (dist={1:.2f} ft)".format(op.get("id"), dist)})
+
+    return flagged
+
+
+def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None):
+    """Collapse overlapping/adjacent columns within min_dist_ft, ALWAYS keeping the exterior one
+    (farthest from building centroid) and returning dropped column IDs so orphan footings are dropped too."""
+    cols = list(columns or [])
+    if not cols:
+        return [], 0, set()
+    if centroid_xy is None:
+        xs = [float(((c.get("geometry") or c).get("centerFt") or {}).get("x", 0.0)) for c in cols]
+        ys = [float(((c.get("geometry") or c).get("centerFt") or {}).get("y", 0.0)) for c in cols]
+        centroid_xy = (sum(xs) / float(len(xs)), sum(ys) / float(len(ys)))
+    cx0, cy0 = float(centroid_xy[0]), float(centroid_xy[1])
+
+    def _dist_out(col):
+        cc = (col.get("geometry") or col).get("centerFt") or {}
+        return math.hypot(float(cc.get("x", 0.0)) - cx0, float(cc.get("y", 0.0)) - cy0)
+
+    # Sort outermost (exterior) columns first so interior duplicates are always the ones dropped
+    ordered = sorted(cols, key=_dist_out, reverse=True)
+    kept = []
+    dropped_ids = set()
+    for col in ordered:
+        c = (col.get("geometry") or col).get("centerFt") or {}
+        cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        dup = False
+        for k in kept:
+            kc = (k.get("geometry") or k).get("centerFt") or {}
+            if math.hypot(float(kc.get("x", 0.0)) - cx, float(kc.get("y", 0.0)) - cy) < float(min_dist_ft):
+                dup = True
+                break
+        if dup:
+            cid = col.get("id") or col.get("bfId")
+            if cid:
+                dropped_ids.add(cid)
+        else:
+            kept.append(col)
+    return kept, len(dropped_ids), dropped_ids
+
+
+def snap_and_extend_intersecting_beams(beams, snap_tol_ft=2.0):
+    """Extend beam endpoints that sit within snap_tol_ft of a perpendicular intersecting beam
+    so every T-junction and L-corner beam connects cleanly centerline-to-centerline."""
+    blist = [dict(b, geometry=dict(b.get("geometry") or {})) for b in (beams or [])]
+    snapped = 0
+    for i in range(len(blist)):
+        bg = blist[i]["geometry"]
+        p1, p2 = _seg_pts(bg)
+        horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+        for end_key, pt, other_pt in (("startFt", p1, p2), ("endFt", p2, p1)):
+            best_pos = None
+            best_gap = None
+            for j in range(len(blist)):
+                if i == j:
+                    continue
+                qg = blist[j]["geometry"]
+                q1, q2 = _seg_pts(qg)
+                q_horiz = abs(q2[1] - q1[1]) <= abs(q2[0] - q1[0])
+                if horiz == q_horiz:
+                    continue
+                if horiz:
+                    qx = 0.5 * (q1[0] + q2[0])
+                    qlo, qhi = min(q1[1], q2[1]) - snap_tol_ft, max(q1[1], q2[1]) + snap_tol_ft
+                    gap = abs(pt[0] - qx)
+                    if qlo <= pt[1] <= qhi and 0.02 < gap <= snap_tol_ft:
+                        # Do not reverse beam direction
+                        if (pt[0] <= other_pt[0] and qx < other_pt[0]) or (pt[0] >= other_pt[0] and qx > other_pt[0]):
+                            if best_gap is None or gap < best_gap:
+                                best_gap = gap
+                                best_pos = {"x": round(qx, 4), "y": round(pt[1], 4)}
+                else:
+                    qy = 0.5 * (q1[1] + q2[1])
+                    qlo, qhi = min(q1[0], q2[0]) - snap_tol_ft, max(q1[0], q2[0]) + snap_tol_ft
+                    gap = abs(pt[1] - qy)
+                    if qlo <= pt[0] <= qhi and 0.02 < gap <= snap_tol_ft:
+                        if (pt[1] <= other_pt[1] and qy < other_pt[1]) or (pt[1] >= other_pt[1] and qy > other_pt[1]):
+                            if best_gap is None or gap < best_gap:
+                                best_gap = gap
+                                best_pos = {"x": round(pt[0], 4), "y": round(qy, 4)}
+            if best_pos is not None:
+                bg[end_key] = best_pos
+                snapped += 1
+    return blist, snapped
+
+
+def match_beam_widths_to_columns(beams, columns, match_tol_ft=1.5):
+    """Set every beam's widthIn to match its supporting column(s) so beam & column widths align flush."""
+    cols = list(columns or [])
+    if not cols:
+        return list(beams or []), 0
+    col_by_id = dict((c.get("id") or c.get("bfId"), c) for c in cols if (c.get("id") or c.get("bfId")))
+
+    def _col_span_width_in(col, beam_is_horiz):
+        p = col.get("parameters") or col
+        w_in = float(p.get("widthIn") or 10.0)
+        d_in = float(p.get("depthIn") or w_in)
+        # For horizontal X-axis beam, beam width runs along Y (column depthIn); for Y-axis beam, along X (widthIn)
+        return d_in if beam_is_horiz else w_in
+
+    def _nearest_col(pt_xy):
+        best = None
+        best_d = None
+        for c in cols:
+            cc = (c.get("geometry") or c).get("centerFt") or {}
+            d = math.hypot(float(cc.get("x", 0.0)) - pt_xy[0], float(cc.get("y", 0.0)) - pt_xy[1])
+            if d <= float(match_tol_ft) and (best_d is None or d < best_d):
+                best_d = d
+                best = c
+        return best
+
+    out = []
+    updated = 0
+    for b in (beams or []):
+        nb = dict(b)
+        bg = dict(b.get("geometry") or {})
+        bp = dict(b.get("parameters") or {})
+        p1, p2 = _seg_pts(bg)
+        beam_is_horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+
+        c_start = col_by_id.get(bg.get("startColumnBfId")) or _nearest_col(p1)
+        c_end = col_by_id.get(bg.get("endColumnBfId")) or _nearest_col(p2)
+        widths = []
+        if c_start is not None:
+            widths.append(_col_span_width_in(c_start, beam_is_horiz))
+        if c_end is not None:
+            widths.append(_col_span_width_in(c_end, beam_is_horiz))
+        if widths:
+            target_w = round(min(widths), 2)
+            old_w = float(bp.get("widthIn") or 0.0)
+            if abs(old_w - target_w) > 0.01:
+                bp["widthIn"] = target_w
+                updated += 1
+        nb["geometry"] = bg
+        nb["parameters"] = bp
+        out.append(nb)
+    return out, updated
+
+
+def unify_column_sizes(columns, target_in=None):
+    """Make all columns uniform square size (matching exterior wall width / mode column width)."""
+    cols = list(columns or [])
+    if not cols:
+        return []
+    if target_in is None:
+        counts = {}
+        for c in cols:
+            p = c.get("parameters") or c
+            w = round(float(p.get("widthIn") or 10.0), 2)
+            d = round(float(p.get("depthIn") or w), 2)
+            if abs(w - d) < 0.1:
+                counts[w] = counts.get(w, 0) + 1
+        target_in = max(counts, key=counts.get) if counts else 15.0
+    out = []
+    for c in cols:
+        nc = dict(c)
+        np = dict(c.get("parameters") or {})
+        np["widthIn"] = float(target_in)
+        np["depthIn"] = float(target_in)
+        nc["parameters"] = np
+        out.append(nc)
+    return out
+
+
+def filter_unenclosed_outdoor_slabs(slabs, doors=None):
+    """Omit unenclosed outdoor terrace/balcony/patio/deck slabs when no door opens onto them."""
+    out = []
+    removed = 0
+    door_pts = []
+    for d in (doors or []):
+        dc = (d.get("geometry") or {}).get("centerFt") or {}
+        door_pts.append((float(dc.get("x", 0.0)), float(dc.get("y", 0.0))))
+    for sl in (slabs or []):
+        sg = sl.get("geometry") or {}
+        kind = (sg.get("kind") or "").lower()
+        if kind in ("terrace", "balcony", "patio", "deck", "porch"):
+            poly = [(float(p.get("x", 0.0)), float(p.get("y", 0.0))) for p in (sg.get("polygonFt") or [])]
+            has_door = False
+            for dp in door_pts:
+                if poly and point_in_polygon(dp, poly):
+                    has_door = True
+                    break
+            if not has_door:
+                removed += 1
+                continue
+        out.append(sl)
+    return out, removed
+def filter_windows_clashing_stairs(openings, stairs, pad_ft=1.25):
+    """Remove exterior windows that directly overlap a staircase run/landing footprint."""
+    st_list = list(stairs or [])
+    if not st_list:
+        return list(openings or []), 0
+    kept = []
+    removed = 0
+    for op in (openings or []):
+        if (op.get("category") or "").lower() != "window":
+            kept.append(op)
+            continue
+        oc = (op.get("geometry") or {}).get("centerFt") or {}
+        ox, oy = float(oc.get("x", 0.0)), float(oc.get("y", 0.0))
+        hit = False
+        for st in st_list:
+            sg = st.get("geometry") or {}
+            sp1 = sg.get("startFt") or {}
+            sp2 = sg.get("endFt") or {}
+            half_w = float((st.get("parameters") or {}).get("widthIn") or 38.0) / 24.0
+            sx_lo = min(float(sp1.get("x", 0.0)), float(sp2.get("x", 0.0))) - pad_ft
+            sx_hi = max(float(sp1.get("x", 0.0)), float(sp2.get("x", 0.0))) + pad_ft
+            sy_lo = min(float(sp1.get("y", 0.0)), float(sp2.get("y", 0.0))) - half_w - 0.5
+            sy_hi = max(float(sp1.get("y", 0.0)), float(sp2.get("y", 0.0))) + half_w + 0.5
+            if sx_lo <= ox <= sx_hi and sy_lo <= oy <= sy_hi:
+                hit = True
+                break
+        if hit:
+            removed += 1
+        else:
+            kept.append(op)
+    return kept, removed
+
+
+def _beam_endpoint_connected(pt, idx, beams, columns, tol_ft=0.35):
+    for c in columns:
+        cc = (c.get("geometry") or c).get("centerFt") or {}
+        if math.hypot(float(cc.get("x", 0.0)) - pt[0], float(cc.get("y", 0.0)) - pt[1]) <= tol_ft + 0.25:
+            return True
+    for j, b in enumerate(beams):
+        if j == idx:
+            continue
+        q1, q2 = _seg_pts(b.get("geometry") or b)
+        dx, dy = q2[0] - q1[0], q2[1] - q1[1]
+        L = math.hypot(dx, dy)
+        if L < 0.05:
+            continue
+        u = max(0.0, min(1.0, ((pt[0] - q1[0]) * dx + (pt[1] - q1[1]) * dy) / (L * L)))
+        if math.hypot(pt[0] - (q1[0] + u * dx), pt[1] - (q1[1] + u * dy)) <= tol_ft:
+            return True
+    return False
+
+
+def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0):
+    """Guarantee ZERO abrupt/floating beam ends:
+    1. Extend every free endpoint straight along its axis to hit the nearest perpendicular beam or column
+    2. Drop any synthesized stub beam whose free end still cannot reach a support."""
+    blist = [dict(b, geometry=dict(b.get("geometry") or {})) for b in (beams or [])]
+    cols = list(columns or [])
+    extended = 0
+    dropped = 0
+
+    for _pass in range(3):
+        # Pass A: Extend free endpoints onto nearest perpendicular beam/column within max_extend_ft
+        for i in range(len(blist)):
+            bg = blist[i]["geometry"]
+            p1, p2 = _seg_pts(bg)
+            horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+            for end_key, pt, other_pt in (("startFt", p1, p2), ("endFt", p2, p1)):
+                if _beam_endpoint_connected(pt, i, blist, cols):
+                    continue
+                best_pos = None
+                best_gap = None
+                dir_sign = 1.0 if (pt[0] >= other_pt[0] if horiz else pt[1] >= other_pt[1]) else -1.0
+                for j in range(len(blist)):
+                    if i == j:
+                        continue
+                    q1, q2 = _seg_pts(blist[j]["geometry"])
+                    q_horiz = abs(q2[1] - q1[1]) <= abs(q2[0] - q1[0])
+                    if horiz == q_horiz:
+                        continue
+                    if horiz:
+                        qx = 0.5 * (q1[0] + q2[0])
+                        qlo, qhi = min(q1[1], q2[1]) - 0.5, max(q1[1], q2[1]) + 0.5
+                        step = (qx - pt[0]) * dir_sign
+                        if qlo <= pt[1] <= qhi and -0.1 <= step <= max_extend_ft:
+                            if best_gap is None or abs(step) < best_gap:
+                                best_gap = abs(step)
+                                best_pos = {"x": round(qx, 4), "y": round(pt[1], 4)}
+                    else:
+                        qy = 0.5 * (q1[1] + q2[1])
+                        qlo, qhi = min(q1[0], q2[0]) - 0.5, max(q1[0], q2[0]) + 0.5
+                        step = (qy - pt[1]) * dir_sign
+                        if qlo <= pt[0] <= qhi and -0.1 <= step <= max_extend_ft:
+                            if best_gap is None or abs(step) < best_gap:
+                                best_gap = abs(step)
+                                best_pos = {"x": round(pt[0], 4), "y": round(qy, 4)}
+                if best_pos is not None:
+                    bg[end_key] = best_pos
+                    extended += 1
+
+        # Pass B: Drop any synthesized stub beam that STILL has an unconnected free end
+        next_list = []
+        changed = False
+        for i, b in enumerate(blist):
+            bg = b["geometry"]
+            p1, p2 = _seg_pts(bg)
+            c1 = _beam_endpoint_connected(p1, i, blist, cols)
+            c2 = _beam_endpoint_connected(p2, i, blist, cols)
+            if bg.get("synthesized") and not (c1 and c2):
+                dropped += 1
+                changed = True
+                continue
+            next_list.append(b)
+        blist = next_list
+        if not changed:
+            break
+    # Connect any beam endpoint that has ZERO intersecting perpendicular beams (even if resting on a column,
+    # e.g., East bump-out AUTO-BM-07 at x=33.97 vs GF-BM-06 ending at x=32.64!)
+    for i in range(len(blist)):
+        bg = blist[i]["geometry"]
+        p1, p2 = _seg_pts(bg)
+        horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+        for end_key, pt, other_pt in (("startFt", p1, p2), ("endFt", p2, p1)):
+            if _beam_endpoint_connected(pt, i, blist, [], tol_ft=0.25):
+                continue
+            dir_sign = 1.0 if (pt[0] >= other_pt[0] if horiz else pt[1] >= other_pt[1]) else -1.0
+            for j in range(len(blist)):
+                if i == j:
+                    continue
+                qg = blist[j]["geometry"]
+                q1, q2 = _seg_pts(qg)
+                q_horiz = abs(q2[1] - q1[1]) <= abs(q2[0] - q1[0])
+                if horiz == q_horiz:
+                    continue
+                if not horiz:
+                    qy = 0.5 * (q1[1] + q2[1])
+                    step = (qy - pt[1]) * dir_sign
+                    qlo, qhi = min(q1[0], q2[0]), max(q1[0], q2[0])
+                    if 0.0 <= step <= max_extend_ft and abs(pt[0] - qhi) <= 2.0:
+                        bg[end_key] = {"x": round(pt[0], 4), "y": round(qy, 4)}
+                        end_q = "startFt" if q1[0] >= q2[0] else "endFt"
+                        qg[end_q] = {"x": round(pt[0], 4), "y": round(qy, 4)}
+                        extended += 2
+                        break
+                    elif 0.0 <= step <= max_extend_ft and abs(pt[0] - qlo) <= 2.0:
+                        bg[end_key] = {"x": round(pt[0], 4), "y": round(qy, 4)}
+                        end_q = "startFt" if q1[0] <= q2[0] else "endFt"
+                        qg[end_q] = {"x": round(pt[0], 4), "y": round(qy, 4)}
+                        extended += 2
+                        break
+
+    return blist, extended, dropped
+
+
+def derive_and_snap_grids_to_columns(columns, existing_grids=None, snap_tol_ft=0.75, cluster_tol_ft=2.2, master_grids=None):
+    """Build minimal clean X (A,B,C...) and Y (1,2,3...) datum grids — NO unnecessary C1/C2 or
+    tight double-bubble grids (e.g., 1/2 at 0.90 ft or F/G at 1.33 ft). If master_grids is supplied,
+    use it directly. Columns only snap to a grid when within snap_tol_ft (never drift structural walls!)."""
+    cols = list(columns or [])
+    if not cols:
+        return cols, list(master_grids or []), {}
+
+    if master_grids:
+        new_grids = list(master_grids)
+        final_x = [(float(g["positionFt"]), str(g["label"])) for g in new_grids if (g.get("axis") or "").upper() == "X"]
+        final_y = [(float(g["positionFt"]), str(g["label"])) for g in new_grids if (g.get("axis") or "").upper() == "Y"]
+    else:
+        base_grids = list(existing_grids or [])
+
+        def _cluster_axes(vals, tol):
+            clusters = []
+            for v in sorted(round(float(x), 2) for x in vals):
+                if clusters and abs(v - clusters[-1][-1]) <= float(tol):
+                    clusters[-1].append(v)
+                else:
+                    clusters.append([v])
+            # Pick representative position (mode/median, keeping primary column line)
+            return [round(cl[0], 2) if len(cl) == 1 else round(sum(cl) / float(len(cl)), 2) for cl in clusters]
+
+        x_axes = _cluster_axes([((c.get("geometry") or c).get("centerFt") or {}).get("x", 0.0) for c in cols], cluster_tol_ft)
+        y_axes = _cluster_axes([((c.get("geometry") or c).get("centerFt") or {}).get("y", 0.0) for c in cols], cluster_tol_ft)
+
+        # Keep exact base grid line when close (<= snap_tol_ft)
+        base_x = [round(float(g["positionFt"]), 2) for g in base_grids if (g.get("axis") or "").upper() == "X"]
+        base_y = [round(float(g["positionFt"]), 2) for g in base_grids if (g.get("axis") or "").upper() == "Y"]
+        x_axes = sorted(set(min(base_x, key=lambda b: abs(b - a)) if (base_x and min(abs(b - a) for b in base_x) <= snap_tol_ft) else a for a in x_axes))
+        y_axes = sorted(set(min(base_y, key=lambda b: abs(b - a)) if (base_y and min(abs(b - a) for b in base_y) <= snap_tol_ft) else a for a in y_axes))
+
+        min_x = min(x_axes) - 5.0
+        max_x = max(x_axes) + 5.0
+        min_y = min(y_axes) - 5.0
+        max_y = max(y_axes) + 5.0
+
+        new_grids = []
+        alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        final_x = []
+        for i, pos in enumerate(x_axes):
+            lbl = alpha[i] if i < len(alpha) else "X{0}".format(i + 1)
+            final_x.append((pos, lbl))
+            new_grids.append({
+                "id": "GRD-" + str(lbl),
+                "label": str(lbl),
+                "axis": "X",
+                "positionFt": pos,
+                "spanMinFt": round(min_y, 2),
+                "spanMaxFt": round(max_y, 2),
+            })
+
+        final_y = []
+        for j, pos in enumerate(y_axes):
+            lbl = str(j + 1)
+            final_y.append((pos, lbl))
+            new_grids.append({
+                "id": "GRD-" + str(lbl),
+                "label": str(lbl),
+                "axis": "Y",
+                "positionFt": pos,
+                "spanMinFt": round(min_x, 2),
+                "spanMaxFt": round(max_x, 2),
+            })
+
+    snapped_cols = []
+    col_grid_map = {}
+    for c in cols:
+        nc = dict(c)
+        ng = dict(c.get("geometry") or {})
+        cc = dict(ng.get("centerFt") or {})
+        cx, cy = float(cc.get("x", 0.0)), float(cc.get("y", 0.0))
+        nx_pos, nx_lbl = min(final_x, key=lambda pair: abs(pair[0] - cx)) if final_x else (cx, "A")
+        ny_pos, ny_lbl = min(final_y, key=lambda pair: abs(pair[0] - cy)) if final_y else (cy, "1")
+        # Snap column ONLY if within snap_tol_ft so merged tight display grids never pull real walls out of place!
+        snapped_x = nx_pos if abs(nx_pos - cx) <= float(snap_tol_ft) else cx
+        snapped_y = ny_pos if abs(ny_pos - cy) <= float(snap_tol_ft) else cy
+        ng["centerFt"] = {"x": snapped_x, "y": snapped_y}
+        ng["gridIntersection"] = "{0}-{1}".format(nx_lbl, ny_lbl)
+        nc["geometry"] = ng
+        snapped_cols.append(nc)
+        col_grid_map[c.get("id") or ""] = ng["gridIntersection"]
+
+    return snapped_cols, new_grids, col_grid_map
+
+
+def prepare_floor_elements_for_build(elements, existing_grids=None):
+    """Apply pure-Python pre-build geometry normalization:
+    0. Capture closed un-sliced exterior footprint polygon BEFORE slicing walls!
+    1. Deduplicate any overlapping/close columns (< 2.8 ft), keeping the exterior one
+    2. Unify all columns to a single uniform square size matching exterior wall width
+    3. Synthesize missing footings so 100% of columns have a foundation
+    4. Slice ALL walls (W1 + W2) around ALL column faces (start, middle, end)
+    5. Re-host and nudge doors/windows clear of column faces / wall ends
+    6. Synthesize full interconnecting beam grid across columns AND above all W1/W2 walls
+    7. Match EVERY beam width to its supporting column width & snap intersecting beam ends
+    8. Detect potential blocking/duplicate walls (returned separately for user confirmation)
+    """
+    raw = list(elements or [])
+    raw_footprint_poly = build_exterior_footprint_polygon(raw)
+    raw_centroid = footprint_centroid(raw)
+    walls = [e for e in raw if (e.get("category") or "").lower() == "wall"]
+    raw_cols = [e for e in raw if (e.get("category") or "").lower() == "column"]
+    deduped_cols, cols_deduped, dropped_col_ids = deduplicate_columns(raw_cols, min_dist_ft=2.8, centroid_xy=raw_centroid)
+    # Match uniform column width to exterior wall thickness (or mode square column size)
+    ext_thks = [float((w.get("parameters") or {}).get("thicknessIn") or 0) for w in walls if ((w.get("geometry") or {}).get("kind") or "").lower() == "external"]
+    uniform_col_in = max(ext_thks) if ext_thks and max(ext_thks) > 0 else None
+    sized_cols = unify_column_sizes(deduped_cols, target_in=uniform_col_in)
+    # Snap every column cleanly onto a named X-Y grid intersection (adds missing horizontal/vertical grid lines)
+    cols, aligned_grids, col_grid_map = derive_and_snap_grids_to_columns(sized_cols, existing_grids=existing_grids)
+    # Remove any footings belonging to dropped interior duplicate columns so no double foundation appears!
+    ftgs = [
+        e for e in raw
+        if (e.get("category") or "").lower() == "footing"
+        and ((e.get("geometry") or {}).get("columnBfId") not in dropped_col_ids)
+    ]
+    beams = [e for e in raw if (e.get("category") or "").lower() == "beam"]
+    ops = [e for e in raw if (e.get("category") or "").lower() in ("door", "window", "opening")]
+    others = [e for e in raw if (e.get("category") or "").lower() not in ("column", "footing", "wall", "beam", "door", "window", "opening")]
+
+    synth_ftgs = synthesize_missing_column_footings(cols, ftgs)
+    all_ftgs = ftgs + synth_ftgs
+
+    sliced_walls = []
+    for w in walls:
+        sliced_walls.extend(slice_wall_around_columns(w, cols))
+
+    stairs = [e for e in raw if (e.get("category") or "").lower() == "stair"]
+    slabs_raw = [e for e in others if (e.get("category") or "").lower() == "slab"]
+    non_slab_others = [e for e in others if (e.get("category") or "").lower() != "slab"]
+    filtered_ops, stair_win_removed = filter_windows_clashing_stairs(ops, stairs)
+    rehosted_ops, adjusted_ops = rehost_and_reposition_openings(filtered_ops, sliced_walls)
+    doors_only = [e for e in rehosted_ops if (e.get("category") or "").lower() == "door"]
+    kept_slabs, outdoor_slabs_removed = filter_unenclosed_outdoor_slabs(slabs_raw, doors=doors_only)
+    others = kept_slabs + non_slab_others
+    synth_beams = synthesize_full_beam_system(cols, walls, beams)
+    matched_beams, beams_width_matched = match_beam_widths_to_columns(beams + synth_beams, cols)
+    snapped_beams, beams_snapped = snap_and_extend_intersecting_beams(matched_beams)
+    all_beams, beams_ext, beams_stub_dropped = connect_all_abrupt_beam_ends(snapped_beams, cols)
+    blockages = detect_room_blockages(sliced_walls, rehosted_ops)
+
+    return {
+        "elements": cols + all_ftgs + sliced_walls + all_beams + rehosted_ops + others,
+        "footprintPoly": raw_footprint_poly,
+        "centroid": raw_centroid,
+        "grids": aligned_grids,
+        "columnGridMap": col_grid_map,
+        "stats": {
+            "columns": len(cols),
+            "columnsDeduped": cols_deduped,
+            "droppedColumnIds": sorted(dropped_col_ids),
+            "uniformColIn": float(cols[0]["parameters"]["widthIn"]) if cols else 0.0,
+            "gridsCount": len(aligned_grids),
+            "footingsOrig": len(ftgs),
+            "footingsSynth": len(synth_ftgs),
+            "wallsOrig": len(walls),
+            "wallsSliced": len(sliced_walls),
+            "beamsOrig": len(beams),
+            "beamsSynth": len(synth_beams),
+            "beamsWidthMatched": beams_width_matched,
+            "beamsSnapped": beams_snapped + beams_ext,
+            "beamsStubsDropped": beams_stub_dropped,
+            "stairWindowsRemoved": stair_win_removed,
+            "outdoorSlabsRemoved": outdoor_slabs_removed,
+            "openingsAdjusted": adjusted_ops,
+            "blockageWarnings": len(blockages),
+        },
+        "blockages": blockages,
+    }
+
+
+def trim_wall_endpoints_to_columns(start_ft, end_ft, columns, snap_tol_ft=0.75, min_len_ft=0.1):
+    """Trim wall start/end points back to the face of corner/junction columns along the wall axis."""
+    x1, y1 = float(start_ft.get("x", 0.0)), float(start_ft.get("y", 0.0))
+    x2, y2 = float(end_ft.get("x", 0.0)), float(end_ft.get("y", 0.0))
+    dx = x2 - x1
+    dy = y2 - y1
+    seg_len = math.hypot(dx, dy)
+    if seg_len < min_len_ft or not columns:
+        return dict(start_ft), dict(end_ft), False
+
+    ux = dx / seg_len
+    uy = dy / seg_len
+    s_start = 0.0
+    s_end = seg_len
+    trimmed = False
+
+    for col in columns:
+        c = (col.get("geometry") or {}).get("centerFt") or col.get("centerFt") or {}
+        cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        parms = col.get("parameters") or {}
+        w_in = float(parms.get("widthIn") or col.get("widthIn") or 10.0)
+        d_in = float(parms.get("depthIn") or col.get("depthIn") or w_in)
+        w_ft = w_in / 12.0
+        d_ft = d_in / 12.0
+        max_half = max(w_ft, d_ft) * 0.5
+        half_proj = abs(ux) * (w_ft * 0.5) + abs(uy) * (d_ft * 0.5)
+
+        rx = cx - x1
+        ry = cy - y1
+        s_col = rx * ux + ry * uy
+        perp = abs(-rx * uy + ry * ux)
+        if perp > max_half + 0.35:
+            continue
+
+        dist_start = abs(s_col - 0.0)
+        dist_end = abs(seg_len - s_col)
+        if dist_start <= max_half + float(snap_tol_ft) and s_col + half_proj > s_start:
+            cand = s_col + half_proj
+            if s_end - cand >= min_len_ft:
+                s_start = cand
+                trimmed = True
+        elif dist_end <= max_half + float(snap_tol_ft) and s_col - half_proj < s_end:
+            cand = s_col - half_proj
+            if cand - s_start >= min_len_ft:
+                s_end = cand
+                trimmed = True
+
+    if not trimmed or (s_end - s_start) < min_len_ft:
+        return dict(start_ft), dict(end_ft), False
+
+    return (
+        {"x": round(x1 + ux * s_start, 4), "y": round(y1 + uy * s_start, 4)},
+        {"x": round(x1 + ux * s_end, 4), "y": round(y1 + uy * s_end, 4)},
+        True,
+    )
+
+
+def _beam_covers_pair(beam, p1, p2, tol_ft=1.5):
+    bp1, bp2 = _seg_pts(beam.get("geometry") or beam)
+    d_fwd = math.hypot(bp1[0] - p1[0], bp1[1] - p1[1]) + math.hypot(bp2[0] - p2[0], bp2[1] - p2[1])
+    d_rev = math.hypot(bp1[0] - p2[0], bp1[1] - p2[1]) + math.hypot(bp2[0] - p1[0], bp2[1] - p1[1])
+    return min(d_fwd, d_rev) <= float(tol_ft) * 2.0
+
+
+def synthesize_column_intersection_beams(columns, existing_beams, default_width_in=9.0, default_depth_in=12.0, axis_tol_ft=0.25, dup_tol_ft=1.5):
+    """Add orthogonal B1 beams between nearest adjacent aligned columns wherever no beam already spans them."""
+    cols = list(columns or [])
+    if len(cols) < 2:
+        return []
+    existing = list(existing_beams or [])
+    existing_pairs = set()
+    for b in existing:
+        bg = b.get("geometry") or b
+        sc = bg.get("startColumnBfId")
+        ec = bg.get("endColumnBfId")
+        if sc and ec:
+            existing_pairs.add(tuple(sorted((sc, ec))))
+
+    def _cxy(col):
+        c = (col.get("geometry") or {}).get("centerFt") or col.get("centerFt") or {}
+        return float(c.get("x", 0.0)), float(c.get("y", 0.0))
+
+    seen_pairs = set(existing_pairs)
+    synth = []
+    idx_counter = 1
+
+    for i in range(len(cols)):
+        c1 = cols[i]
+        id1 = c1.get("id") or c1.get("bfId") or "COL-{0}".format(i + 1)
+        x1, y1 = _cxy(c1)
+
+        # Nearest neighbor in each cardinal direction (+X, -X, +Y, -Y)
+        nearest = {"px": None, "nx": None, "py": None, "ny": None}
+        for j in range(len(cols)):
+            if i == j:
+                continue
+            c2 = cols[j]
+            x2, y2 = _cxy(c2)
+            dx = x2 - x1
+            dy = y2 - y1
+            if abs(dy) <= float(axis_tol_ft) and abs(dx) > 1.0:
+                key = "px" if dx > 0 else "nx"
+                dist = abs(dx)
+                if nearest[key] is None or dist < nearest[key][0]:
+                    nearest[key] = (dist, j, x2, y2)
+            elif abs(dx) <= float(axis_tol_ft) and abs(dy) > 1.0:
+                key = "py" if dy > 0 else "ny"
+                dist = abs(dy)
+                if nearest[key] is None or dist < nearest[key][0]:
+                    nearest[key] = (dist, j, x2, y2)
+
+        for key in ("px", "nx", "py", "ny"):
+            item = nearest[key]
+            if item is None:
+                continue
+            _, j, x2, y2 = item
+            c2 = cols[j]
+            id2 = c2.get("id") or c2.get("bfId") or "COL-{0}".format(j + 1)
+            pair = tuple(sorted((id1, id2)))
+            if pair in seen_pairs:
+                continue
+            if any(_beam_covers_pair(b, (x1, y1), (x2, y2), dup_tol_ft) for b in existing):
+                seen_pairs.add(pair)
+                continue
+            # Also skip if collinear existing beam passes through both column centers
+            covered_by_collinear = False
+            for b in existing:
+                bp1, bp2 = _seg_pts(b.get("geometry") or b)
+                if abs(bp1[1] - bp2[1]) <= axis_tol_ft and abs(y1 - bp1[1]) <= axis_tol_ft and abs(y2 - bp1[1]) <= axis_tol_ft:
+                    lo, hi = min(bp1[0], bp2[0]) - dup_tol_ft, max(bp1[0], bp2[0]) + dup_tol_ft
+                    if lo <= x1 <= hi and lo <= x2 <= hi:
+                        covered_by_collinear = True
+                        break
+                if abs(bp1[0] - bp2[0]) <= axis_tol_ft and abs(x1 - bp1[0]) <= axis_tol_ft and abs(x2 - bp1[0]) <= axis_tol_ft:
+                    lo, hi = min(bp1[1], bp2[1]) - dup_tol_ft, max(bp1[1], bp2[1]) + dup_tol_ft
+                    if lo <= y1 <= hi and lo <= y2 <= hi:
+                        covered_by_collinear = True
+                        break
+            if covered_by_collinear:
+                seen_pairs.add(pair)
+                continue
+
+            seen_pairs.add(pair)
+            synth.append({
+                "id": "AUTO-BM-{0:02d}".format(idx_counter),
+                "bfCode": "B1",
+                "category": "beam",
+                "ownerCategory": "beams",
+                "familyName": "Concrete-Rectangular Beam",
+                "typeName": "B1",
+                "geometry": {
+                    "startFt": {"x": round(x1, 4), "y": round(y1, 4)},
+                    "endFt": {"x": round(x2, 4), "y": round(y2, 4)},
+                    "startColumnBfId": id1,
+                    "endColumnBfId": id2,
+                    "synthesized": True,
+                },
+                "parameters": {
+                    "widthIn": float(default_width_in),
+                    "depthIn": float(default_depth_in),
+                },
+            })
+            idx_counter += 1
+    return synth
+
+
+def find_matching_footing(column_el, footing_elements, max_dist_ft=1.0):
+    """Find the footing supporting a column (by columnBfId first; unclaimed nearest center as fallback)."""
+    col_id = column_el.get("id") or column_el.get("bfId")
+    cg = column_el.get("geometry") or column_el
+    cc = cg.get("centerFt") or {}
+    cx, cy = float(cc.get("x", 0.0)), float(cc.get("y", 0.0))
+    for f in (footing_elements or []):
+        fg = f.get("geometry") or f
+        if col_id and (fg.get("columnBfId") == col_id or f.get("columnBfId") == col_id):
+            return f
+    best = None
+    best_d = None
+    for f in (footing_elements or []):
+        fg = f.get("geometry") or f
+        # Never let a different column steal a footing explicitly assigned to another column
+        assigned_col = fg.get("columnBfId") or f.get("columnBfId")
+        if assigned_col and col_id and assigned_col != col_id:
+            continue
+        fc = fg.get("centerFt") or {}
+        d = math.hypot(float(fc.get("x", 0.0)) - cx, float(fc.get("y", 0.0)) - cy)
+        if d <= float(max_dist_ft) and (best_d is None or d < best_d):
+            best_d = d
+            best = f
+    return best
+
+
+def compute_interior_wall_top_offset_ft(wall_el, beam_elements, default_beam_depth_in=12.0, overlap_tol_ft=1.0):
+    """Return negative top offset (ft) from Level 2 so interior walls attach cleanly to bottom of beams."""
+    if not beam_elements:
+        return 0.0
+    wg = wall_el.get("geometry") or wall_el
+    p1, p2 = _seg_pts(wg)
+    w_horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+    matched_depth_in = None
+    for b in beam_elements:
+        bg = b.get("geometry") or b
+        bp = b.get("parameters") or b
+        bp1, bp2 = _seg_pts(bg)
+        b_horiz = abs(bp2[1] - bp1[1]) <= abs(bp2[0] - bp1[0])
+        if w_horiz and b_horiz and abs(p1[1] - bp1[1]) <= overlap_tol_ft:
+            if max(p1[0], p2[0]) >= min(bp1[0], bp2[0]) - overlap_tol_ft and min(p1[0], p2[0]) <= max(bp1[0], bp2[0]) + overlap_tol_ft:
+                matched_depth_in = float(bp.get("depthIn") or default_beam_depth_in)
+                break
+        if (not w_horiz) and (not b_horiz) and abs(p1[0] - bp1[0]) <= overlap_tol_ft:
+            if max(p1[1], p2[1]) >= min(bp1[1], bp2[1]) - overlap_tol_ft and min(p1[1], p2[1]) <= max(bp1[1], bp2[1]) + overlap_tol_ft:
+                matched_depth_in = float(bp.get("depthIn") or default_beam_depth_in)
+                break
+    depth_in = matched_depth_in if matched_depth_in is not None else float(default_beam_depth_in)
+    return -round(depth_in / 12.0, 4)
+
+
+def _detect_brick_side(doc, wall_type):
+    """Inspect CompoundStructure layers to report whether brick is on exterior (layer 0) or interior (last)."""
+    try:
+        cs = wall_type.GetCompoundStructure()
+        if cs is None or cs.LayerCount < 1:
+            return "unknown"
+        layers = list(cs.GetLayers())
+        n = len(layers)
+        for i in range(n):
+            mid = layers[i].MaterialId
+            if mid is None or mid == ElementId.InvalidElementId:
+                continue
+            mat = doc.GetElement(mid)
+            mname = _get_element_name(mat).lower() if mat is not None else ""
+            if "brick" in mname or "masonry" in mname:
+                if i == 0 or i < n * 0.5:
+                    return "ext"
+                return "int"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _end_touches_column(pt_xy, columns, tol_ft=1.25):
+    for col in (columns or []):
+        c = (col.get("geometry") or col).get("centerFt") or {}
+        if math.hypot(float(c.get("x", 0.0)) - pt_xy[0], float(c.get("y", 0.0)) - pt_xy[1]) <= float(tol_ft):
+            return True
+    return False
+
+
+def _orient_and_anchor_wall(doc, wall, is_external, footprint_poly, centroid_xy, diag_log=None, bf_id="", columns=None):
+    """Regenerate, disallow wall auto-joins ONLY at column-touching ends (clean miter at wall-wall corners!),
+    flip exterior wall so brick faces OUT, set Core Face: Exterior."""
+    flipped = False
+    try:
+        loc_j = wall.Location
+        if loc_j is not None and hasattr(loc_j, "Curve") and loc_j.Curve is not None:
+            e0 = loc_j.Curve.GetEndPoint(0)
+            e1 = loc_j.Curve.GetEndPoint(1)
+            if _end_touches_column((e0.X, e0.Y), columns):
+                WallUtils.DisallowWallJoinAtEnd(wall, 0)
+            else:
+                WallUtils.AllowWallJoinAtEnd(wall, 0)
+            if _end_touches_column((e1.X, e1.Y), columns):
+                WallUtils.DisallowWallJoinAtEnd(wall, 1)
+            else:
+                WallUtils.AllowWallJoinAtEnd(wall, 1)
+    except Exception:
+        pass
+    try:
+        doc.Regenerate()
+    except Exception:
+        pass
+    if is_external:
+        try:
+            wt = doc.GetElement(wall.GetTypeId())
+            wt_name = _get_element_name(wt) if wt is not None else "?"
+            brick_side = _detect_brick_side(doc, wt) if wt is not None else "unknown"
+            loc = wall.Location
+            if loc is not None and hasattr(loc, "Curve") and loc.Curve is not None:
+                mid = loc.Curve.Evaluate(0.5, True)
+                ori = wall.Orientation
+                ori_in = needs_exterior_wall_flip((mid.X, mid.Y), (ori.X, ori.Y), footprint_poly, centroid_xy)
+                # Flip if exterior side faces IN, OR if brick layer is on interior side while Orientation faces OUT
+                should_flip = (not ori_in) if (brick_side == "int") else ori_in
+                if should_flip:
+                    wall.Flip()
+                    flipped = True
+                    try:
+                        doc.Regenerate()
+                    except Exception:
+                        pass
+                if diag_log is not None and len(diag_log) < 5:
+                    diag_log.append("{0}: wt='{1}' brickSide={2} ori=({3:.2f},{4:.2f}) oriIn={5} flipped={6}".format(
+                        bf_id, wt_name, brick_side, ori.X, ori.Y, ori_in, flipped))
+        except Exception as ex:
+            if diag_log is not None and len(diag_log) < 5:
+                diag_log.append("{0}: orient_err={1}".format(bf_id, ex))
+    try:
+        lp = wall.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM)
+        if lp is not None and not lp.IsReadOnly:
+            lp.Set(int(WallLocationLine.CoreExterior))
+    except Exception:
+        pass
+    return flipped
+
+
+def _orient_exterior_opening(inst, host_wall):
+    """Flip door/window hosted on an exterior wall so its exterior face matches the wall's outward normal."""
+    try:
+        if not isinstance(host_wall, Wall):
+            return False
+        h_ori = host_wall.Orientation
+        f_ori = inst.FacingOrientation
+        if needs_opening_flip((f_ori.X, f_ori.Y), (h_ori.X, h_ori.Y)):
+            if inst.CanFlipFacing:
+                inst.flipFacing()
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _snap_footing_top_to_level(doc, footing_inst, target_top_z):
+    """Ensure a footing's top face (BoundingBox.Max.Z) sits flush at target_top_z (no gap to column base)."""
+    try:
+        doc.Regenerate()
+        bb = footing_inst.get_BoundingBox(None)
+        if bb is None:
+            return
+        delta = float(target_top_z) - float(bb.Max.Z)
+        if abs(delta) > 1e-3:
+            off_p = footing_inst.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)
+            if off_p is not None and not off_p.IsReadOnly:
+                off_p.Set(float(off_p.AsDouble()) + delta)
+            else:
+                ElementTransformUtils.MoveElement(doc, footing_inst.Id, XYZ(0.0, 0.0, delta))
+    except Exception:
+        pass
+
+
+def build_bf_id_index(doc):
+    """Scan active Revit doc ONCE and return {BF_ID: Element} so re-runs update in place instead of duplicating."""
+    index = {}
+    if not HAS_REVIT or doc is None:
+        return index
+    for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
+        try:
+            p = el.LookupParameter("BF_ID")
+            if p is not None and p.HasValue:
+                val = p.AsString()
+                if val and val not in index:
+                    index[val] = el
+        except Exception:
+            continue
+    return index
+
+
+def _sized_type_name(base_code, cat, parms):
+    """Ensure two different sizes NEVER share one Revit FamilySymbol type name (fixes WIN1 58\" vs 36\" cut error!)."""
+    code = family_loader.sanitize_revit_name(base_code or cat.upper())
+    p = parms or {}
+    w = p.get("widthIn")
+    h = p.get("heightIn")
+    d = p.get("depthIn")
+    l = p.get("lengthIn")
+    if cat in ("door", "window") and w is not None and h is not None:
+        return "{0}-{1}x{2}".format(code, _format_thickness_label(w), _format_thickness_label(h))
+    if cat in ("column", "beam") and w is not None and d is not None:
+        return "{0}-{1}x{2}".format(code, _format_thickness_label(w), _format_thickness_label(d))
+    if cat == "footing" and w is not None and l is not None:
+        return "{0}-{1}x{2}".format(code, _format_thickness_label(l), _format_thickness_label(w))
+    return code
+
+
+def _update_existing_in_place(doc, env, existing_el, el, geom, parms, diag):
+    """Idempotent in-place parameter/type update for an existing BF_ID element (zero duplicates)."""
+    cat = (el.get("category") or "").lower()
+    bf_code = el.get("bfCode", "")
+    changed = False
+    try:
+        if cat == "wall":
+            wt = _resolve_wall_type(doc, parms.get("wallType") or el.get("typeName") or bf_code, parms.get("thicknessIn"))
+            if wt is not None and existing_el.GetTypeId() != wt.Id:
+                existing_el.ChangeTypeId(wt.Id)
+                changed = True
+        elif cat in ("door", "window"):
+            sill_val = parms.get("sillIn")
+            if sill_val is not None:
+                sp = existing_el.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM)
+                if sp is not None and not sp.IsReadOnly and abs(float(sp.AsDouble()) - (float(sill_val) / 12.0)) > 1e-4:
+                    sp.Set(float(sill_val) / 12.0)
+                    changed = True
+        elif cat in ("column", "beam", "footing"):
+            sized_type = _sized_type_name(el.get("typeName") or bf_code, cat, parms)
+            sym = family_loader.find_or_load_symbol(
+                doc, env, bf_code, el.get("familyName", ""), sized_type,
+                parms.get("widthIn"), parms.get("heightIn"),
+                depth_in=parms.get("depthIn") or parms.get("lengthIn"),
+                category=cat, diag_out=diag,
+            )
+            if sym is not None and isinstance(existing_el, FamilyInstance) and existing_el.Symbol.Id != sym.Id:
+                existing_el.Symbol = sym
+                changed = True
+    except Exception:
+        pass
+    return changed
+
+
+# ---------------------------------------------------------------------------
+# Component 7: Clean Chain (Normalized ft JSON, Ownership, Ambiguity, Datum,
+# Import Log JSON, Live BF_ID Read-Back)
+# ---------------------------------------------------------------------------
+
+def enforce_category_ownership(elements, only_category=None):
+    """Enforce strict single-category ownership so nothing imports twice.
+    Example: stair landings always belong to 'stairs', never 'slabs'/'floors'."""
+    out = []
+    seen_ids = set()
+    only = (only_category or "").strip().lower() or None
+    for el in (elements or []):
+        item = dict(el)
+        cat = (item.get("category") or "").lower()
+        geom = item.get("geometry") or {}
+        kind = (geom.get("kind") or "").lower()
+        if kind in ("landing", "stair_landing", "stair-landing") or "landing" in (item.get("typeName") or "").lower():
+            item["category"] = "stair"
+            item["ownerCategory"] = "stairs"
+            cat = "stair"
+        elif not item.get("ownerCategory"):
+            item["ownerCategory"] = {
+                "wall": "walls",
+                "column": "columns",
+                "beam": "beams",
+                "footing": "foundation",
+                "slab": "slabs",
+                "stair": "stairs",
+                "door": "openings",
+                "window": "openings",
+                "opening": "openings",
+            }.get(cat, cat)
+
+        if only and item["ownerCategory"] != only and cat != only:
+            continue
+        eid = item.get("id") or item.get("sourceId")
+        if eid and eid in seen_ids:
+            continue
+        if eid:
+            seen_ids.add(eid)
+        out.append(item)
+    return out
+
+
+def normalize_to_builder_json(elements, floor_name="Ground Floor", level_elev_ft=0.0, floor_ht_ft=10.0,
+                              top_level_name="Level 2", tof_level_name="Top of Footing", footing_top_offset_ft=-4.0,
+                              grids=None):
+    """Single upfront unit-conversion step producing builder-ready JSON strictly in Revit internal feet."""
+    owned = enforce_category_ownership(elements)
+    records = []
+    has_ftg = any((e.get("category") or "").lower() == "footing" for e in owned)
+    for el in owned:
+        cat = (el.get("category") or "").lower()
+        geom = el.get("geometry") or {}
+        parms = el.get("parameters") or {}
+        is_ext_wall = (cat == "wall" and (geom.get("kind") or "").lower() == "external")
+
+        base_lvl = floor_name
+        top_lvl = top_level_name
+        base_off_ft = float(parms.get("baseOffsetFt", 0.0))
+        top_off_ft = float(parms.get("topOffsetFt", 0.0))
+        if cat == "column" and has_ftg:
+            base_lvl = tof_level_name
+            top_lvl = top_level_name
+        elif cat == "footing":
+            base_lvl = tof_level_name
+            top_lvl = tof_level_name
+        elif cat == "beam":
+            base_lvl = top_level_name
+            top_lvl = top_level_name
+            base_off_ft = 0.0
+            top_off_ft = 0.0
+        elif cat == "wall":
+            top_lvl = top_level_name
+            top_off_ft = -1.0  # attach to bottom of 12" beams
+
+        params_ft = {}
+        for k, v in parms.items():
+            if v is None:
+                continue
+            if k.endswith("In") and isinstance(v, (int, float)):
+                params_ft[k[:-2] + "Ft"] = round(float(v) / 12.0, 6)
+            else:
+                params_ft[k] = v
+
+        records.append({
+            "sourceId": el.get("id") or "",
+            "bfCode": el.get("bfCode") or "",
+            "category": cat,
+            "ownerCategory": el.get("ownerCategory") or cat,
+            "type": el.get("typeName") or el.get("bfCode") or "",
+            "baseLevel": base_lvl,
+            "topLevel": top_lvl,
+            "baseOffsetFt": round(base_off_ft, 6),
+            "topOffsetFt": round(top_off_ft, 6),
+            "isExternal": is_ext_wall,
+            "geometryFt": geom,
+            "parametersFt": params_ft,
+            "confidence": float(el.get("confidence", 1.0)),
+        })
+
+    levels = [
+        {"sourceId": "LVL-GF", "name": floor_name, "elevationFt": float(level_elev_ft)},
+        {"sourceId": "LVL-TOP", "name": top_level_name, "elevationFt": float(level_elev_ft) + float(floor_ht_ft)},
+    ]
+    if has_ftg:
+        levels.insert(0, {"sourceId": "LVL-TOF", "name": tof_level_name, "elevationFt": float(level_elev_ft) + float(footing_top_offset_ft)})
+
+    return {
+        "schemaVersion": "2.0",
+        "units": "revit-internal-feet",
+        "datum": {"levels": levels, "grids": list(grids or [])},
+        "elements": records,
+    }
+
+
+def find_ambiguities(elements, min_confidence=0.80):
+    """Flag low-confidence or missing thickness/offset/level parameters BEFORE modifying the Revit doc."""
+    issues = []
+    for el in (elements or []):
+        eid = el.get("id") or el.get("sourceId") or ""
+        cat = (el.get("category") or "").lower()
+        parms = el.get("parameters") or el.get("parametersFt") or {}
+        conf = el.get("confidence")
+        if conf is not None and float(conf) < float(min_confidence):
+            issues.append({"sourceId": eid, "category": cat, "field": "confidence", "message": "Low confidence ({0:.2f})".format(float(conf))})
+        if cat == "wall" and not (parms.get("thicknessIn") or parms.get("thicknessFt")):
+            issues.append({"sourceId": eid, "category": cat, "field": "thickness", "message": "Missing wall thickness"})
+        if cat == "column" and not (parms.get("widthIn") or parms.get("widthFt")):
+            issues.append({"sourceId": eid, "category": cat, "field": "width", "message": "Missing column width"})
+        if cat in ("door", "window") and not ((el.get("geometry") or el.get("geometryFt") or {}).get("hostWallBfId")):
+            issues.append({"sourceId": eid, "category": cat, "field": "hostWallBfId", "message": "Missing host wall"})
+    return issues
+
+
+def ensure_datum_levels_and_grids(doc, datum_dict, floor_name="Ground Floor"):
+    """Initialize Levels (Level.Create) and Grids (Grid.Create) from datum JSON, tagged with BF_ID."""
+    if not HAS_REVIT or doc is None or not datum_dict:
+        return {"levelsCreated": 0, "gridsCreated": 0}
+    lvl_count = 0
+    grd_count = 0
+    levels = datum_dict.get("levels") or []
+    grids = datum_dict.get("grids") or []
+
+    existing_grids = {}
+    for g in FilteredElementCollector(doc).OfClass(Grid):
+        try:
+            gname = _get_element_name(g)
+            if gname:
+                existing_grids[gname] = g
+        except Exception:
+            continue
+
+    for lspec in levels:
+        lname = lspec.get("name") or floor_name
+        elev = float(lspec.get("elevationFt", 0.0))
+        ex = None
+        for lv in FilteredElementCollector(doc).OfClass(Level):
+            if _get_element_name(lv) == lname or abs(lv.Elevation - elev) < 1e-3:
+                ex = lv
+                break
+        if ex is None:
+            ex = Level.Create(doc, elev)
+            _set_element_name(ex, lname)
+            lvl_count += 1
+        shared_params.tag_element(ex, lspec.get("sourceId") or ("LVL-" + lname), "LVL", floor_name)
+
+    for gspec in grids:
+        label = family_loader.to_text(gspec.get("label") or gspec.get("id") or "")
+        if not label:
+            continue
+        if label in existing_grids:
+            shared_params.tag_element(existing_grids[label], gspec.get("id") or ("GRD-" + label), "GRD", floor_name)
+            continue
+        axis = (gspec.get("axis") or "X").upper()
+        pos = float(gspec.get("positionFt", 0.0))
+        span_lo = float(gspec.get("spanMinFt", -5.0))
+        span_hi = float(gspec.get("spanMaxFt", 50.0))
+        if axis == "X":
+            p1, p2 = XYZ(pos, span_lo, 0.0), XYZ(pos, span_hi, 0.0)
+        else:
+            p1, p2 = XYZ(span_lo, pos, 0.0), XYZ(span_hi, pos, 0.0)
+        try:
+            gr = Grid.Create(doc, Line.CreateBound(p1, p2))
+            _set_element_name(gr, label)
+            shared_params.tag_element(gr, gspec.get("id") or ("GRD-" + label), "GRD", floor_name)
+            existing_grids[label] = gr
+            grd_count += 1
+        except Exception:
+            pass
+    return {"levelsCreated": lvl_count, "gridsCreated": grd_count}
+
+
+def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
+    """Create a straight Revit stair using StairsEditScope (must execute when NO Transaction is open)."""
+    if not HAS_REVIT or not HAS_STAIRS_API or doc is None or base_level is None or top_level is None:
+        return None, "StairsEditScope API unavailable in this Revit host."
+    geom = el.get("geometry") or {}
+    parms = el.get("parameters") or {}
+    s = geom.get("startFt") or {}
+    e = geom.get("endFt") or {}
+    z = float(base_level.Elevation)
+    p1 = XYZ(float(s.get("x", 0.0)), float(s.get("y", 0.0)), z)
+    p2 = XYZ(float(e.get("x", 0.0)), float(e.get("y", 0.0)), z)
+    if p1.DistanceTo(p2) < 1.0:
+        return None, "Stair run length is shorter than 1.0 ft."
+
+    scope = StairsEditScope(doc, "Beamforge: " + (el.get("id") or "stair"))
+    try:
+        stairs_id = scope.Start(base_level.Id, top_level.Id)
+        tx = Transaction(doc, "Beamforge Stair Run")
+        tx.Start()
+        try:
+            run = StairsRun.CreateStraightRun(doc, stairs_id, Line.CreateBound(p1, p2), StairsRunJustification.Center)
+            if run is not None and parms.get("widthIn"):
+                try:
+                    run.ActualRunWidth = float(parms["widthIn"]) / 12.0
+                except Exception:
+                    pass
+            tx.Commit()
+        except Exception as rex:
+            _safe_rollback(tx)
+            scope.Cancel()
+            return None, family_loader.to_text(rex)
+        scope.Commit(_SuppressWarningsPreprocessor())
+        st_el = doc.GetElement(stairs_id)
+        if st_el is not None:
+            shared_params.tag_element(st_el, el.get("id") or "", el.get("bfCode") or "STR", floor_name)
+        return st_el, None
+    except Exception as ex:
+        try:
+            if scope.IsActive:
+                scope.Cancel()
+        except Exception:
+            pass
+        return None, family_loader.to_text(ex)
+
+
+def readback_from_revit_doc(doc, expected_elements, loc_tol_in=2.0):
+    """Query live geometry, type, and level directly from active Revit doc by BF_ID (never list-vs-list!)."""
+    if not HAS_REVIT or doc is None:
+        return {"ok": False, "queriedCount": 0, "mismatches": [{"bfId": None, "kind": "no_doc", "message": "No active Revit document."}]}
+    idx = build_bf_id_index(doc)
+    actual_records = []
+    for exp in (expected_elements or []):
+        bf_id = exp.get("id")
+        if not bf_id or bf_id not in idx:
+            continue
+        el = idx[bf_id]
+        p_code = el.LookupParameter("BF_Code")
+        code = p_code.AsString() if (p_code is not None and p_code.HasValue) else ""
+        rec = {"id": bf_id, "bfCode": code, "revitElementId": _element_id_int(el.Id), "geometry": {}}
+        try:
+            loc = el.Location
+            if loc is not None:
+                if hasattr(loc, "Curve") and loc.Curve is not None:
+                    p0 = loc.Curve.GetEndPoint(0)
+                    p1 = loc.Curve.GetEndPoint(1)
+                    rec["geometry"]["startFt"] = {"x": round(p0.X, 4), "y": round(p0.Y, 4)}
+                    rec["geometry"]["endFt"] = {"x": round(p1.X, 4), "y": round(p1.Y, 4)}
+                elif isinstance(loc, LocationPoint) and loc.Point is not None:
+                    rec["geometry"]["centerFt"] = {"x": round(loc.Point.X, 4), "y": round(loc.Point.Y, 4)}
+        except Exception:
+            pass
+        actual_records.append(rec)
+
+    res = verify_readback_records(expected_elements, actual_records, loc_tol_in=loc_tol_in)
+    res["queriedCount"] = len(actual_records)
+    return res
+
+
+def write_import_log(env, summary_dict, floor_name="floor"):
+    """Persist structured JSON import log (timestamps, counts, skippedIds, invalid, inputHash, table) to logs dir."""
+    import hashlib, json, os, time
+    base_dir = (env or {}).get("BEAMFORGE_DATA_DIR") or os.path.join(os.environ.get("LOCALAPPDATA", "."), "Beamforge")
+    log_dir = os.path.join(base_dir, "logs")
+    if not os.path.isdir(log_dir):
+        os.makedirs(log_dir)
+    ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    safe_floor = "".join(ch if ch.isalnum() else "-" for ch in str(floor_name)).strip("-").lower() or "floor"
+    payload = dict(summary_dict or {})
+    payload.setdefault("timestampUtc", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    if "inputHash" not in payload:
+        payload["inputHash"] = hashlib.sha256(json.dumps(payload.get("records", []), sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    out_path = os.path.join(log_dir, "import-{0}-{1}.json".format(safe_floor, ts))
+    with open(out_path, "w") as f:
+        json.dump(payload, f, indent=2)
+    return out_path
 
 
 def find_element_by_bf_id_or_unique_id(doc, bf_id, revit_unique_id=None):
@@ -178,17 +1860,71 @@ def execute_job(doc, env, job):
     level_elev = float(job.get("levelElevationFt", 0.0))
     floor_ht = float(job.get("floorHeightFt", 10.0))
     elements = job.get("elements", [])
+    context_elements = job.get("contextElements") or elements
     order = job.get("transactionOrder") or [
         "foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "ceilings", "rooms", "furniture"
     ]
+
+    # Precompute structural geometry context once across the full floor
+    ctx_columns = [e for e in context_elements if (e.get("category") or "").lower() == "column"]
+    ctx_footings = [e for e in context_elements if (e.get("category") or "").lower() == "footing"]
+    ctx_beams = [e for e in context_elements if (e.get("category") or "").lower() == "beam"]
+    # Use explicit pre-slice closed exterior footprint polygon when supplied (sliced walls have column gaps!)
+    ctx_poly = job.get("footprintPoly") or build_exterior_footprint_polygon(context_elements)
+    ctx_centroid = job.get("centroid") or footprint_centroid(context_elements)
+    has_footings = len(ctx_footings) > 0
+    footing_depth_offset_ft = float(job.get("footingTopOffsetFt", -4.0))
+    top_level_name = job.get("topLevelName", "Level 2")
+    tof_level_name = job.get("topOfFootingLevelName", "Top of Footing")
+
+    # Auto-add missing footings & full interconnecting beam grid only when not already pre-normalized
+    if not job.get("preNormalized", False):
+        if "foundation" in order and len(ctx_columns) > 0:
+            s_ftgs = synthesize_missing_column_footings(ctx_columns, ctx_footings)
+            if s_ftgs:
+                elements = list(elements) + s_ftgs
+                ctx_footings = list(ctx_footings) + s_ftgs
+        if "beams" in order and job.get("synthesizeColumnBeams", True) and len(ctx_columns) >= 2:
+            existing_beam_pool = list(ctx_beams)
+            ctx_walls = [e for e in context_elements if (e.get("category") or "").lower() == "wall"]
+            synth_beams = synthesize_full_beam_system(ctx_columns, ctx_walls, existing_beam_pool)
+            if synth_beams:
+                elements = list(elements) + synth_beams
+                ctx_beams = existing_beam_pool + synth_beams
+
+    ext_wall_ids = set(
+        e.get("id") for e in context_elements
+        if (e.get("category") or "").lower() == "wall" and ((e.get("geometry") or {}).get("kind") or "").lower() == "external"
+    )
+    geom_ctx = {
+        "columns": ctx_columns,
+        "footings": ctx_footings,
+        "beams": ctx_beams,
+        "footprintPoly": ctx_poly,
+        "centroid": ctx_centroid,
+        "hasFootings": has_footings,
+        "footingTopElev": level_elev + footing_depth_offset_ft,
+        "extWallIds": ext_wall_ids,
+        "topLevel": None,
+        "tofLevel": None,
+    }
 
     outcomes = []
     errors = []
     walls_by_bf_id = {}
     built_for_tags = {"wall": [], "door": [], "window": [], "column": [], "room": []}
     level_cache = {}
+    new_count = 0
+    updated_count = 0
+    skipped_count = 0
+    invalid_count = 0
+    skipped_ids = []
 
-    # Transaction 0: Shared parameters & Level
+    # Pre-index existing BF_ID elements in active doc so re-runs NEVER duplicate columns/walls/etc.!
+    existing_by_bf_id = build_bf_id_index(doc)
+
+    datum_stats = {"levelsCreated": 0, "gridsCreated": 0}
+    # Transaction 0: Shared parameters & Datum Levels/Grids (Level.Create + Grid.Create, BF_ID tagged)
     t_init = Transaction(doc, "Beamforge Init: " + floor_name)
     t_init.Start()
     _attach_warning_suppressor(t_init, clear_after_rollback=True)
@@ -196,6 +1932,15 @@ def execute_job(doc, env, job):
         shared_params.ensure_shared_parameters(doc, env.get("BEAMFORGE_DATA_DIR"))
         level = ensure_level(doc, floor_name, level_elev)
         level_cache[round(float(level.Elevation), 3)] = level
+        top_level = ensure_level(doc, top_level_name, level_elev + floor_ht)
+        level_cache[round(float(top_level.Elevation), 3)] = top_level
+        geom_ctx["topLevel"] = top_level
+        if has_footings:
+            tof_level = ensure_level(doc, tof_level_name, level_elev + footing_depth_offset_ft)
+            level_cache[round(float(tof_level.Elevation), 3)] = tof_level
+            geom_ctx["tofLevel"] = tof_level
+        if job.get("datum"):
+            datum_stats = ensure_datum_levels_and_grids(doc, job.get("datum"), floor_name=floor_name)
         t_init.Commit()
     except Exception as ex:
         _safe_rollback(t_init)
@@ -205,6 +1950,27 @@ def execute_job(doc, env, job):
         cats = GROUP_CATEGORY_MAP.get(group_name, ())
         group_elems = [e for e in elements if e.get("category") in cats]
         if not group_elems:
+            continue
+
+        # Stairs require StairsEditScope OUTSIDE a normal Transaction!
+        if group_name == "stairs":
+            for el in group_elems:
+                bf_id = el.get("id")
+                bf_code = el.get("bfCode", "STR")
+                if bf_id and bf_id in existing_by_bf_id:
+                    ex_el = existing_by_bf_id[bf_id]
+                    skipped_count += 1
+                    skipped_ids.append(bf_id)
+                    outcomes.append({"bfId": bf_id, "bfCode": bf_code, "revitUniqueId": ex_el.UniqueId, "revitElementId": _element_id_int(ex_el.Id), "status": "skipped", "message": "Existing BF_ID reused (no duplicate)"})
+                    continue
+                st_el, st_err = _create_stair_outside_tx(doc, level, top_level, el, floor_name)
+                if st_el is not None:
+                    existing_by_bf_id[bf_id] = st_el
+                    new_count += 1
+                    outcomes.append({"bfId": bf_id, "bfCode": bf_code, "revitUniqueId": st_el.UniqueId, "revitElementId": _element_id_int(st_el.Id), "status": "new", "message": None})
+                else:
+                    invalid_count += 1
+                    errors.append({"group": "stairs", "bfId": bf_id, "message": st_err or "Stair creation failed."})
             continue
 
         tx = Transaction(doc, "Beamforge {0}: {1}".format(floor_name, group_name))
@@ -218,29 +1984,57 @@ def execute_job(doc, env, job):
                 geom = el.get("geometry") or {}
                 parms = el.get("parameters") or {}
                 diag = []
+                # Idempotent BF_ID check: update in place or skip if already present in doc!
+                if bf_id and bf_id in existing_by_bf_id:
+                    existing_el = existing_by_bf_id[bf_id]
+                    if cat == "wall":
+                        walls_by_bf_id[bf_id] = existing_el
+                    did_update = _update_existing_in_place(doc, env, existing_el, el, geom, parms, diag)
+                    if did_update:
+                        status = "updated"
+                        updated_count += 1
+                    else:
+                        status = "skipped"
+                        skipped_count += 1
+                        skipped_ids.append(bf_id)
+                    outcomes.append({
+                        "bfId": bf_id,
+                        "bfCode": bf_code,
+                        "revitUniqueId": existing_el.UniqueId,
+                        "revitElementId": _element_id_int(existing_el.Id),
+                        "status": status,
+                        "message": "Existing BF_ID reused (no duplicate)",
+                    })
+                    continue
+
                 try:
                     created = _create_single(
                         doc, env, level, floor_name, floor_ht, el, geom, parms,
-                        walls_by_bf_id, level_cache, diag,
+                        walls_by_bf_id, level_cache, diag, geom_ctx=geom_ctx,
                     )
                     if created is not None:
                         shared_params.tag_element(created, bf_id, bf_code, floor_name)
+                        if bf_id:
+                            existing_by_bf_id[bf_id] = created
                         if cat == "wall":
                             walls_by_bf_id[bf_id] = created
                         if cat in built_for_tags:
                             built_for_tags[cat].append(created)
+                        new_count += 1
                         outcomes.append({
                             "bfId": bf_id,
                             "bfCode": bf_code,
                             "revitUniqueId": created.UniqueId,
                             "revitElementId": _element_id_int(created.Id),
-                            "status": "built",
+                            "status": "new",
                             "message": None,
                         })
                     else:
+                        invalid_count += 1
                         detail = "; ".join(diag) if diag else "Unsupported or missing family for " + bf_code
                         errors.append({"group": group_name, "bfId": bf_id, "message": detail})
                 except Exception as el_ex:
+                    invalid_count += 1
                     errors.append({"group": group_name, "bfId": bf_id, "message": family_loader.to_text(el_ex)})
             tx.Commit()
         except Exception as grp_ex:
@@ -261,6 +2055,15 @@ def execute_job(doc, env, job):
         "jobId": job.get("jobId", ""),
         "outcomes": outcomes,
         "errors": errors,
+        "newCount": new_count,
+        "updatedCount": updated_count,
+        "skippedCount": skipped_count,
+        "invalidCount": invalid_count,
+        "skippedIds": skipped_ids,
+        "datumStats": datum_stats,
+        "extWallsFlipped": int(geom_ctx.get("extWallsFlipped", 0)),
+        "extOpeningsFlipped": int(geom_ctx.get("extOpeningsFlipped", 0)),
+        "wallDiag": geom_ctx.get("wallDiag") or [],
     }
 
 
@@ -275,19 +2078,25 @@ def _project_point_on_wall_curve(wall_curve, pt, fallback_z):
 
 
 def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
-                   walls_by_bf_id, level_cache, diag):
+                   walls_by_bf_id, level_cache, diag, geom_ctx=None):
     cat = el.get("category")
     bf_code = el.get("bfCode", "")
     fam_name = el.get("familyName", "")
     typ_name = el.get("typeName", "")
     z = float(level.Elevation)
     min_len = _short_curve_tolerance(doc)
+    gctx = geom_ctx or {}
 
     if cat == "wall":
         s = geom.get("startFt", {})
         e = geom.get("endFt", {})
-        p1 = XYZ(float(s.get("x", 0)), float(s.get("y", 0)), z)
-        p2 = XYZ(float(e.get("x", 0)), float(e.get("y", 0)), z)
+        # If not pre-sliced around columns, trim endpoints as fallback
+        if geom.get("sourceWallBfId") is not None:
+            s_trim, e_trim = s, e
+        else:
+            s_trim, e_trim, _ = trim_wall_endpoints_to_columns(s, e, gctx.get("columns") or [])
+        p1 = XYZ(float(s_trim.get("x", 0)), float(s_trim.get("y", 0)), z)
+        p2 = XYZ(float(e_trim.get("x", 0)), float(e_trim.get("y", 0)), z)
         seg_len = p1.DistanceTo(p2)
         if seg_len < min_len:
             diag.append("Wall segment length ({0:.4f} ft) is shorter than Revit tolerance ({1:.4f} ft).".format(seg_len, min_len))
@@ -299,8 +2108,32 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         h = float(parms.get("heightFt", floor_ht))
         if h <= 0.0:
             h = float(floor_ht) if floor_ht > 0 else 10.0
+        base_off = float(parms.get("baseOffsetFt", 0.0))
         is_struct = bool(parms.get("isStructural", False))
-        return Wall.Create(doc, Line.CreateBound(p1, p2), wt.Id, level.Id, h, 0.0, False, is_struct)
+        is_ext = (geom.get("kind") or "").lower() == "external"
+        wall = Wall.Create(doc, Line.CreateBound(p1, p2), wt.Id, level.Id, h, base_off, False, is_struct)
+        # Rule 1: Regenerate, disallow auto-join over columns, flip exterior wall so brick faces OUT, set Core Face: Exterior
+        wdiag = gctx.setdefault("wallDiag", [])
+        flipped_w = _orient_and_anchor_wall(
+            doc, wall, is_ext, gctx.get("footprintPoly") or [], gctx.get("centroid"),
+            diag_log=wdiag, bf_id=el.get("id") or "", columns=gctx.get("columns") or [],
+        )
+        if is_ext:
+            gctx["extWallsFlipped"] = int(gctx.get("extWallsFlipped", 0)) + (1 if flipped_w else 0)
+        # Rule 5b: Attach ALL wall tops (both W1 exterior & W2 interior) to bottom of overhead beams
+        top_level = gctx.get("topLevel")
+        if top_level is not None and (gctx.get("beams") or []):
+            top_off_ft = compute_interior_wall_top_offset_ft(el, gctx.get("beams") or [])
+            try:
+                p_top_lvl = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
+                if p_top_lvl is not None and not p_top_lvl.IsReadOnly:
+                    p_top_lvl.Set(top_level.Id)
+                p_top_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
+                if p_top_off is not None and not p_top_off.IsReadOnly:
+                    p_top_off.Set(float(top_off_ft))
+            except Exception:
+                pass
+        return wall
 
     if cat in ("door", "window"):
         host_id = geom.get("hostWallBfId")
@@ -313,10 +2146,26 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
             raise ValueError("Host element '{0}' is not a Revit Wall.".format(host_id))
         c = geom.get("centerFt", {})
         pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), z)
+        half_w_ft = float(parms.get("widthIn") or 30.0) / 24.0
+        win_ht_ft = float(parms.get("heightIn") or 48.0) / 12.0
         if host.Location is not None and hasattr(host.Location, "Curve") and host.Location.Curve is not None:
-            pt = _project_point_on_wall_curve(host.Location.Curve, pt, z)
+            wc = host.Location.Curve
+            pt = _project_point_on_wall_curve(wc, pt, z)
+            # Clamp insertion strictly inside live host wall span so WIN/D never fails "Can't cut instance"
+            wlen = float(wc.Length)
+            p0 = wc.GetEndPoint(0)
+            p1 = wc.GetEndPoint(1)
+            dvec = (p1 - p0).Normalize()
+            t_along = (pt.X - p0.X) * dvec.X + (pt.Y - p0.Y) * dvec.Y
+            margin = half_w_ft + 0.15
+            if wlen > margin * 2.0:
+                t_clamped = max(margin, min(wlen - margin, t_along))
+            else:
+                t_clamped = wlen * 0.5
+            pt = XYZ(p0.X + dvec.X * t_clamped, p0.Y + dvec.Y * t_clamped, z)
+        sized_type = _sized_type_name(typ_name or bf_code, cat, parms)
         sym = family_loader.find_or_load_symbol(
-            doc, env, bf_code, fam_name, typ_name,
+            doc, env, bf_code, fam_name, sized_type,
             parms.get("widthIn"), parms.get("heightIn"),
             category=cat, diag_out=diag,
         )
@@ -325,9 +2174,36 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         inst = doc.Create.NewFamilyInstance(pt, sym, host, level, StructuralType.NonStructural)
         sill_val = parms.get("sillIn")
         if sill_val is not None and (cat == "window" or float(sill_val) > 0.0):
+            sill_ft = max(0.0, float(sill_val) / 12.0)
+            # Clamp sill height so window head never exceeds host wall top (prevents "Can't cut instance of WIN1")
+            try:
+                hp = host.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)
+                host_ht_ft = float(hp.AsDouble()) if (hp is not None and hp.HasValue) else float(floor_ht)
+                if cat == "window" and host_ht_ft > 1.0:
+                    max_sill_ft = max(0.5, host_ht_ft - win_ht_ft - 0.25)
+                    if sill_ft > max_sill_ft:
+                        sill_ft = max_sill_ft
+            except Exception:
+                pass
             sill_p = inst.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM)
             if sill_p is not None and not sill_p.IsReadOnly:
-                sill_p.Set(float(sill_val) / 12.0)
+                sill_p.Set(sill_ft)
+        # Rule 2: Regenerate & flip doors/windows on exterior walls so exterior faces outward;
+        # also flip interior doors whose family faces opposite the wall normal for clean visible opening
+        try:
+            doc.Regenerate()
+        except Exception:
+            pass
+        host_src = host_id.split("__S")[0]
+        if host_id in (gctx.get("extWallIds") or set()) or host_src in (gctx.get("extWallIds") or set()):
+            if _orient_exterior_opening(inst, host):
+                gctx["extOpeningsFlipped"] = int(gctx.get("extOpeningsFlipped", 0)) + 1
+        elif cat == "door":
+            try:
+                if inst.CanFlipFacing:
+                    inst.flipFacing()
+            except Exception:
+                pass
         return inst
 
     if cat == "opening":
@@ -374,28 +2250,34 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
 
     if cat == "column":
         c = geom.get("centerFt", {})
-        pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), z)
+        tof_level = gctx.get("tofLevel")
+        matched_ftg = find_matching_footing(el, gctx.get("footings") or [])
+        # Rule 4b: Column base attaches to Top of Footing when footing exists (no gap!)
+        base_level = tof_level if (tof_level is not None and matched_ftg is not None) else level
+        base_z = float(base_level.Elevation)
+        pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), base_z)
+        sized_type = _sized_type_name(typ_name or bf_code, "column", parms)
         sym = family_loader.find_or_load_symbol(
-            doc, env, bf_code, fam_name, typ_name,
+            doc, env, bf_code, fam_name, sized_type,
             parms.get("widthIn"), None, depth_in=parms.get("depthIn"),
             category="column", diag_out=diag,
         )
         if sym is None:
             return None
         st = StructuralType.Column if _is_structural_column_symbol(sym) else StructuralType.NonStructural
-        col = doc.Create.NewFamilyInstance(pt, sym, level, st)
+        col = doc.Create.NewFamilyInstance(pt, sym, base_level, st)
         col_ht = float(parms.get("heightFt", floor_ht))
         if col_ht <= 0.0:
             col_ht = float(floor_ht) if floor_ht > 0 else 10.0
         top_elev = z + col_ht
         top_key = round(top_elev, 3)
-        top_level = level_cache.get(top_key)
+        top_level = gctx.get("topLevel") or level_cache.get(top_key)
         if top_level is None:
-            top_level = ensure_level(doc, "{0} Top".format(floor_name), top_elev)
+            top_level = ensure_level(doc, "Level 2", top_elev)
             level_cache[top_key] = top_level
         p_base = col.get_Parameter(BuiltInParameter.FAMILY_BASE_LEVEL_PARAM)
         if p_base is not None and not p_base.IsReadOnly:
-            p_base.Set(level.Id)
+            p_base.Set(base_level.Id)
         p_top = col.get_Parameter(BuiltInParameter.FAMILY_TOP_LEVEL_PARAM)
         if p_top is not None and not p_top.IsReadOnly:
             p_top.Set(top_level.Id)
@@ -408,33 +2290,52 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
     if cat == "beam":
         s = geom.get("startFt", {})
         e = geom.get("endFt", {})
-        slab_in = float(parms.get("slabThicknessIn", 5.0))
-        beam_z = z + floor_ht - (slab_in / 12.0)
+        # Rule 3: Place ground-floor beams directly on Level 2 with ZERO start/end offset
+        beam_level = gctx.get("topLevel") or ensure_level(doc, "Level 2", z + floor_ht)
+        beam_z = float(beam_level.Elevation)
         p1 = XYZ(float(s.get("x", 0)), float(s.get("y", 0)), beam_z)
         p2 = XYZ(float(e.get("x", 0)), float(e.get("y", 0)), beam_z)
         if p1.DistanceTo(p2) < min_len:
             diag.append("Beam length is shorter than Revit tolerance.")
             return None
+        sized_type = _sized_type_name(typ_name or bf_code, "beam", parms)
         sym = family_loader.find_or_load_symbol(
-            doc, env, bf_code, fam_name, typ_name,
+            doc, env, bf_code, fam_name, sized_type,
             parms.get("widthIn"), None, depth_in=parms.get("depthIn"),
             category="beam", diag_out=diag,
         )
         if sym is None:
             return None
-        return doc.Create.NewFamilyInstance(Line.CreateBound(p1, p2), sym, level, StructuralType.Beam)
+        beam_inst = doc.Create.NewFamilyInstance(Line.CreateBound(p1, p2), sym, beam_level, StructuralType.Beam)
+        for bip_zero in (
+            BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION,
+            BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION,
+            BuiltInParameter.Z_OFFSET_VALUE,
+        ):
+            try:
+                pz = beam_inst.get_Parameter(bip_zero)
+                if pz is not None and not pz.IsReadOnly:
+                    pz.Set(0.0)
+            except Exception:
+                pass
+        return beam_inst
 
     if cat == "footing":
         c = geom.get("centerFt", {})
-        pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), z - 4.0)
+        tof_level = gctx.get("tofLevel") or level
+        tof_z = float(tof_level.Elevation) if gctx.get("tofLevel") is not None else (z - 4.0)
+        pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), tof_z)
+        sized_type = _sized_type_name(typ_name or bf_code, "footing", parms)
         sym = family_loader.find_or_load_symbol(
-            doc, env, bf_code, fam_name, typ_name,
+            doc, env, bf_code, fam_name, sized_type,
             parms.get("widthIn"), None, depth_in=parms.get("lengthIn"),
             category="footing", diag_out=diag,
         )
         if sym is None:
             return None
-        return doc.Create.NewFamilyInstance(pt, sym, level, StructuralType.Footing)
+        ftg = doc.Create.NewFamilyInstance(pt, sym, tof_level, StructuralType.Footing)
+        _snap_footing_top_to_level(doc, ftg, tof_z)
+        return ftg
 
     if cat == "slab":
         pts = geom.get("polygonFt", [])

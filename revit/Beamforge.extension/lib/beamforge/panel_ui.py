@@ -73,7 +73,7 @@ try:
     from System.Windows.Media.Imaging import BitmapCacheOption, BitmapImage
     from System.Windows.Shapes import Ellipse as WpfEllipse, Line as WpfLine, Rectangle as WpfRect
     from Microsoft.Win32 import OpenFileDialog
-    from Autodesk.Revit.DB import Transaction
+    from Autodesk.Revit.DB import FilteredElementCollector, Transaction, ViewPlan, ViewType
     from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
     HAS_WPF = True
 except Exception:
@@ -132,9 +132,22 @@ def _backend_request(env, method, path, payload=None, timeout_sec=30):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib2.Request(url, data=data, headers=headers)
     req.get_method = lambda: method
-    resp = urllib2.urlopen(req, timeout=timeout_sec)
-    raw = resp.read().decode("utf-8")
-    return json.loads(raw) if raw else {}
+    try:
+        resp = urllib2.urlopen(req, timeout=timeout_sec)
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw) if raw else {}
+    except Exception as ex:
+        # Surface JSON error message on HTTP 400/401/404/500 instead of bare status text
+        detail = str(ex)
+        try:
+            body_raw = ex.read().decode("utf-8") if hasattr(ex, "read") else ""
+            if body_raw:
+                parsed = json.loads(body_raw)
+                if isinstance(parsed, dict) and parsed.get("error"):
+                    detail = parsed.get("error")
+        except Exception:
+            pass
+        raise RuntimeError(detail)
 
 
 def _build_multipart_body(file_path, field_name="file"):
@@ -289,7 +302,7 @@ def extraction_to_elements(extraction, ext_in=10.0, int_in=5.0, col_in=10.0, flo
     return elements
 
 
-def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, show_detail_refs=True):
+def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, show_detail_refs=True, flagged_ids=None, zoom=1.0):
     """Draw plan underlay + walls (W1/W2), columns (C1), and openings (D/WIN) strictly via PlanTransform."""
     if not HAS_WPF or canvas is None or transform is None:
         return 0
@@ -298,7 +311,8 @@ def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, 
     ch = float(canvas.Height or 380.0)
     img_w = float(transform.image_w_px or 709.0)
     img_h = float(transform.image_h_px or 1050.0)
-    fit = min((cw - 16.0) / max(img_w, 1.0), (ch - 16.0) / max(img_h, 1.0))
+    base_fit = min((cw - 16.0) / max(img_w, 1.0), (ch - 16.0) / max(img_h, 1.0))
+    fit = base_fit * max(0.25, min(6.0, float(zoom or 1.0)))
     off_x = (cw - img_w * fit) * 0.5
     off_y = (ch - img_h * fit) * 0.5
 
@@ -336,8 +350,14 @@ def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, 
             p2 = _to_canvas(p2i[0], p2i[1])
             ln = WpfLine()
             ln.X1, ln.Y1, ln.X2, ln.Y2 = p1[0], p1[1], p2[0], p2[1]
-            ln.Stroke = Brushes.SteelBlue if geom.get("kind") == "external" else Brushes.DarkOrange
-            ln.StrokeThickness = 3.0 if show_detail_refs else 1.5
+            wid = el.get("id") or ""
+            is_flagged = bool(flagged_ids) and (wid in flagged_ids or (geom.get("sourceWallBfId") or "") in flagged_ids)
+            if is_flagged:
+                ln.Stroke = Brushes.Crimson
+                ln.StrokeThickness = 5.0
+            else:
+                ln.Stroke = Brushes.SteelBlue if geom.get("kind") == "external" else Brushes.DarkOrange
+                ln.StrokeThickness = 3.0 if show_detail_refs else 1.5
             canvas.Children.Add(ln)
             drawn += 1
         elif cat == "column":
@@ -416,6 +436,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         "twoPtFirstPx": None,
         "detailRefs": [],
         "builtElements": [],
+        "flaggedWallIds": set(),
+        "zoom": 1.0,
     }
 
     win = Window()
@@ -534,15 +556,33 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     act_row.Children.Add(btn_cancel)
     root.Children.Add(act_row)
 
-    # Native WPF Canvas overlay
+    # Native WPF Canvas overlay (resizable + zoomable!)
+    zoom_row = StackPanel()
+    zoom_row.Orientation = Orientation.Horizontal
+    zoom_row.Margin = Thickness(0, 0, 0, 3)
+    btn_zoom_out = _btn("Zoom -")
+    lbl_zoom = _label("100%", margin_right=6)
+    btn_zoom_in = _btn("Zoom +")
+    btn_zoom_fit = _btn("Fit")
+    btn_larger = _btn("Taller Canvas")
+    btn_smaller = _btn("Shorter Canvas")
+    for ctrl in (btn_zoom_out, lbl_zoom, btn_zoom_in, btn_zoom_fit, btn_larger, btn_smaller):
+        zoom_row.Children.Add(ctrl)
+    root.Children.Add(zoom_row)
+
     overlay_canvas = Canvas()
     overlay_canvas.Width = 940
-    overlay_canvas.Height = 360
+    overlay_canvas.Height = 460
     overlay_canvas.Background = Brushes.WhiteSmoke
+    overlay_canvas.ClipToBounds = True
+    canvas_scroll = ScrollViewer()
+    canvas_scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
+    canvas_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    canvas_scroll.Content = overlay_canvas
     border = Border()
     border.BorderBrush = Brushes.SlateGray
     border.BorderThickness = Thickness(1)
-    border.Child = overlay_canvas
+    border.Child = canvas_scroll
     root.Children.Add(border)
 
     # Detail-line check layer row
@@ -592,7 +632,41 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             overlay_canvas.Children.Clear()
             return
         tr = PlanTransform(cal["pixelsPerFoot"], cal["originXPx"], cal["originYPx"], cal.get("imageWPx", 709), cal.get("imageHPx", 1050))
-        render_elements_to_wpf_canvas(overlay_canvas, tr, state["elements"], state["planPath"], bool(chk_refs.IsChecked))
+        zval = float(state.get("zoom", 1.0))
+        lbl_zoom.Text = "{0}%".format(int(round(zval * 100)))
+        render_elements_to_wpf_canvas(
+            overlay_canvas, tr, state["elements"], state["planPath"],
+            bool(chk_refs.IsChecked), flagged_ids=state.get("flaggedWallIds") or set(), zoom=zval,
+        )
+
+    def _set_zoom(val):
+        state["zoom"] = max(0.5, min(4.0, float(val)))
+        _redraw_canvas()
+
+    btn_zoom_out.Click += lambda s, a: _set_zoom(state["zoom"] - 0.25)
+    btn_zoom_in.Click += lambda s, a: _set_zoom(state["zoom"] + 0.25)
+    btn_zoom_fit.Click += lambda s, a: _set_zoom(1.0)
+    btn_larger.Click += lambda s, a: (setattr(overlay_canvas, "Height", min(1100.0, float(overlay_canvas.Height) + 140.0)), _redraw_canvas())
+    btn_smaller.Click += lambda s, a: (setattr(overlay_canvas, "Height", max(260.0, float(overlay_canvas.Height) - 140.0)), _redraw_canvas())
+
+    def _on_win_resize(sender, args):
+        try:
+            new_w = max(600.0, float(win.ActualWidth) - 60.0)
+            overlay_canvas.Width = new_w
+            _redraw_canvas()
+        except Exception:
+            pass
+
+    def _on_wheel_zoom(sender, args):
+        try:
+            delta = 0.2 if args.Delta > 0 else -0.2
+            _set_zoom(state["zoom"] + delta)
+            args.Handled = True
+        except Exception:
+            pass
+
+    win.SizeChanged += _on_win_resize
+    overlay_canvas.MouseWheel += _on_wheel_zoom
 
     def _load_calibration_from_backend():
         if not state["floorId"]:
@@ -836,13 +910,23 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         with open(fx_path, "r") as f:
             ext = json.load(f)
         state["extraction"] = ext
-        if img_path and not state["planPath"]:
+        # Always switch underlay to the fixture image so alignment matches ground-floor-plan.jpg
+        if img_path:
             state["planPath"] = img_path
         state["elements"] = extraction_to_elements(
             ext, float(txt_w1.Text or 10), float(txt_w2.Text or 5), float(txt_c1.Text or 10), float(txt_ht.Text or 10), keep_fixture_widths=True
         )
+        # Check for potential blocking/duplicate walls and highlight in red on canvas
+        pre = builder.prepare_floor_elements_for_build(state["elements"], existing_grids=ext.get("grids") or [])
+        blockages = pre.get("blockages") or []
+        state["flaggedWallIds"] = set(b["wallId"].split("__S")[0] for b in blockages if b.get("wallId"))
         state["approved"] = False
-        _log("Loaded fixture extraction: {0} elements (suggest origin 14,164 @ 16.5 px/ft — save calibration to unlock Approve).".format(len(state["elements"])))
+        _log("Loaded fixture extraction: {0} elements (pre-check: {1} footings synth, {2} walls sliced, {3} beams synth, {4} openings nudged, {5} blockage warnings).".format(
+            len(state["elements"]), pre["stats"]["footingsSynth"], pre["stats"]["wallsSliced"],
+            pre["stats"]["beamsSynth"], pre["stats"]["openingsAdjusted"], pre["stats"]["blockageWarnings"]))
+        if blockages:
+            for b in blockages:
+                _log("  [RED BLOCKAGE] {0}: {1}".format(b["wallId"], b["reason"]))
         if not state["calibration"]:
             txt_ox.Text = "14"
             txt_oy.Text = "164"
@@ -887,16 +971,77 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         if not state["approved"]:
             _log("Approve coordinates once before building.")
             return
-        state["cancelRequested"] = False
-        btn_build.IsEnabled = False
-        prog.Value = 5
-        _log("Queued build in Revit ExternalEvent context...")
+        raw_elems = list(state["elements"])
+        raw_grids = (state.get("extraction") or {}).get("grids") or []
+        pre = builder.prepare_floor_elements_for_build(raw_elems, existing_grids=raw_grids)
+        blockages = pre.get("blockages") or []
+        if blockages:
+            state["flaggedWallIds"] = set(b["wallId"].split("__S")[0] for b in blockages if b.get("wallId"))
+            _redraw_canvas()
+            msg_lines = ["Potential blocking / duplicate walls highlighted in RED:"]
+            for b in blockages:
+                msg_lines.append("  - {0}: {1}".format(b["wallId"], b["reason"]))
+            msg_lines.append("")
+            msg_lines.append("Click YES to DELETE these flagged wall(s) before building, or NO to KEEP them.")
+            ans = MessageBox.Show("\n".join(msg_lines), "Confirm Blocking Wall Cleanup", MessageBoxButton.YesNo, MessageBoxImage.Warning)
+            if ans == MessageBoxResult.Yes:
+                drop_ids = set(b["wallId"] for b in blockages)
+                drop_src = set(b["wallId"].split("__S")[0] for b in blockages)
+                elems = [e for e in pre["elements"] if e.get("id") not in drop_ids and ((e.get("geometry") or {}).get("sourceWallBfId") not in drop_src)]
+                _log("User confirmed DELETE of {0} flagged blocking wall(s).".format(len(drop_ids)))
+            else:
+                elems = pre["elements"]
+                _log("User chose KEEP for flagged wall(s).")
+        else:
+            elems = pre["elements"]
 
-        elems = list(state["elements"])
+        st = pre["stats"]
+        _log("Pre-build geometry: cols={0} (deduped={1}), footings={2}+{3} synth, walls={4}->{5} sliced, beams={6}+{7} synth (widthMatched={8}), openings_adjusted={9}, blockages={10}".format(
+            st["columns"], st["columnsDeduped"], st["footingsOrig"], st["footingsSynth"],
+            st["wallsOrig"], st["wallsSliced"], st["beamsOrig"], st["beamsSynth"],
+            st["beamsWidthMatched"], st["openingsAdjusted"], st["blockageWarnings"]))
+
+        # Component 7: Ambiguity guard before modifying Revit document
+        ambs = builder.find_ambiguities(elems, min_confidence=0.80)
+        if ambs:
+            lines = ["Ambiguous / low-confidence elements found:"]
+            for am in ambs[:12]:
+                lines.append("  - {0} ({1}): {2}".format(am["sourceId"], am["field"], am["message"]))
+            if len(ambs) > 12:
+                lines.append("  ... (+{0} more)".format(len(ambs) - 12))
+            lines.append("Proceed with build anyway? (NO cancels without modifying Revit.)")
+            ans_amb = MessageBox.Show("\n".join(lines), "Ambiguity Guard — Confirm Parameters", MessageBoxButton.YesNo, MessageBoxImage.Question)
+            if ans_amb != MessageBoxResult.Yes:
+                _log("Build cancelled at ambiguity guard ({0} flagged).".format(len(ambs)))
+                return
+
         floor_name = state["floorName"]
         floor_id_val = state["floorId"]
         floor_ht = float(txt_ht.Text or 10.0)
         env_dir = env.get("BEAMFORGE_DATA_DIR")
+        grids_data = pre.get("grids") or raw_grids
+        norm_pkg = builder.normalize_to_builder_json(
+            elems, floor_name=floor_name, level_elev_ft=0.0, floor_ht_ft=floor_ht,
+            top_level_name="Level 2", tof_level_name="Top of Footing", footing_top_offset_ft=-4.0,
+            grids=grids_data,
+        )
+
+        state["cancelRequested"] = False
+        btn_build.IsEnabled = False
+        prog.Value = 5
+        _log("Queued build in Revit ExternalEvent context (normalized ft JSON v2.0, {0} datum grids)...".format(len(grids_data)))
+
+        def _find_floor_plan_view(target_doc):
+            av = target_doc.ActiveView
+            if av is not None and isinstance(av, ViewPlan) and (not av.IsTemplate):
+                return av
+            for vp in FilteredElementCollector(target_doc).OfClass(ViewPlan):
+                try:
+                    if (not vp.IsTemplate) and vp.ViewType == ViewType.FloorPlan:
+                        return vp
+                except Exception:
+                    continue
+            return av
 
         def _do_build(uiapp):
             try:
@@ -905,19 +1050,20 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 if active_doc is None:
                     _log("No active Revit document.")
                     return
-                if active_doc.ActiveView is None:
-                    _log("No active Revit view open.")
+                plan_view = _find_floor_plan_view(active_doc)
+                if plan_view is None:
+                    _log("No valid FloorPlan view found for detail lines.")
                     return
 
                 built_ids = []
                 counts = {}
 
-                # 1. Detail lines check layer
+                # 1. Detail lines check layer (always in a valid 2D FloorPlan ViewPlan!)
                 t_dl = Transaction(active_doc, "Beamforge: detail_lines")
                 t_dl.Start()
                 try:
                     shared_params.ensure_shared_parameters(active_doc, env_dir)
-                    dl_res = detail_lines.create_detail_reference_layer(active_doc, active_doc.ActiveView, elems)
+                    dl_res = detail_lines.create_detail_reference_layer(active_doc, plan_view, elems)
                     state["detailRefs"] = dl_res["refs"]
                     counts["detail_lines"] = len(dl_res["refs"])
                     _log("detail_lines: created {0} (bfRefParamSupported={1}, usedFallbackStyle={2})".format(
@@ -937,15 +1083,40 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     _log("detail_lines FAILED: " + str(ex))
                 prog.Value = 15
 
-                # 2. Exterior shell (W1 + C1)
+                # 2. Exterior shell (W1 + C1) — preNormalized=True (already sliced around columns, footings 100%, full beam grid!)
                 ext_elems = [e for e in elems if (e["category"] == "wall" and (e["geometry"].get("kind") == "external")) or e["category"] == "column"]
-                job_ext = {"jobId": uuid.uuid4().hex, "floorName": floor_name, "levelElevationFt": 0.0, "floorHeightFt": floor_ht, "transactionOrder": ["columns", "walls"], "elements": ext_elems, "createAnnotations": False}
+                job_ext = {
+                    "jobId": uuid.uuid4().hex,
+                    "floorName": floor_name,
+                    "levelElevationFt": 0.0,
+                    "floorHeightFt": floor_ht,
+                    "topLevelName": "Level 2",
+                    "topOfFootingLevelName": "Top of Footing",
+                    "footingTopOffsetFt": -4.0,
+                    "preNormalized": True,
+                    "datum": norm_pkg.get("datum"),
+                    "footprintPoly": pre.get("footprintPoly") or [],
+                    "centroid": pre.get("centroid"),
+                    "transactionOrder": ["columns", "walls"],
+                    "elements": ext_elems,
+                    "contextElements": elems,
+                    "createAnnotations": False,
+                }
                 res_ext = builder.execute_job(active_doc, env, job_ext)
+                ds = res_ext.get("datumStats") or {}
+                if ds.get("levelsCreated") or ds.get("gridsCreated"):
+                    _log("datum init: levelsCreated={0}, gridsCreated={1} (BF_ID tagged)".format(
+                        ds.get("levelsCreated", 0), ds.get("gridsCreated", 0)))
                 for o in (res_ext.get("outcomes") or []):
                     built_ids.append(o["bfId"])
                 ext_errs = res_ext.get("errors") or []
                 counts["exterior_shell"] = len(res_ext.get("outcomes") or [])
-                _log("exterior_shell (W1+C1): built={0}, errors={1}".format(counts["exterior_shell"], len(ext_errs)))
+                _log("exterior_shell (W1+C1): new={0} updated={1} skipped={2} invalid={3}, extWallsFlipped={4}".format(
+                    res_ext.get("newCount", 0), res_ext.get("updatedCount", 0),
+                    res_ext.get("skippedCount", 0), res_ext.get("invalidCount", 0),
+                    res_ext.get("extWallsFlipped", 0)))
+                for wd in (res_ext.get("wallDiag") or [])[:5]:
+                    _log("  [wall diag] " + str(wd))
                 for err in ext_errs[:5]:
                     _log("  [ext err] {0}: {1}".format(err.get("bfId"), err.get("message")))
                 prog.Value = 40
@@ -961,23 +1132,65 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     _log("Build cancelled after verify gate.")
                     return
 
-                # 4. Remaining sequence: W2, B1, S1, F1, stair, openings
+                # 4. Remaining sequence: F1 (all 18!), B1 (full grid!), W2, S1, stair, D/WIN
                 rem_elems = [e for e in elems if e not in ext_elems]
-                job_rem = {"jobId": uuid.uuid4().hex, "floorName": floor_name, "levelElevationFt": 0.0, "floorHeightFt": floor_ht, "transactionOrder": ["walls", "beams", "slabs", "foundation", "stairs", "openings"], "elements": rem_elems, "createAnnotations": False}
+                job_rem = {
+                    "jobId": uuid.uuid4().hex,
+                    "floorName": floor_name,
+                    "levelElevationFt": 0.0,
+                    "floorHeightFt": floor_ht,
+                    "topLevelName": "Level 2",
+                    "topOfFootingLevelName": "Top of Footing",
+                    "footingTopOffsetFt": -4.0,
+                    "preNormalized": True,
+                    "footprintPoly": pre.get("footprintPoly") or [],
+                    "centroid": pre.get("centroid"),
+                    "transactionOrder": ["foundation", "beams", "walls", "slabs", "stairs", "openings"],
+                    "elements": rem_elems,
+                    "contextElements": elems,
+                    "createAnnotations": False,
+                }
                 res_rem = builder.execute_job(active_doc, env, job_rem)
                 for o in (res_rem.get("outcomes") or []):
                     built_ids.append(o["bfId"])
                 rem_errs = res_rem.get("errors") or []
-                _log("remaining groups (W2/B1/S1/F1/stair/D/WIN): built={0}, errors={1}".format(
-                    len(res_rem.get("outcomes") or []), len(rem_errs)))
+                _log("remaining groups (F1/B1/W2/S1/stair/D/WIN): new={0} updated={1} skipped={2} invalid={3}, extOpeningsFlipped={4}".format(
+                    res_rem.get("newCount", 0), res_rem.get("updatedCount", 0),
+                    res_rem.get("skippedCount", 0), res_rem.get("invalidCount", 0),
+                    res_rem.get("extOpeningsFlipped", 0)))
                 for err in rem_errs[:10]:
                     _log("  [rem err] {0} ({1}): {2}".format(err.get("bfId"), err.get("group"), err.get("message")))
                 prog.Value = 90
 
-                # 5. Read-back compare vs approved extraction
-                built_elems = [e for e in elems if e["id"] in set(built_ids)]
-                rb = builder.verify_readback_records(elems, built_elems)
-                _log("READ-BACK COMPARE: ok={0}, mismatches={1}".format(rb["ok"], len(rb["mismatches"])))
+                # 5. Genuine live Revit read-back compare by BF_ID (never list-vs-list!)
+                rb = builder.readback_from_revit_doc(active_doc, elems)
+                _log("READ-BACK COMPARE (live doc): ok={0}, queried={1}/{2}, mismatches={3}".format(
+                    rb["ok"], rb.get("queriedCount", 0), len(elems), len(rb["mismatches"])))
+
+                # 6. Persisted JSON import log summary table
+                tot_new = int(res_ext.get("newCount", 0)) + int(res_rem.get("newCount", 0))
+                tot_upd = int(res_ext.get("updatedCount", 0)) + int(res_rem.get("updatedCount", 0))
+                tot_skp = int(res_ext.get("skippedCount", 0)) + int(res_rem.get("skippedCount", 0))
+                tot_inv = int(res_ext.get("invalidCount", 0)) + int(res_rem.get("invalidCount", 0))
+                skp_ids = list(res_ext.get("skippedIds") or []) + list(res_rem.get("skippedIds") or [])
+                all_errs = list(ext_errs) + list(rem_errs)
+                summary = {
+                    "floorId": floor_id_val,
+                    "floorName": floor_name,
+                    "newCount": tot_new,
+                    "updatedCount": tot_upd,
+                    "skippedCount": tot_skp,
+                    "invalidCount": tot_inv,
+                    "skippedIds": skp_ids,
+                    "errors": all_errs,
+                    "datumStats": res_ext.get("datumStats") or {},
+                    "readbackOk": rb["ok"],
+                    "readbackMismatches": len(rb["mismatches"]),
+                    "records": (res_ext.get("outcomes") or []) + (res_rem.get("outcomes") or []),
+                }
+                log_path = builder.write_import_log(env, summary, floor_name=floor_name)
+                _log("SUMMARY TABLE: new={0} updated={1} skipped={2} invalid={3} | import log: {4}".format(
+                    tot_new, tot_upd, tot_skp, tot_inv, log_path))
                 prog.Value = 100
             except Exception as ex:
                 _log("BUILD ERROR: " + str(ex))

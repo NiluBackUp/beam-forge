@@ -110,6 +110,8 @@ def ensure_shared_parameters(doc, data_dir=None):
 
         cat_set = CategorySet()
         target_cats = [
+            BuiltInCategory.OST_Levels,
+            BuiltInCategory.OST_Grids,
             BuiltInCategory.OST_Walls,
             BuiltInCategory.OST_Doors,
             BuiltInCategory.OST_Windows,
