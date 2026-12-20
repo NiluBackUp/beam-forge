@@ -96,7 +96,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("43. Auto-Read Whole-PDF OCR Classifier, Scale/Unit Detection, Learned Role Memory & OpenRouter Failover", () => TestAutoReadPdfOcrAndFailoverAsync(rootDir)),
     ("44. Adversarial Stress Test: Corrupt/Empty OCR Inputs, Non-Polluting Register Memory, All Buildable Roles Resume & Concurrent CSM", () => TestAdversarialStressReviewAsync(rootDir)),
     ("45. Visibility/Graphics Prompt Parser, AllowList Security, Pin/Unpin, Type Swap & Sunken Room Slab Offsets", () => TestVisibilityGraphicsParserAndAllowListAsync()),
-    ("46. Backend VG/Sync API: Confirmed Apply, Live Families, Bidirectional Sync & Per-Room Slab Boundary/Offset Update", () => TestBackendVgSyncAndSlabApiAsync(rootDir))
+    ("46. Backend VG/Sync API: Confirmed Apply, Live Families, Bidirectional Sync & Per-Room Slab Boundary/Offset Update", () => TestBackendVgSyncAndSlabApiAsync(rootDir)),
+    ("47. Brand-New-Device Autonomous Guide Loader, Generalized Phase 3 Validator & Zero-PDF-Knowledge Check", () => TestBrandNewDeviceAutonomousGuideAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4425,6 +4426,70 @@ static async Task TestBackendVgSyncAndSlabApiAsync(string root)
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static Task TestBrandNewDeviceAutonomousGuideAsync(string root)
+{
+    var loader = new AutonomousGuideLoader(root);
+    Assert(loader.Summary.Loaded && loader.Summary.PortableBrandNewDevice,
+        "AutonomousGuideLoader must load docs/guides/guide.md and config/phase-rules.json");
+
+    // Verify ZERO specific PDF names or personal machine paths leak into shipped autonomous guides
+    var rulesRaw = File.ReadAllText(Path.Combine(root, "config", "phase-rules.json"));
+    var guideRaw = File.ReadAllText(Path.Combine(root, "docs", "guides", "guide.md"));
+    foreach (var forbidden in new[] { "sampleInputData", "ground-floor-plan", "level-2-plan", "Users\\nilad", "Users/nilad" })
+    {
+        Assert(!guideRaw.Contains(forbidden, StringComparison.OrdinalIgnoreCase) &&
+               !rulesRaw.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
+            $"Portable autonomous guide must not reference '{forbidden}'");
+    }
+
+    var digest = loader.BuildPromptDigest();
+    Assert(digest.Length > 100 && digest.Length < 4000, $"Prompt digest should be compact, got {digest.Length} chars");
+
+    // Verify explicit calibration formula rejects non-positive values (never guesses defaults!)
+    Assert(!AutonomousGuideLoader.ComputeExplicitCalibration(0, 10).Ok, "Zero px must fail calibration");
+    var calOk = AutonomousGuideLoader.ComputeExplicitCalibration(330, 20);
+    Assert(calOk.Ok && Math.Abs(calOk.PixelsPerFoot - 16.5) < 0.001, $"Expected 16.5 px/ft, got {calOk.PixelsPerFoot}");
+
+    // Test generalized Phase 3 validator on a completely synthetic UNSEEN upper floor
+    var unseenUpper = new FloorRecord
+    {
+        Id = "flr_unseen_2", ProjectId = "proj_fresh", Name = "Unseen Level 2",
+        LevelElevationFt = 10.0, FloorHeightFt = 10.0
+    };
+    var unseenElements = new List<ElementRecord>
+    {
+        new() { Id = "U-FTG-01", Category = "footing", BfCode = "F1", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{}" },
+        new() { Id = "U-W1-01", Category = "wall", BfCode = "W1", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":true}" },
+        new() { Id = "U-W2-01", Category = "wall", BfCode = "W2", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":false}" },
+        new() { Id = "U-COL-01", Category = "column", BfCode = "C1", GeometryJson = "{\"centerFt\":{\"x\":10,\"y\":0}}", ParametersJson = "{\"widthIn\":10}" },
+        new() { Id = "U-WIN-01", Category = "window", BfCode = "WIN1", GeometryJson = "{\"centerFt\":{\"x\":12,\"y\":0}}", ParametersJson = "{\"widthIn\":36}" },
+        new() { Id = "U-SLB-BATH", Category = "slab", BfCode = "S1", GeometryJson = "{}", ParametersJson = "{\"roomName\":\"Attached Bath\",\"elevationOffsetIn\":0}" },
+    };
+    var rep = loader.RunPhaseValidationGate(unseenUpper, unseenElements);
+    Assert(!rep.Ok && rep.ErrorCount == 1 && rep.WarningCount == 3,
+        $"Expected 1 error + 3 warnings on unseen floor, got ok={rep.Ok} err={rep.ErrorCount} warn={rep.WarningCount}");
+    Assert(rep.Issues.Any(i => i.Code == "UPPER_FLOOR_FOOTING"), "Must flag upper-floor footing");
+    Assert(rep.Issues.Any(i => i.Code == "WALL_THICKNESS_HIERARCHY"), "Must flag W2 >= W1");
+    Assert(rep.Issues.Any(i => i.Code == "OPENING_JAMB_TOO_CLOSE"), "Must flag opening jamb < 0.90 ft from column");
+    Assert(rep.Issues.Any(i => i.Code == "WET_SLAB_NOT_SUNKEN"), "Must flag unsunken bath slab");
+
+    // Verify clean ground floor passes with 0 errors and 0 warnings
+    var cleanGf = new FloorRecord { Id = "flr_clean_gf", ProjectId = "proj_fresh", Name = "Clean GF", LevelElevationFt = 0.0, FloorHeightFt = 10.0 };
+    var cleanElems = new List<ElementRecord>
+    {
+        new() { Id = "C-FTG-01", Category = "footing", BfCode = "F1", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{}" },
+        new() { Id = "C-W1-01", Category = "wall", BfCode = "W1", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":true}" },
+        new() { Id = "C-W2-01", Category = "wall", BfCode = "W2", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":5,\"isExterior\":false}" },
+        new() { Id = "C-SLB-BATH", Category = "slab", BfCode = "S1", GeometryJson = "{}", ParametersJson = "{\"roomName\":\"Attached Bath\",\"elevationOffsetIn\":-5}" },
+    };
+    var repClean = loader.RunPhaseValidationGate(cleanGf, cleanElems);
+    Assert(repClean.Ok && repClean.ErrorCount == 0 && repClean.WarningCount == 0,
+        $"Clean floor should have 0 errors/warnings, got {repClean.ErrorCount}E/{repClean.WarningCount}W");
+
+    Console.WriteLine($"    [Guide47] loaded=OK portableClean=OK digestChars={digest.Length} unseenCatch=1E/3W cleanPass=OK");
+    return Task.CompletedTask;
 }
 
 static byte[] BuildMinimalValidPdfBytes(string text)
