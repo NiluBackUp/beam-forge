@@ -111,16 +111,21 @@ public static class AiProviderFactory
     public static IGeminiClient CreateByName(string providerName, EnvConfig env, HttpClient? httpClient = null)
     {
         var p = (providerName ?? "gemini").Trim().ToLowerInvariant();
+        if (!env.AiAllowNonFreeProviders && ProviderCapabilityRegistry.IsBlockedByFreeOnlyRule(p, out var blockReason))
+            throw new InvalidOperationException(blockReason);
+
         return p switch
         {
             "" or "gemini" => new HttpGeminiClient(env, httpClient),
             "groq" => OpenAiCompatibleFreeProvider.CreateGroq(env, httpClient),
             "openrouter" => OpenAiCompatibleFreeProvider.CreateOpenRouter(env, httpClient),
             "zai" => OpenAiCompatibleFreeProvider.CreateZai(env, httpClient),
+            "cloudflare" => OpenAiCompatibleFreeProvider.CreateCloudflare(env, httpClient),
+            "sambanova" => OpenAiCompatibleFreeProvider.CreateSambaNova(env, httpClient),
             "ollama" => OpenAiCompatibleFreeProvider.CreateOllama(env, httpClient),
             "muse" => new HttpMuseClient(env, httpClient), // dormant unless explicitly selected
             _ => throw new InvalidOperationException(
-                $"Unsupported AI_PROVIDER='{p}'. Expected one of: gemini, groq, openrouter, zai, ollama, muse.")
+                $"Unsupported AI_PROVIDER='{p}'. Expected one of: gemini, zai, groq, openrouter, cloudflare, sambanova, ollama, muse.")
         };
     }
 
@@ -134,8 +139,9 @@ public static class AiProviderFactory
         ordered.Add(primary);
         foreach (var item in env.AiFallbackChain)
         {
-            // Keep Muse dormant in automatic fallback unless user explicitly selected AI_PROVIDER=muse
+            // Keep Muse dormant and block dead/non-free providers in automatic fallback
             if (item == "muse" && primary != "muse") continue;
+            if (!env.AiAllowNonFreeProviders && ProviderCapabilityRegistry.IsBlockedByFreeOnlyRule(item, out _)) continue;
             if (!ordered.Contains(item, StringComparer.OrdinalIgnoreCase))
                 ordered.Add(item);
         }
@@ -151,6 +157,8 @@ public static class AiProviderFactory
         "groq" => !string.IsNullOrWhiteSpace(env.GroqApiKey),
         "openrouter" => !string.IsNullOrWhiteSpace(env.OpenRouterApiKey),
         "zai" => !string.IsNullOrWhiteSpace(env.ZaiApiKey),
+        "cloudflare" => !string.IsNullOrWhiteSpace(env.CloudflareApiToken) && !string.IsNullOrWhiteSpace(env.CloudflareAccountId),
+        "sambanova" => !string.IsNullOrWhiteSpace(env.SambaNovaApiKey),
         "ollama" => !string.IsNullOrWhiteSpace(env.OllamaBaseUrl),
         "muse" => !string.IsNullOrWhiteSpace(env.ModelApiKey),
         _ => false

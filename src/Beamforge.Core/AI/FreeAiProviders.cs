@@ -88,6 +88,27 @@ public static class SemanticClassificationLayer
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Ultra-compact classification prompt (&lt;1.5K text tokens) for tight free-tier TPM providers
+    /// like Groq (8K TPM incl. 2K image tokens) and Z.ai (&lt;8K preferred). Drops verbose defaults/evidence.
+    /// </summary>
+    public static string BuildCompactPrompt(CandidatePlanGeometry cv, string floorName)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Classify locked CV IDs for '{floorName}'. Return JSON ONLY: {{constructionSystem,wallNotes[],walls:[{{candidateId,kind,bfCode,isStructural,confidence,reason}}],openings:[{{candidateId,bfCode,roomAssignment,confidence,reason}}],rooms:[],inferredBeams:[]}}.");
+        sb.AppendLine("Wall kind MUST be 'external' (with bfCode 'W1') or 'internal' (with bfCode 'W2'). Openings: D1=entry, D2=int door, D3=bath/util, D-GAR=garage; WIN1/WIN2/WIN3=windows. NEVER invent IDs or coords.");
+        sb.AppendLine("WALLS (id,orient,lenFt,thickIn,cvKind):");
+        foreach (var w in cv.Walls)
+        {
+            double len = Math.Sqrt(Math.Pow(w.EndFt.X - w.StartFt.X, 2) + Math.Pow(w.EndFt.Y - w.StartFt.Y, 2));
+            sb.AppendLine($"{w.CandidateId},{w.Orientation},{len:0.0},{w.ThicknessIn:0.0},{w.SuggestedKind}");
+        }
+        sb.AppendLine("OPENINGS (id,kind,host,wIn,arc):");
+        foreach (var o in cv.Openings)
+            sb.AppendLine($"{o.CandidateId},{o.Kind},{o.HostWallId},{o.WidthIn:0.0},{(o.HasSwingArc ? 1 : 0)}");
+        return sb.ToString();
+    }
+
     public static JsonObject BuildOpenAiSchema() => new()
     {
         ["type"] = "json_schema",
@@ -342,8 +363,9 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
     private readonly bool _requiresApiKey;
     private readonly bool _supportsStrictJsonSchema;
 
+    // 32x32 PNG probe (Groq qwen3.8-27b rejects 1x1 PNGs with HTTP 400; 32x32 passes live in ~574ms!)
     private const string ProbePngDataUrl =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAA5SURBVFhH7c4hEgAwCANBns7Pi6e6ULE3ExO1cZaLfkwHcAEy8+l6AAD/AaYDAAAAAAAAAAAAWAcUuL8akhvDnvUAAAAASUVORK5CYII=";
 
     public OpenAiCompatibleFreeProvider(
         EnvConfig env,
@@ -385,6 +407,14 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
         new(env, "ollama", $"{env.OllamaBaseUrl}/v1", env.OllamaModel, "",
             "OLLAMA_BASE_URL", "OLLAMA_MODEL", requiresApiKey: false, supportsStrictJsonSchema: true, httpClient: http);
 
+    public static OpenAiCompatibleFreeProvider CreateCloudflare(EnvConfig env, HttpClient? http = null) =>
+        new(env, "cloudflare", env.CloudflareApiBaseUrl, env.CloudflareModel, env.CloudflareApiToken,
+            "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_MODEL", requiresApiKey: true, supportsStrictJsonSchema: false, httpClient: http);
+
+    public static OpenAiCompatibleFreeProvider CreateSambaNova(EnvConfig env, HttpClient? http = null) =>
+        new(env, "sambanova", env.SambaNovaApiBaseUrl, env.SambaNovaModel, env.SambaNovaApiKey,
+            "SAMBANOVA_API_KEY", "SAMBANOVA_MODEL", requiresApiKey: true, supportsStrictJsonSchema: false, httpClient: http);
+
     public string ProviderName => _provider;
     public string ConfiguredModel => _model;
 
@@ -400,12 +430,12 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_env.GeminiTimeoutSeconds, 10, 45)));
 
-        // Minimal 1x1 PNG vision probe catches missing/deprecated/text-only models
+        // Minimal 32x32 PNG vision probe catches missing/deprecated/text-only models (max_tokens=64 handles reasoning models like glm-4.6v-flash)
         var payload = new JsonObject
         {
             ["model"] = _model,
             ["temperature"] = 0,
-            ["max_tokens"] = 16,
+            ["max_tokens"] = 64,
             ["messages"] = new JsonArray
             {
                 new JsonObject
@@ -458,7 +488,13 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
         if (normMime == "application/pdf")
             throw new NotSupportedException($"Provider '{_provider}' requires rasterized PNG/JPEG image; convert PDF pages first.");
 
-        var prompt = SemanticClassificationLayer.BuildPrompt(cv, floorName, defaults);
+        bool useCompact = _provider.Equals("groq", StringComparison.OrdinalIgnoreCase) ||
+                          _provider.Equals("zai", StringComparison.OrdinalIgnoreCase) ||
+                          _provider.Equals("cloudflare", StringComparison.OrdinalIgnoreCase) ||
+                          _provider.Equals("sambanova", StringComparison.OrdinalIgnoreCase);
+        var prompt = useCompact
+            ? SemanticClassificationLayer.BuildCompactPrompt(cv, floorName)
+            : SemanticClassificationLayer.BuildPrompt(cv, floorName, defaults);
         var dataUrl = $"data:{normMime};base64,{Convert.ToBase64String(imageBytes)}";
         var messages = new JsonArray
         {
@@ -477,12 +513,35 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
             }
         };
 
-        var raw = await SendWithRetryAsync(messages, SemanticClassificationLayer.BuildOpenAiSchema(), ct);
+        var raw = await SendWithRetryAsync(messages, SemanticClassificationLayer.BuildOpenAiSchema(), ct, maxTokens: 4096);
+        if (string.IsNullOrWhiteSpace(raw))
+            throw new InvalidOperationException($"{_provider} ({_model}) schema-void: empty response body (reasoning tokens or filter consumed output).");
         var (parsed, errs) = SemanticClassificationLayer.TryParseClassification(raw, _provider, _model);
         if (parsed is not null && errs.Count == 0)
             return parsed;
 
-        throw new InvalidOperationException($"{_provider} ({_model}) semantic classification invalid: {string.Join("; ", errs)}");
+        // Max 1 JSON schema repair call (critical for JSON-mode-only providers like Z.ai GLM-4.6V-Flash)
+        var repairMessages = new JsonArray
+        {
+            new JsonObject
+            {
+                ["role"] = "user",
+                ["content"] =
+                    "Fix this JSON to strictly match the required Beamforge semantic classification schema " +
+                    "(keys: constructionSystem, wallNotes, walls[], openings[], rooms[], inferredBeams[]). " +
+                    "Errors: " + string.Join("; ", errs.Take(8)) +
+                    "\nReturn JSON only, no markdown fences:\n" +
+                    HttpGeminiClient.Truncate(raw, 12000)
+            }
+        };
+        var repairedRaw = await SendWithRetryAsync(repairMessages, SemanticClassificationLayer.BuildOpenAiSchema(), ct, maxTokens: 4096);
+        if (string.IsNullOrWhiteSpace(repairedRaw))
+            throw new InvalidOperationException($"{_provider} ({_model}) schema-void: empty response after 1 repair attempt.");
+        var (repairedParsed, repairErrs) = SemanticClassificationLayer.TryParseClassification(repairedRaw, _provider, _model);
+        if (repairedParsed is not null && repairErrs.Count == 0)
+            return repairedParsed;
+
+        throw new InvalidOperationException($"{_provider} ({_model}) semantic classification invalid after 1 repair: {string.Join("; ", repairErrs)}");
     }
 
     public Task<FloorExtraction> ExtractPlanAsync(
@@ -565,16 +624,21 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
         return req;
     }
 
-    private async Task<string> SendWithRetryAsync(JsonArray messages, JsonObject? responseFormat, CancellationToken ct)
+    private async Task<string> SendWithRetryAsync(JsonArray messages, JsonObject? responseFormat, CancellationToken ct, int maxTokens = 4096)
     {
         var payload = new JsonObject
         {
             ["model"] = _model,
             ["temperature"] = 0,
+            ["max_tokens"] = Math.Max(256, maxTokens),
             ["messages"] = messages
         };
+        // Disable hidden reasoning on Z.ai GLM-4.6V-Flash for fast, non-empty JSON classification
+        if (_provider.Equals("zai", StringComparison.OrdinalIgnoreCase))
+            payload["thinking"] = new JsonObject { ["type"] = "disabled" };
+        // On Groq tight 8K TPM, prefer json_object + compact schema prompt over massive json_schema wrapper
         if (responseFormat is not null)
-            payload["response_format"] = _supportsStrictJsonSchema
+            payload["response_format"] = (_supportsStrictJsonSchema && !_provider.Equals("groq", StringComparison.OrdinalIgnoreCase))
                 ? responseFormat.DeepClone()
                 : new JsonObject { ["type"] = "json_object" };
 
@@ -595,9 +659,20 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
                     return ExtractContent(body);
 
                 var status = (int)resp.StatusCode;
+                var safe = SafeBody(body);
+                // Detect OpenRouter ZDR/data-policy 404 immediately — never retry loop!
+                if (_provider.Equals("openrouter", StringComparison.OrdinalIgnoreCase) && status == 404 &&
+                    (safe.Contains("ZDR", StringComparison.OrdinalIgnoreCase) ||
+                     safe.Contains("data policy", StringComparison.OrdinalIgnoreCase) ||
+                     safe.Contains("guardrail restrictions", StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new InvalidOperationException(
+                        $"openrouter ZDR HTTP 404 ({_model}): OpenRouter Settings -> Privacy -> relax strict Zero Data Retention (ZDR) to allow :free vision endpoints. Session-disabled (no retry loop).");
+                }
+
                 var msg = status == 429
-                    ? $"{_provider} quota/rate limit ({_model}) HTTP 429: {SafeBody(body)}"
-                    : $"{_provider} API ({_model}) HTTP {status}: {SafeBody(body)}. Check {_keyEnvName}/{_modelEnvName} in .env.";
+                    ? $"{_provider} quota/rate limit ({_model}) HTTP 429: {safe}"
+                    : $"{_provider} API ({_model}) HTTP {status}: {safe}. Check {_keyEnvName}/{_modelEnvName} in .env.";
 
                 if (!HttpGeminiClient.IsRetryableStatus(resp.StatusCode))
                     throw new InvalidOperationException(msg);
