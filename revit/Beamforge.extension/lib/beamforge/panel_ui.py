@@ -536,6 +536,309 @@ def _hex_alpha_brush(hex_str, alpha):
     return SolidColorBrush(Color.FromArgb(int(alpha), int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
 
 
+def _load_frozen_thumb(thumb_path, max_w=112):
+    """Load a thumbnail bitmap safely without locking the source file on disk."""
+    try:
+        if thumb_path and os.path.isfile(thumb_path):
+            bi = BitmapImage()
+            bi.BeginInit()
+            bi.CacheOption = BitmapCacheOption.OnLoad
+            bi.DecodePixelWidth = int(max_w)
+            bi.UriSource = Uri(os.path.abspath(thumb_path), UriKind.Absolute)
+            bi.EndInit()
+            bi.Freeze()
+            im = WpfImage()
+            im.Source = bi
+            im.Width = float(max_w)
+            im.MaxHeight = 96.0
+            im.Margin = Thickness(0, 0, 12, 0)
+            return im
+    except Exception:
+        pass
+    return None
+
+
+def _status_kind_from_state(st):
+    s = str(st or "").lower()
+    if s in ("done", "completed", "pass"):
+        return "done"
+    if s in ("working", "running", "reading", "extracting", "voting", "building", "verifying", "selected"):
+        return "working"
+    if s in ("needs_you", "paused_selector", "amber", "degraded", "canceled", "cancelled"):
+        return "amber"
+    if s in ("failed", "error"):
+        return "failed"
+    return "idle"
+
+
+def _render_step_gallery_panel(slot, run_snap, pal, card_fn, btn_fn, on_resume_fn):
+    """Populate Auto-Run Step Gallery & Result-First summary outside closure-heavy scope."""
+    slot.Children.Clear()
+    if not run_snap:
+        slot.Visibility = Visibility.Collapsed
+        return
+    slot.Visibility = Visibility.Visible
+    job = run_snap.get("job") or {}
+    items = run_snap.get("items") or []
+    steps = run_snap.get("steps") or []
+    jstate = str(job.get("state") or "idle").lower()
+
+    if jstate in ("completed", "failed", "canceled"):
+        res_card = card_fn(padding=(14, 12, 14, 12), margin=(0, 0, 0, 10))
+        res_card.BorderBrush = pal["green"] if jstate == "completed" else (pal["red"] if jstate == "failed" else pal["amber"])
+        rdp = DockPanel()
+        rbtns = StackPanel()
+        rbtns.Orientation = Orientation.Horizontal
+        rbtns.VerticalAlignment = VerticalAlignment.Center
+        DockPanel.SetDock(rbtns, Dock.Right)
+        if jstate in ("failed", "canceled"):
+            b_retry = btn_fn("Retry Failed", primary=True, margin_right=6)
+            b_res = btn_fn("Resume", margin_right=0)
+            b_retry.Click += lambda s, a: on_resume_fn(job.get("runId"), True)
+            b_res.Click += lambda s, a: on_resume_fn(job.get("runId"), False)
+            rbtns.Children.Add(b_retry)
+            rbtns.Children.Add(b_res)
+        rdp.Children.Add(rbtns)
+        plan_done = len([i for i in items if i.get("role") in ("ground_plan", "upper_plan") and i.get("itemState") == "done"])
+        plan_tot = len([i for i in items if i.get("role") in ("ground_plan", "upper_plan")])
+        r_stack = StackPanel()
+        r_title = TextBlock()
+        r_title.Text = "Result: {0}  ·  {1}/{2} floor(s) built  ·  {3}%".format(
+            jstate.upper(), plan_done, plan_tot, int(round(float(job.get("progressPct") or 0))))
+        r_title.FontSize = 13.5
+        r_title.FontWeight = FontWeights.Bold
+        r_title.Foreground = pal["green"] if jstate == "completed" else (pal["red"] if jstate == "failed" else pal["amber"])
+        r_sub = TextBlock()
+        r_sub.Text = str(job.get("errorMessage") or job.get("currentLabel") or "")
+        r_sub.FontSize = 11.2
+        r_sub.Foreground = pal["muted"]
+        r_sub.Margin = Thickness(0, 2, 0, 0)
+        r_stack.Children.Add(r_title)
+        r_stack.Children.Add(r_sub)
+        rdp.Children.Add(r_stack)
+        res_card.Child = rdp
+        slot.Children.Add(res_card)
+
+    if jstate == "paused_selector":
+        sel_card = card_fn(padding=(14, 10, 14, 10), margin=(0, 0, 0, 10))
+        sel_card.BorderBrush = pal["amber"]
+        s_txt = TextBlock()
+        s_txt.Text = "Paused for ambiguity review (selector). Confirm flagged items before continuing."
+        s_txt.FontSize = 12.0
+        s_txt.FontWeight = FontWeights.SemiBold
+        s_txt.Foreground = pal["amber"]
+        sel_card.Child = s_txt
+        slot.Children.Add(sel_card)
+
+    gal_hdr = TextBlock()
+    gal_hdr.Text = "Step Gallery Screenshots ({0})".format(len(steps))
+    gal_hdr.FontSize = 14.5
+    gal_hdr.FontWeight = FontWeights.Bold
+    gal_hdr.Foreground = pal["main"]
+    gal_hdr.Margin = Thickness(0, 2, 0, 8)
+    slot.Children.Add(gal_hdr)
+
+    for st in steps:
+        scard = card_fn(padding=(12, 10, 12, 10), margin=(0, 0, 0, 8))
+        sk = _status_kind_from_state(st.get("status"))
+        tone = pal["green"] if sk == "done" else (pal["blue"] if sk == "working" else (pal["amber"] if sk == "amber" else (pal["red"] if sk == "failed" else pal["border"])))
+        scard.BorderBrush = tone
+        sdp = DockPanel()
+        th = _load_frozen_thumb(st.get("thumbPath"), max_w=112)
+        if th is not None:
+            DockPanel.SetDock(th, Dock.Left)
+            sdp.Children.Add(th)
+        badge = TextBlock()
+        badge.Text = str(st.get("status") or "").upper()
+        badge.FontSize = 11.0
+        badge.FontWeight = FontWeights.Bold
+        badge.Foreground = pal["muted"] if sk == "idle" else tone
+        badge.VerticalAlignment = VerticalAlignment.Center
+        DockPanel.SetDock(badge, Dock.Right)
+        sdp.Children.Add(badge)
+        info_sp = StackPanel()
+        info_sp.VerticalAlignment = VerticalAlignment.Center
+        trow = StackPanel()
+        trow.Orientation = Orientation.Horizontal
+        sdot = WpfEllipse()
+        sdot.Width = 10
+        sdot.Height = 10
+        sdot.Fill = badge.Foreground
+        sdot.Margin = Thickness(0, 0, 8, 0)
+        sdot.VerticalAlignment = VerticalAlignment.Center
+        st_lbl = TextBlock()
+        st_lbl.Text = str(st.get("title") or st.get("stageKey") or "Step")
+        st_lbl.FontSize = 13.0
+        st_lbl.FontWeight = FontWeights.SemiBold
+        st_lbl.Foreground = pal["main"]
+        trow.Children.Add(sdot)
+        trow.Children.Add(st_lbl)
+        sum_lbl = TextBlock()
+        sum_lbl.Text = str(st.get("summary") or "")
+        sum_lbl.FontSize = 11.2
+        sum_lbl.Foreground = pal["muted"]
+        sum_lbl.TextWrapping = TextWrapping.Wrap
+        sum_lbl.Margin = Thickness(18, 2, 12, 0)
+        info_sp.Children.Add(trow)
+        info_sp.Children.Add(sum_lbl)
+        sdp.Children.Add(info_sp)
+        scard.Child = sdp
+        slot.Children.Add(scard)
+
+
+def _apply_autorun_snapshot_impl(snap, ar_ui, state, pal, apply_row_fn, update_gates_fn, render_gal_fn):
+    """Apply backend Auto-Run snapshot to Auto-Run page widgets (module-level for IronPython 2.7 closure limit)."""
+    if not snap:
+        return
+    job = snap.get("job") or {}
+    items = snap.get("items") or []
+    jstate = str(job.get("state") or "idle").lower()
+    state["autoRunState"] = jstate
+    state["autoRunId"] = job.get("runId")
+    pct = float(job.get("progressPct") or 0.0)
+    ar_ui["prog"].Value = max(0.0, min(100.0, pct))
+    ar_ui["prog"].Foreground = pal["green"] if jstate == "completed" else (pal["red"] if jstate == "failed" else (pal["amber"] if jstate in ("paused_selector", "canceled") else pal["blue"]))
+    ar_ui["prog_lbl"].Text = "Progress {0}%  ·  {1}  ·  {2}".format(
+        int(round(pct)), str(job.get("currentLabel") or jstate),
+        "Stop only enabled during run" if jstate in ("running", "paused_selector") else "Ready")
+    apply_row_fn(ar_ui["row_intake"], "done", "DONE")
+    gf_items = [i for i in items if i.get("role") == "ground_plan"]
+    up_items = [i for i in items if i.get("role") == "upper_plan"]
+    if gf_items:
+        gs = str(gf_items[0].get("itemState") or "queued")
+        apply_row_fn(ar_ui["row_gf"], _status_kind_from_state(gs), gs.upper())
+    if up_items:
+        usts = [str(i.get("itemState") or "queued") for i in up_items]
+        if any(x == "failed" for x in usts):
+            apply_row_fn(ar_ui["row_upper"], "failed", "FAILED")
+        elif any(x == "needs_you" for x in usts):
+            apply_row_fn(ar_ui["row_upper"], "amber", "NEEDS YOU")
+        elif all(x == "done" for x in usts):
+            apply_row_fn(ar_ui["row_upper"], "done", "DONE")
+        elif any(x in ("reading", "extracting", "voting", "building", "verifying") for x in usts):
+            apply_row_fn(ar_ui["row_upper"], "working", "WORKING")
+        else:
+            apply_row_fn(ar_ui["row_upper"], "idle", "QUEUED")
+    if jstate == "completed":
+        apply_row_fn(ar_ui["row_verify"], "done", "DONE")
+    elif jstate == "failed":
+        apply_row_fn(ar_ui["row_verify"], "failed", "FAILED")
+    sel_tot = sum(int(i.get("selectorCount") or 0) for i in items)
+    if sel_tot > 0 or jstate == "paused_selector":
+        apply_row_fn(ar_ui["row_sel"], "amber", "{0} PENDING".format(max(1, sel_tot)))
+    else:
+        apply_row_fn(ar_ui["row_sel"], "done" if jstate == "completed" else "idle", "NONE")
+    is_active = jstate in ("running", "paused_selector")
+    state["busy"] = is_active
+    ar_ui["btn_stop"].IsEnabled = is_active
+    ar_ui["btn_start"].IsEnabled = (not is_active) and bool(state.get("intakePath") or state.get("intakeFiles"))
+    update_gates_fn()
+    render_gal_fn(snap)
+
+
+def _make_ar_handlers(ar_ui, state, env, log_fn, apply_row_fn, apply_snap_fn, start_poll_fn, stop_poll_fn, on_cancel_fn, txt_w1, txt_w2, chk_allow_brick, headless):
+    """Build Auto-Run intake/start/stop handlers outside build_panel_window closure scope."""
+    def _on_select_folder(sender, args):
+        try:
+            clr.AddReference("System.Windows.Forms")
+            from System.Windows.Forms import FolderBrowserDialog, DialogResult as WinFormsDR
+            fd = FolderBrowserDialog()
+            fd.Description = "Select building drawings folder (PDFs, PNG/JPG/WEBP, DXF/DWG)"
+            if fd.ShowDialog() == WinFormsDR.OK and fd.SelectedPath:
+                state["intakePath"] = str(fd.SelectedPath)
+                state["intakeFiles"] = []
+                ar_ui["lbl_source"].Text = "Folder selected: " + state["intakePath"]
+                ar_ui["lbl_source"].Foreground = ar_ui["pal"]["main"]
+                apply_row_fn(ar_ui["row_intake"], "working", "SELECTED")
+                ar_ui["btn_start"].IsEnabled = True
+                log_fn("Auto-Run intake folder set: " + state["intakePath"])
+        except Exception as ex:
+            log_fn("Select Folder failed: " + str(ex))
+
+    def _on_select_pdf(sender, args):
+        dlg = OpenFileDialog()
+        dlg.Filter = "PDF Drawings|*.pdf|All Files|*.*"
+        if dlg.ShowDialog():
+            state["intakePath"] = str(dlg.FileName)
+            state["intakeFiles"] = [str(dlg.FileName)]
+            ar_ui["lbl_source"].Text = "PDF selected: " + os.path.basename(state["intakePath"])
+            ar_ui["lbl_source"].Foreground = ar_ui["pal"]["main"]
+            apply_row_fn(ar_ui["row_intake"], "working", "SELECTED")
+            ar_ui["btn_start"].IsEnabled = True
+            log_fn("Auto-Run intake PDF set: " + state["intakePath"])
+
+    def _on_select_files(sender, args):
+        dlg = OpenFileDialog()
+        dlg.Multiselect = True
+        dlg.Filter = "Drawings|*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.dxf;*.dwg|All Files|*.*"
+        if dlg.ShowDialog():
+            files = [str(f) for f in dlg.FileNames]
+            state["intakePath"] = None
+            state["intakeFiles"] = files
+            ar_ui["lbl_source"].Text = "{0} drawing file(s) selected.".format(len(files))
+            ar_ui["lbl_source"].Foreground = ar_ui["pal"]["main"]
+            apply_row_fn(ar_ui["row_intake"], "working", "SELECTED")
+            ar_ui["btn_start"].IsEnabled = len(files) > 0
+            log_fn("Auto-Run intake files set: " + str(len(files)))
+
+    def _on_start(sender, args):
+        payload = {}
+        if state.get("intakePath") and os.path.isdir(state["intakePath"]):
+            payload["folderPath"] = state["intakePath"]
+        elif state.get("intakeFiles"):
+            payload["filePaths"] = list(state["intakeFiles"])
+        else:
+            log_fn("Select a folder, PDF, or drawing files first.")
+            return
+        if state.get("projectId"):
+            payload["projectId"] = state["projectId"]
+        apply_row_fn(ar_ui["row_intake"], "working", "SCANNING")
+        try:
+            res = _backend_request(env, "POST", "/api/autorun/intake", payload, timeout_sec=90)
+            reg = res.get("register") or {}
+            snap = res.get("run") or {}
+            plans = [i for i in (reg.get("items") or []) if i.get("role") in ("ground_plan", "upper_plan")]
+            preview_lines = [
+                "Auto-Run Plan Preview ({0} floor plan(s), {1} ambiguous, {2} skipped):".format(
+                    len(plans), reg.get("ambiguousCount", 0), reg.get("skippedCount", 0))
+            ]
+            for pl in plans:
+                preview_lines.append("  [{0}] {1} ({2}) — {3}".format(
+                    pl.get("floorOrder"), pl.get("suggestedFloorName"), pl.get("role"), pl.get("fileName")))
+            preview_lines.append("")
+            preview_lines.append("Defaults: W1={0}\" concrete-smooth, W2={1}\" gypsum, brick={2}.".format(
+                txt_w1.Text, txt_w2.Text, "ON" if chk_allow_brick.IsChecked else "OFF"))
+            preview_lines.append("Approve whole run once? (Selector pauses only on ambiguity.)")
+            ans = MessageBox.Show("\n".join(preview_lines), "Auto-Run — Approve Plan Preview", MessageBoxButton.YesNo, MessageBoxImage.Question)
+            apply_snap_fn(snap)
+            if ans != MessageBoxResult.Yes:
+                log_fn("Auto-Run plan preview held in waiting_approval.")
+                return
+            rid = (snap.get("job") or {}).get("runId")
+            started = _backend_request(env, "POST", "/api/autorun/runs/{0}/approve".format(rid), {})
+            apply_snap_fn(started)
+            start_poll_fn()
+            log_fn("Auto-Run started: " + str(rid))
+        except Exception as ex_ar:
+            apply_row_fn(ar_ui["row_intake"], "failed", "FAILED")
+            log_fn("Auto-Run intake failed: " + str(ex_ar))
+
+    def _on_stop(sender, args):
+        rid = state.get("autoRunId")
+        stop_poll_fn()
+        if rid and not headless:
+            try:
+                snap = _backend_request(env, "POST", "/api/autorun/runs/{0}/cancel".format(rid), {})
+                apply_snap_fn(snap)
+                log_fn("Auto-Run canceled: " + str(rid))
+                return
+            except Exception as ex_c:
+                log_fn("Auto-Run cancel warning: " + str(ex_c))
+        on_cancel_fn(sender, args)
+
+    return _on_select_folder, _on_select_pdf, _on_select_files, _on_start, _on_stop
+
+
 def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, initial_page="autorun", return_handles=False):
     """Build the dark-slate + emerald sidebar WPF window (supports headless screenshot tests)."""
     if not HAS_WPF:
@@ -1910,55 +2213,75 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
 
     btn_start_backend.Click += _on_start_backend
 
-    # Auto-Run intake picker handlers (wired to /api/autorun/intake in Slice 2)
-    def _on_ar_select_folder(sender, args):
+    # Auto-Run intake + gallery wired via module-level helpers (keeps IronPython 2.7 closure cells well below 128!)
+    _ar_ui = {
+        "prog": ar_prog, "prog_lbl": ar_prog_lbl, "lbl_source": lbl_ar_source,
+        "row_intake": ar_row_intake, "row_gf": ar_row_gf, "row_upper": ar_row_upper,
+        "row_verify": ar_row_verify, "row_sel": ar_row_sel,
+        "btn_start": btn_ar_start, "btn_stop": btn_ar_stop, "slot": ar_gallery_slot,
+        "pal": {"green": _B_GREEN, "blue": _B_BLUE, "amber": _B_AMBER, "red": _B_RED,
+                "border": _B_BORDER, "main": _B_TXT_MAIN, "muted": _B_TXT_MUTED},
+        "timer": None,
+    }
+
+    def _do_ar_resume(rid, retry_only):
+        if not rid:
+            return
         try:
-            clr.AddReference("System.Windows.Forms")
-            from System.Windows.Forms import FolderBrowserDialog, DialogResult as WinFormsDR
-            fd = FolderBrowserDialog()
-            fd.Description = "Select building drawings folder (PDFs, PNG/JPG/WEBP, DXF/DWG)"
-            if fd.ShowDialog() == WinFormsDR.OK and fd.SelectedPath:
-                state["intakePath"] = str(fd.SelectedPath)
-                state["intakeFiles"] = []
-                lbl_ar_source.Text = "Folder selected: " + state["intakePath"]
-                lbl_ar_source.Foreground = _B_TXT_BODY
-                _apply_row_status(ar_row_intake, "working", "SELECTED")
-                btn_ar_start.IsEnabled = True
-                _log("Auto-Run intake folder set: " + state["intakePath"])
-        except Exception as ex:
-            _log("Select Folder failed: " + str(ex))
+            res = _backend_request(env, "POST", "/api/autorun/runs/{0}/resume".format(rid), {"retryFailedOnly": bool(retry_only)})
+            _apply_autorun_snapshot(res)
+            _start_ar_poll()
+        except Exception as ex_r:
+            _log("Resume failed: " + str(ex_r))
 
-    def _on_ar_select_pdf(sender, args):
-        dlg = OpenFileDialog()
-        dlg.Filter = "PDF Drawings|*.pdf|All Files|*.*"
-        if dlg.ShowDialog():
-            state["intakePath"] = str(dlg.FileName)
-            state["intakeFiles"] = [str(dlg.FileName)]
-            lbl_ar_source.Text = "PDF selected: " + os.path.basename(state["intakePath"])
-            lbl_ar_source.Foreground = _B_TXT_BODY
-            _apply_row_status(ar_row_intake, "working", "SELECTED")
-            btn_ar_start.IsEnabled = True
-            _log("Auto-Run intake PDF set: " + state["intakePath"])
+    def _apply_autorun_snapshot(snap):
+        _apply_autorun_snapshot_impl(
+            snap, _ar_ui, state, _ar_ui["pal"], _apply_row_status, _update_gates,
+            lambda rs: _render_step_gallery_panel(_ar_ui["slot"], rs, _ar_ui["pal"], _card, _btn, _do_ar_resume))
 
-    def _on_ar_select_files(sender, args):
-        dlg = OpenFileDialog()
-        dlg.Multiselect = True
-        dlg.Filter = "Drawings|*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.dxf;*.dwg|All Files|*.*"
-        if dlg.ShowDialog():
-            files = [str(f) for f in dlg.FileNames]
-            state["intakePath"] = None
-            state["intakeFiles"] = files
-            lbl_ar_source.Text = "{0} drawing file(s) selected.".format(len(files))
-            lbl_ar_source.Foreground = _B_TXT_BODY
-            _apply_row_status(ar_row_intake, "working", "SELECTED")
-            btn_ar_start.IsEnabled = len(files) > 0
-            _log("Auto-Run intake files set: " + str(len(files)))
+    def _stop_ar_poll():
+        try:
+            if _ar_ui["timer"] is not None:
+                _ar_ui["timer"].Stop()
+                _ar_ui["timer"] = None
+        except Exception:
+            pass
 
-    btn_ar_folder.Click += _on_ar_select_folder
-    btn_ar_pdf.Click += _on_ar_select_pdf
-    btn_ar_files.Click += _on_ar_select_files
-    btn_ar_start.Click += lambda s, a: _log("Batch Auto-Run orchestrator connects in Slice 2/3; use Manual Run -> Auto-Run for single-floor now.")
-    btn_ar_stop.Click += lambda s, a: _on_cancel(s, a)
+    def _start_ar_poll():
+        if headless:
+            return
+        _stop_ar_poll()
+        try:
+            from System import TimeSpan
+            from System.Windows.Threading import DispatcherTimer
+            tm = DispatcherTimer()
+            tm.Interval = TimeSpan.FromMilliseconds(1500)
+            def _on_tick(s, a):
+                rid = state.get("autoRunId")
+                if not rid:
+                    _stop_ar_poll()
+                    return
+                try:
+                    snap = _backend_request(env, "GET", "/api/autorun/runs/{0}".format(rid), timeout_sec=5)
+                    _apply_autorun_snapshot(snap)
+                    if str((snap.get("job") or {}).get("state") or "") in ("completed", "failed", "canceled"):
+                        _stop_ar_poll()
+                except Exception as ex_p:
+                    _log("Auto-Run poll warning: " + str(ex_p))
+            tm.Tick += _on_tick
+            _ar_ui["timer"] = tm
+            tm.Start()
+        except Exception as ex_t:
+            _log("Auto-Run timer warning: " + str(ex_t))
+
+    _ar_h_folder, _ar_h_pdf, _ar_h_files, _ar_h_start, _ar_h_stop = _make_ar_handlers(
+        _ar_ui, state, env, _log, _apply_row_status, _apply_autorun_snapshot,
+        _start_ar_poll, _stop_ar_poll, lambda s, a: _on_cancel(s, a), txt_w1, txt_w2, chk_allow_brick, headless)
+    btn_ar_folder.Click += _ar_h_folder
+    btn_ar_pdf.Click += _ar_h_pdf
+    btn_ar_files.Click += _ar_h_files
+    btn_ar_start.Click += _ar_h_start
+    btn_ar_stop.Click += _ar_h_stop
 
     def _on_new_proj(sender, args):
         try:
@@ -2700,6 +3023,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         },
         "ar_prog": ar_prog,
         "ar_prog_lbl": ar_prog_lbl,
+        "apply_autorun_snapshot": _apply_autorun_snapshot,
     }
     if return_handles:
         return win, handles
