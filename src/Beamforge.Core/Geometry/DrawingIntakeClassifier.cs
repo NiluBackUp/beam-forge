@@ -188,7 +188,7 @@ public static partial class DrawingIntakeClassifier
         string lower, string? sheetNumber, int? levelHint)
     {
         // Strong cover/title-sheet or planting/site markers should NOT be treated as buildable plans
-        int scoreTitle = Hits(lower, "title sheet", "how do i", "project information", "sheet list", "drawing index", "table of contents", "general notes", "cover sheet");
+        int scoreTitle = Hits(lower, "title sheet", "how do i", "project information", "sheet list", "drawing index", "table of contents", "general notes", "cover sheet", "to learn more", "basic sample");
         int scoreSite = Hits(lower, "site plan", "planting", "property line", "property bearing", "landscape", "north arrow", "location plan", "plot boundary", "contour");
         int score3D = Hits(lower, "3d view", "perspective", "interior view", "exterior view", "rendering", "axonometric", "isometric");
         int scoreSchedule = Hits(lower, "door schedule", "window schedule", "room schedule", "finish schedule", "planting schedule", "bill of quantities", "boq", "door list", "window list");
@@ -197,6 +197,8 @@ public static partial class DrawingIntakeClassifier
         int scoreFoundation = Hits(lower, "foundation plan", "footing layout", "footing plan", "plinth beam", "pile cap", "column layout", "framing plan", "structural framing");
         int scoreRoomLegend = Hits(lower, "bedroom", "master bed", "living", "kitchen", "dining", "bathroom", "bath", "toilet", "lobby", "entry hall", "corridor", "terrace", "balcony", "garage", "hall", "laundry", "study", "foyer", "verandah", "staircase");
         int scorePlanPhrase = Hits(lower, "floor plan", "ground floor", "first floor", "second floor", "level 1 plan", "level 2 plan", "typical floor", "room legend", "observation deck");
+        bool hasElevationDatumStack = (lower.Contains("roof line") || lower.Contains("ceiling"))
+            && (lower.Contains("foundation") || lower.Contains("level 2") || lower.Contains("living rm"));
 
         if (scoreTitle >= 2)
             return ("reference", 0.88, "ocr_title_block", false, null);
@@ -206,6 +208,8 @@ public static partial class DrawingIntakeClassifier
             return ("schedule", 0.86, "ocr_schedule", false, null);
         if (scoreSite >= 1 && scorePlanPhrase == 0 && scoreRoomLegend <= 1)
             return ("reference", 0.84, "ocr_site_plan", false, null);
+        if (hasElevationDatumStack && scorePlanPhrase == 0 && scoreRoomLegend <= 1 && !lower.Contains("building section") && !lower.Contains("longitudinal section") && !lower.Contains("stair section"))
+            return ("elevation", 0.84, "ocr_elevation_datum", false, null);
         if (scoreFoundation >= 1)
             return ("foundation", 0.86, "ocr_foundation", false, 0);
 

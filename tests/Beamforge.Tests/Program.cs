@@ -4184,20 +4184,59 @@ static async Task TestAdversarialStressReviewAsync(string root)
         })).ToArray();
         await Task.WhenAll(tasks);
 
-        // 6. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, restored handlers)
+        // 6. Real LocalPdfRenderer regression test (catches WinRT IAsyncAction / StreamExtensions 0-byte bug!)
+        var miniPdf = Path.Combine(tmp, "mini test.pdf");
+        await File.WriteAllBytesAsync(miniPdf, BuildMinimalValidPdfBytes("LEVEL 1 FLOOR PLAN"));
+        var rendered = await Beamforge.Core.Pdf.LocalPdfRenderer.RenderPdfToPngPagesAsync(miniPdf, tmp);
+        Assert(rendered.Count == 1 && rendered[0].PngBytes.Length > 1000 &&
+               rendered[0].PngBytes[0] == 0x89 && rendered[0].PngBytes[1] == 0x50 &&
+               rendered[0].PngBytes[2] == 0x4E && rendered[0].PngBytes[3] == 0x47,
+            $"LocalPdfRenderer must output valid non-zero PNG bytes, got count={rendered.Count}, len={(rendered.Count > 0 ? rendered[0].PngBytes.Length : 0)}");
+
+        // 7. Elevation vertical datum stack must NOT be misclassified as a buildable 'foundation' plan
+        var elevDatum = DrawingIntakeClassifier.Classify("sample p2.pdf", 2, "Roof Line 6000 Level 2 3000 Ceiling 2700 Living Rm -550 Foundation -800");
+        Assert(elevDatum.Role == "elevation" && !DrawingIntakeClassifier.IsBuildableRole(elevDatum.Role),
+            $"Elevation datum stack misclassified: {elevDatum}");
+
+        // 8. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, restored handlers)
         var py = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
         Assert(py.Contains("_url_quote(") && py.Contains("t.daemon = True") && !py.Contains("daemon="),
             "panel_ui.py must URL-encode CSM search and use IronPython-safe background threading");
         Assert(py.Contains("interpret-instruction") && py.Contains("delete_detail_lines_confirmed") && py.Contains("MouseLeftButtonDown"),
             "panel_ui.py must keep working instruction patch, confirmed detail-line delete, and 2-pt canvas click");
 
-        Console.WriteLine("    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK uiSafety=OK");
+        Console.WriteLine($"    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK pdfPng={rendered[0].PngBytes.Length}B elevDatum=OK uiSafety=OK");
     }
     finally
     {
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static byte[] BuildMinimalValidPdfBytes(string text)
+{
+    var safeText = text.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)");
+    var stream = $"BT /F1 24 Tf 72 700 Td ({safeText}) Tj ET";
+    var sb = new StringBuilder();
+    sb.Append("%PDF-1.4\n");
+    var offsets = new List<int> { 0 };
+    void AddObj(int num, string body)
+    {
+        offsets.Add(Encoding.ASCII.GetByteCount(sb.ToString()));
+        sb.Append($"{num} 0 obj\n{body}\nendobj\n");
+    }
+    AddObj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    AddObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    AddObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    AddObj(4, $"<< /Length {Encoding.ASCII.GetByteCount(stream)} >>\nstream\n{stream}\nendstream");
+    AddObj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    int xrefPos = Encoding.ASCII.GetByteCount(sb.ToString());
+    sb.Append($"xref\n0 {offsets.Count}\n0000000000 65535 f \n");
+    for (int i = 1; i < offsets.Count; i++)
+        sb.Append($"{offsets[i]:D10} 00000 n \n");
+    sb.Append($"trailer\n<< /Size {offsets.Count} /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF\n");
+    return Encoding.ASCII.GetBytes(sb.ToString());
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)

@@ -515,3 +515,16 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   8. **`scripts/batch_ocr.ps1` + `CsmLibraryService.cs`:** Hardened single-element JSON array handling, empty/corrupt 0-byte PNGs, spaces in paths, and safe JSON numeric/bool parsing.
 - **Verification:** `43 passed`, `0 failed` logic tests (`Test 07 Installer` blocked by open Revit 2024); `Stress44` verified corrupt OCR, spaces path, non-polluting memory, learned recall, all buildable roles resume, 8-thread concurrent CSM special-char search, and UI safety invariants; `IPY_COMPILE_ALL_OK` + `LEGACY_RENDER_DONE` + `AUTORUN_DISPATCH_PROOF_ALL_OK`.
 - **Rule added:** Always drain redirected stdout/stderr streams concurrently when calling subprocesses, never record unchanged rows into self-learning memory, keep HTTP pipelines off the WPF UI thread, and run adversarial stress tests after any major refactor.
+
+## 37. Real PDF Render 0-Byte Bug & Elevation Datum Misclassification (2026-12-20)
+- **Symptom:** Uploading `sampleInputData.pdf` in Revit Auto Run showed `.pdf` placeholder thumbnails on all 16 pages and `0 buildable, 16 suggested for manual assignment` (`Review (35%)`), even with `batch_ocr.ps1` installed.
+- **Root cause (3 compounding bugs in `LocalPdfRenderer.cs`):**
+  1. `$page.RenderToStreamAsync($stream, $opts).AsTask().Wait()` fails in Windows PowerShell 5.1 (`System.__ComObject` has no `.AsTask()` method for WinRT `IAsyncAction`).
+  2. `[System.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)` fails in PowerShell 5.1 — the real namespace is `[System.IO.WindowsRuntimeStreamExtensions]`.
+  3. Default `$ErrorActionPreference = "Continue"` swallowed both errors and exited `0`, writing **16 empty 0-byte `drw_NNN.png` files**! No check rejected 0-byte outputs, and stdout wasn't drained concurrently.
+- **Second real bug found once OCR actually ran on all 16 pages:** Elevation views (`page_2..5, 9, 10`) show vertical level datum labels (`Roof Line 6000`, `Ceiling 2700`, `Living Rm -550`, `Foundation -800`). Without a datum-stack guard, lone `"foundation"` would falsely trigger `foundation` (buildable).
+- **Fixes:**
+  - `LocalPdfRenderer.cs`: added `$ErrorActionPreference = "Stop"`, `AwaitAction` helper for `IAsyncAction`, `[System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead`, concurrent stdout/stderr draining with `120s` timeout + `Kill(entireProcessTree: true)`, and explicit rejection of 0-byte PNGs.
+  - `DrawingIntakeClassifier.cs`: added `hasElevationDatumStack` guard (`("roof line"|"ceiling") && ("foundation"|"level 2"|"living rm")`) before `scoreFoundation` → classifies elevation datum sheets as `elevation`.
+  - `Test 44`: added end-to-end `LocalPdfRenderer` test using an in-memory valid PDF (asserts non-zero bytes + PNG magic header `89 50 4E 47`) and elevation-datum regression check.
+- **Rule added:** Always set `$ErrorActionPreference = "Stop"` in generated PowerShell WinRT helpers, use `AwaitAction` for `IAsyncAction` and `[System.IO.WindowsRuntimeStreamExtensions]` for streams, reject 0-byte rendered images immediately, and test PDF renderers against real PDF bytes (never mock PNGs alone).

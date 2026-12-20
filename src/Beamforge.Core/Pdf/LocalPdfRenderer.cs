@@ -27,17 +27,23 @@ public static class LocalPdfRenderer
                 : "[uint32]([Math]::Min(3200, [Math]::Max(1600, $page.Size.Width * 2)))";
             var psScript = $$"""
                 param([string]$PdfPath, [string]$OutDir)
+                $ErrorActionPreference = "Stop"
                 Add-Type -AssemblyName System.Runtime.WindowsRuntime
                 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
                 $null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType=WindowsRuntime]
                 $null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
 
                 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+                $asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
                 function Await($WinRtTask, $ResultType) {
                     $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
                     $netTask = $asTask.Invoke($null, @($WinRtTask))
                     $netTask.Wait(-1) | Out-Null
                     $netTask.Result
+                }
+                function AwaitAction($WinRtAction) {
+                    $netTask = $asTaskAction.Invoke($null, @($WinRtAction))
+                    $netTask.Wait(-1) | Out-Null
                 }
 
                 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($PdfPath)) ([Windows.Storage.StorageFile])
@@ -45,18 +51,24 @@ public static class LocalPdfRenderer
                 for ($i = 0; $i -lt $pdf.PageCount; $i++) {
                     $page = $pdf.GetPage($i)
                     $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-                    $opts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-                    $opts.DestinationWidth = {{widthExpr}}
-                    $renderTask = $page.RenderToStreamAsync($stream, $opts)
-                    $renderTask.AsTask().Wait()
-                    $outPath = Join-Path $OutDir ("page_" + ($i + 1) + ".png")
-                    $fs = [System.IO.File]::Create($outPath)
-                    $netStream = [System.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
-                    $netStream.Position = 0
-                    $netStream.CopyTo($fs)
-                    $fs.Dispose()
-                    $stream.Dispose()
-                    $page.Dispose()
+                    try {
+                        $opts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+                        $opts.DestinationWidth = {{widthExpr}}
+                        AwaitAction ($page.RenderToStreamAsync($stream, $opts))
+                        $outPath = Join-Path $OutDir ("page_" + ($i + 1) + ".png")
+                        $fs = [System.IO.File]::Create($outPath)
+                        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                        try {
+                            $netStream.Position = 0
+                            $netStream.CopyTo($fs)
+                        } finally {
+                            $netStream.Dispose()
+                            $fs.Dispose()
+                        }
+                    } finally {
+                        $stream.Dispose()
+                        $page.Dispose()
+                    }
                 }
                 Write-Output ("PAGES=" + $pdf.PageCount)
                 """;
@@ -73,8 +85,22 @@ public static class LocalPdfRenderer
             };
 
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch local PDF renderer.");
-            var stderr = await proc.StandardError.ReadToEndAsync(ct);
-            await proc.WaitForExitAsync(ct);
+            // Drain stdout and stderr concurrently to avoid pipe-buffer deadlocks on multi-page PDFs
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(120));
+            try
+            {
+                await proc.WaitForExitAsync(cts.Token);
+                await Task.WhenAll(stdoutTask, stderrTask);
+            }
+            catch (OperationCanceledException)
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                throw new TimeoutException("Local PDF rendering timed out after 120s.");
+            }
+            var stderr = await stderrTask;
 
             if (proc.ExitCode != 0)
             {
@@ -88,7 +114,10 @@ public static class LocalPdfRenderer
 
             for (int i = 0; i < pngs.Count; i++)
             {
-                pages.Add(new RenderedPage(i + 1, await File.ReadAllBytesAsync(pngs[i], ct)));
+                var bytes = await File.ReadAllBytesAsync(pngs[i], ct);
+                if (bytes.Length == 0)
+                    throw new InvalidOperationException($"Local PDF renderer produced an empty (0-byte) image for page {i + 1}.");
+                pages.Add(new RenderedPage(i + 1, bytes));
             }
 
             if (pages.Count == 0)
