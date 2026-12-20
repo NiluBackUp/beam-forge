@@ -82,6 +82,7 @@ try:
         StackPanel,
         TextBlock,
         TextBox,
+        WrapPanel,
     )
     from System.Windows.Media import Brushes, Color, SolidColorBrush
     from System.Windows.Media.Imaging import BitmapCacheOption, BitmapImage
@@ -1111,6 +1112,312 @@ def _render_csm_rows(panel, families):
         b.Child = g; panel.Children.Add(b)
 
 
+def _render_vg_live_rows(panel, elements, on_pick):
+    panel.Children.Clear()
+    if not elements:
+        tb = TextBlock(); tb.Text = "Click 'Sync From Revit' to fetch live model elements (BF_ID, Family, Type, Pinned, Slab Offset)."
+        tb.Foreground = _hex_brush(_HEX_MUTED); tb.Margin = Thickness(8); panel.Children.Add(tb)
+        return
+    for i, el in enumerate(elements):
+        b = Border()
+        b.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+        b.BorderBrush = _hex_brush("#E0E0E0"); b.BorderThickness = Thickness(0, 0, 0, 1)
+        b.Padding = Thickness(6, 3, 6, 3)
+        g = Grid()
+        for w in (125, 86, 175, 160, 56, 70, 56):
+            cd = ColumnDefinition()
+            cd.Width = GridLength(w, GridUnitType.Pixel) if w != 160 else GridLength(1, GridUnitType.Star)
+            g.ColumnDefinitions.Add(cd)
+        off_s = "{0:.1f}\"".format(float(el["elevationOffsetIn"])) if el.get("elevationOffsetIn") is not None else ""
+        vals = (
+            str(el.get("bfId") or ""),
+            str(el.get("category") or ""),
+            str(el.get("familyName") or ""),
+            str(el.get("typeName") or ""),
+            "Yes" if el.get("pinned") else "No",
+            off_s,
+        )
+        for ci, v in enumerate(vals):
+            tb = TextBlock(); tb.Text = v; tb.FontSize = 10.5; tb.Foreground = _hex_brush(_HEX_TEXT)
+            tb.VerticalAlignment = VerticalAlignment.Center; tb.Margin = Thickness(0, 0, 4, 0)
+            Grid.SetColumn(tb, ci); g.Children.Add(tb)
+        btn_pick = Button(); btn_pick.Content = "Select"; btn_pick.Height = 20; btn_pick.FontSize = 10.0
+        def _mk_pick(row):
+            def _h(s, a): on_pick(row)
+            return _h
+        btn_pick.Click += _mk_pick(el)
+        Grid.SetColumn(btn_pick, 6); g.Children.Add(btn_pick)
+        b.Child = g; panel.Children.Add(b)
+
+
+def _build_vg_sync_page(env, state, log_fn, headless):
+    """Builds the classic Revit legacy light 'VG & Sync' page at module scope (IPy 2.7 closure-safe)."""
+    scroll = ScrollViewer(); scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    scroll.Visibility = Visibility.Collapsed
+    root = StackPanel(); root.Margin = Thickness(0, 0, 4, 4); scroll.Content = root
+
+    vg_state = {"selectedIds": [], "selectedCat": "", "liveElements": [], "liveFamilies": [], "lastPatch": None}
+
+    def _btn_s(txt, mr=6, w=None):
+        b = Button(); b.Content = txt; b.Height = 24; b.Padding = Thickness(8, 0, 8, 0)
+        b.Margin = Thickness(0, 0, mr, 4); b.FontSize = 11.0
+        if w is not None: b.Width = w
+        return b
+
+    def _grp(title):
+        gb = GroupBox(); gb.Header = title; gb.Margin = Thickness(0, 0, 0, 6); gb.Padding = Thickness(6)
+        gb.Background = Brushes.White; gb.BorderBrush = _hex_brush(_HEX_BORDER)
+        sp = StackPanel(); gb.Content = sp
+        return gb, sp
+
+    # 1. Prompt bar (strict JSON patch -> explicit confirmation)
+    gb_p, sp_p = _grp("Visibility / Graphics Prompt (Strict JSON Patch — Always Confirmed)")
+    row_p = DockPanel()
+    btn_prev_patch = _btn_s("Preview Action Patch", mr=0)
+    DockPanel.SetDock(btn_prev_patch, Dock.Right); row_p.Children.Add(btn_prev_patch)
+    txt_vg_prompt = TextBox(); txt_vg_prompt.Height = 24; txt_vg_prompt.Margin = Thickness(0, 0, 6, 0)
+    txt_vg_prompt.Text = "hide and isolate beams and columns in 3D"
+    row_p.Children.Add(txt_vg_prompt); sp_p.Children.Add(row_p)
+    lbl_vg_status = TextBlock(); lbl_vg_status.FontSize = 10.5; lbl_vg_status.Foreground = _hex_brush(_HEX_MUTED)
+    lbl_vg_status.Margin = Thickness(0, 3, 0, 0)
+    lbl_vg_status.Text = "Try: 'hide and isolate beams and columns in 3D', 'shaded view', 'consistent colors', 'pin grids and levels', 'set bath slab 5 in below bedroom', 'remove detail lines'."
+    sp_p.Children.Add(lbl_vg_status)
+    root.Children.Add(gb_p)
+
+    # 2. Quick VG, Display Style & Pin/Unpin controls
+    gb_q, sp_q = _grp("View Style, Categories & Pin / Unpin")
+    row_st = StackPanel(); row_st.Orientation = Orientation.Horizontal; row_st.Margin = Thickness(0, 0, 0, 4)
+    lbl_sc = TextBlock(); lbl_sc.Text = "Scope:"; lbl_sc.VerticalAlignment = VerticalAlignment.Center; lbl_sc.Margin = Thickness(0, 0, 4, 0)
+    cmb_scope = ComboBox(); cmb_scope.Width = 105; cmb_scope.Height = 23; cmb_scope.Margin = Thickness(0, 0, 10, 0)
+    for sc in ("active_view", "3d_view"): cmb_scope.Items.Add(sc)
+    cmb_scope.SelectedIndex = 0
+    lbl_ds = TextBlock(); lbl_ds.Text = "Display Style:"; lbl_ds.VerticalAlignment = VerticalAlignment.Center; lbl_ds.Margin = Thickness(0, 0, 4, 0)
+    cmb_style = ComboBox(); cmb_style.Width = 140; cmb_style.Height = 23; cmb_style.Margin = Thickness(0, 0, 6, 0)
+    for ds in ("HiddenLine", "Shading", "ShadingWithEdges", "ConsistentColors", "Wireframe", "Realistic"): cmb_style.Items.Add(ds)
+    cmb_style.SelectedIndex = 1
+    btn_apply_style = _btn_s("Apply Style", mr=6)
+    btn_reset_vg = _btn_s("Reset VG", mr=6)
+    btn_del_dl = _btn_s("Remove Detail Lines", mr=0)
+    for w in (lbl_sc, cmb_scope, lbl_ds, cmb_style, btn_apply_style, btn_reset_vg, btn_del_dl): row_st.Children.Add(w)
+    sp_q.Children.Add(row_st)
+
+    cat_wrap = WrapPanel(); cat_wrap.Margin = Thickness(0, 2, 0, 4)
+    cat_checks = {}
+    for ck in ("beams", "columns", "foundations", "walls", "slabs", "doors", "windows", "stairs", "grids", "levels"):
+        cb = CheckBox(); cb.Content = ck.capitalize(); cb.Margin = Thickness(0, 0, 10, 2); cb.FontSize = 11.0
+        cat_checks[ck] = cb; cat_wrap.Children.Add(cb)
+    sp_q.Children.Add(cat_wrap)
+
+    row_act = StackPanel(); row_act.Orientation = Orientation.Horizontal
+    btn_hide = _btn_s("Hide")
+    btn_isolate = _btn_s("Isolate")
+    btn_unhide = _btn_s("Unhide")
+    btn_pin = _btn_s("Pin")
+    btn_unpin = _btn_s("Unpin")
+    for b in (btn_hide, btn_isolate, btn_unhide, btn_pin, btn_unpin): row_act.Children.Add(b)
+    sp_q.Children.Add(row_act)
+    root.Children.Add(gb_q)
+
+    # 3. Live Revit Sync & Loaded Family Type Swap
+    gb_sy, sp_sy = _grp("Live Revit Model Sync & Loaded Family Type Swap")
+    row_sy = StackPanel(); row_sy.Orientation = Orientation.Horizontal; row_sy.Margin = Thickness(0, 0, 0, 4)
+    btn_sync_revit = _btn_s("Sync From Revit")
+    btn_load_fams = _btn_s("Load Revit Families")
+    lbl_sel = TextBlock(); lbl_sel.Text = "Selected: (none)"; lbl_sel.VerticalAlignment = VerticalAlignment.Center
+    lbl_sel.Margin = Thickness(6, 0, 8, 0); lbl_sel.FontSize = 10.5
+    cmb_swap_type = ComboBox(); cmb_swap_type.Width = 220; cmb_swap_type.Height = 23; cmb_swap_type.Margin = Thickness(0, 0, 6, 0)
+    btn_swap_type = _btn_s("Swap Type", mr=0)
+    for w in (btn_sync_revit, btn_load_fams, lbl_sel, cmb_swap_type, btn_swap_type): row_sy.Children.Add(w)
+    sp_sy.Children.Add(row_sy)
+
+    hdr_b = Border(); hdr_b.Background = _hex_brush("#EAEAEA"); hdr_b.Padding = Thickness(6, 3, 6, 3)
+    hg = Grid()
+    for w in (125, 86, 175, 160, 56, 70, 56):
+        cd = ColumnDefinition()
+        cd.Width = GridLength(w, GridUnitType.Pixel) if w != 160 else GridLength(1, GridUnitType.Star)
+        hg.ColumnDefinitions.Add(cd)
+    for ci, ht in enumerate(("BF_ID", "Category", "Family", "Type", "Pinned", "Offset", "")):
+        htb = TextBlock(); htb.Text = ht; htb.FontWeight = FontWeights.SemiBold; htb.FontSize = 10.5
+        Grid.SetColumn(htb, ci); hg.Children.Add(htb)
+    hdr_b.Child = hg; sp_sy.Children.Add(hdr_b)
+
+    live_rows_panel = StackPanel()
+    live_sv = ScrollViewer(); live_sv.Height = 140; live_sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    live_sv.Content = live_rows_panel; sp_sy.Children.Add(live_sv)
+    _render_vg_live_rows(live_rows_panel, [], lambda r: None)
+    root.Children.Add(gb_sy)
+
+    # 4. Per-Room Floor Slab Offset & Boundary Edit (Confirmed)
+    gb_sl, sp_sl = _grp("Per-Room Floor Slab (e.g. Attached Bath -5 in Below Bedroom)")
+    row_sl = StackPanel(); row_sl.Orientation = Orientation.Horizontal; row_sl.Margin = Thickness(0, 0, 0, 4)
+    def _lbl(t):
+        x = TextBlock(); x.Text = t; x.VerticalAlignment = VerticalAlignment.Center; x.Margin = Thickness(0, 0, 4, 0); x.FontSize = 11.0; return x
+    txt_slab_id = TextBox(); txt_slab_id.Width = 110; txt_slab_id.Height = 23; txt_slab_id.Margin = Thickness(0, 0, 8, 0)
+    txt_slab_room = TextBox(); txt_slab_room.Width = 120; txt_slab_room.Height = 23; txt_slab_room.Margin = Thickness(0, 0, 8, 0); txt_slab_room.Text = "Attached Bath"
+    txt_slab_off = TextBox(); txt_slab_off.Width = 58; txt_slab_off.Height = 23; txt_slab_off.Margin = Thickness(0, 0, 8, 0); txt_slab_off.Text = "-5"
+    btn_slab_apply = _btn_s("Preview & Confirm Slab Update", mr=0)
+    for w in (_lbl("Slab BF_ID:"), txt_slab_id, _lbl("Room:"), txt_slab_room, _lbl("Offset (in):"), txt_slab_off, btn_slab_apply):
+        row_sl.Children.Add(w)
+    sp_sl.Children.Add(row_sl)
+    row_bd = DockPanel()
+    row_bd.Children.Add(_lbl("Boundary ft JSON (optional):"))
+    txt_slab_bnd = TextBox(); txt_slab_bnd.Height = 23; txt_slab_bnd.Text = ""
+    row_bd.Children.Add(txt_slab_bnd); sp_sl.Children.Add(row_bd)
+    root.Children.Add(gb_sl)
+
+    def _checked_cats():
+        return [k for k, cb in cat_checks.items() if bool(cb.IsChecked)]
+
+    def _confirm_and_apply_patch(patch):
+        acts = patch.get("actions") or []
+        if not acts:
+            warns = "; ".join(patch.get("warnings") or ["No actionable commands."])
+            lbl_vg_status.Text = warns; log_fn("VG prompt: " + warns); return
+        lines = [str(a.get("description") or a.get("action")) for a in acts]
+        msg = "Apply these Revit actions?\n\n- " + "\n- ".join(lines)
+        if MessageBox.Show(msg, "Confirm Revit VG & Sync Action", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes:
+            lbl_vg_status.Text = "Action cancelled by user."; return
+        try:
+            res = _backend_request(env, "POST", "/api/revit/vg/apply", {"confirmed": True, "patch": patch}, timeout_sec=60)
+            st_msg = "Applied OK: view={0}, style={1}, affected={2}, actions={3}".format(
+                res.get("activeViewName"), res.get("displayStyle"), res.get("affectedCount"), ", ".join(res.get("appliedActions") or []))
+            lbl_vg_status.Text = st_msg; log_fn("VG: " + st_msg)
+        except Exception as ex:
+            lbl_vg_status.Text = "VG apply failed: " + str(ex); log_fn("VG apply error: " + str(ex))
+
+    def _on_preview_patch(s, a):
+        try:
+            patch = _backend_request(env, "POST", "/api/revit/vg/parse", {
+                "prompt": str(txt_vg_prompt.Text or ""),
+                "scope": str(cmb_scope.SelectedItem or "active_view"),
+                "selectedBfIds": list(vg_state["selectedIds"]),
+            })
+            vg_state["lastPatch"] = patch
+            _confirm_and_apply_patch(patch)
+        except Exception as ex:
+            lbl_vg_status.Text = "VG parse failed: " + str(ex); log_fn("VG parse error: " + str(ex))
+
+    def _quick_action(action_kind, style_name=None):
+        sc = str(cmb_scope.SelectedItem or "active_view")
+        cats = _checked_cats()
+        ids = list(vg_state["selectedIds"])
+        if action_kind not in ("reset_vg", "set_display_style", "remove_detail_lines") and not cats and not ids:
+            lbl_vg_status.Text = "Select at least one category checkbox or element row first."; return
+        act = {"action": action_kind, "scope": sc, "categories": cats, "targetBfIds": ids}
+        if style_name:
+            act["displayStyle"] = style_name
+            act["description"] = "Set {0} Display Style to {1}.".format(sc, style_name)
+        elif action_kind == "reset_vg":
+            act["description"] = "Reset temporary hide/isolate and unhide Beamforge elements in {0}.".format(sc)
+        elif action_kind == "remove_detail_lines":
+            act["description"] = "Delete all Beamforge-tagged reference/detail lines (confirmed destructive)."
+        else:
+            act["description"] = "{0} categories [{1}] IDs [{2}] in {3}.".format(action_kind, ", ".join(cats), ", ".join(ids[:4]), sc)
+        _confirm_and_apply_patch({"scope": sc, "requiresConfirmation": True, "actions": [act]})
+
+    def _on_pick_el(row):
+        bid = str(row.get("bfId") or "")
+        if not bid: return
+        if bid in vg_state["selectedIds"]:
+            vg_state["selectedIds"].remove(bid)
+        else:
+            vg_state["selectedIds"].append(bid)
+        vg_state["selectedCat"] = str(row.get("category") or "")
+        lbl_sel.Text = "Selected: " + (", ".join(vg_state["selectedIds"][:3]) if vg_state["selectedIds"] else "(none)")
+        if vg_state["selectedCat"] == "slabs":
+            txt_slab_id.Text = bid
+            if row.get("elevationOffsetIn") is not None:
+                txt_slab_off.Text = str(row.get("elevationOffsetIn"))
+
+    def _on_sync_revit(s, a):
+        flr_id = state.get("floorId")
+        if not flr_id:
+            lbl_vg_status.Text = "Select a floor in Manual or run Auto Run first before syncing."; return
+        try:
+            res = _backend_request(env, "POST", "/api/floors/{0}/sync-from-revit".format(flr_id), {}, timeout_sec=30)
+            elems = res.get("elements") or []
+            vg_state["liveElements"] = elems
+            _render_vg_live_rows(live_rows_panel, elems, _on_pick_el)
+            lbl_vg_status.Text = "Synced {0} live Revit elements (view={1}, style={2}).".format(len(elems), res.get("activeViewName"), res.get("displayStyle"))
+            log_fn(lbl_vg_status.Text)
+        except Exception as ex:
+            lbl_vg_status.Text = "Revit sync failed: " + str(ex); log_fn("Revit sync error: " + str(ex))
+
+    def _on_load_fams(s, a):
+        try:
+            res = _backend_request(env, "GET", "/api/revit/live-families", timeout_sec=30)
+            fams = res.get("families") or []
+            vg_state["liveFamilies"] = fams
+            cmb_swap_type.Items.Clear()
+            for f in fams:
+                cmb_swap_type.Items.Add("{0} | {1} : {2}".format(f.get("category"), f.get("familyName"), f.get("typeName")))
+            if cmb_swap_type.Items.Count > 0: cmb_swap_type.SelectedIndex = 0
+            lbl_vg_status.Text = "Loaded {0} live family types from active Revit document.".format(len(fams))
+            log_fn(lbl_vg_status.Text)
+        except Exception as ex:
+            lbl_vg_status.Text = "Load Revit families failed: " + str(ex); log_fn("Live families error: " + str(ex))
+
+    def _on_swap_type(s, a):
+        if not vg_state["selectedIds"] or cmb_swap_type.SelectedItem is None:
+            lbl_vg_status.Text = "Sync & select an element, load Revit families, then pick a target type."; return
+        pick_txt = str(cmb_swap_type.SelectedItem)
+        parts = pick_txt.split(" : ", 1)
+        tname = parts[1].strip() if len(parts) == 2 else pick_txt
+        fname = parts[0].split(" | ", 1)[1].strip() if " | " in parts[0] else ""
+        patch = {
+            "scope": str(cmb_scope.SelectedItem or "active_view"),
+            "requiresConfirmation": True, "destructive": True,
+            "actions": [{
+                "action": "swap_type", "scope": str(cmb_scope.SelectedItem or "active_view"),
+                "categories": _checked_cats(), "targetBfIds": list(vg_state["selectedIds"]),
+                "targetFamilyName": fname, "targetTypeName": tname,
+                "description": "Swap {0} to loaded Revit type '{1} : {2}'.".format(", ".join(vg_state["selectedIds"]), fname, tname),
+            }]
+        }
+        _confirm_and_apply_patch(patch)
+
+    def _on_slab_update(s, a):
+        flr_id = state.get("floorId")
+        sid = str(txt_slab_id.Text or "").strip()
+        if not flr_id or not sid:
+            lbl_vg_status.Text = "Select a floor and enter a Slab BF_ID."; return
+        payload = {"roomName": str(txt_slab_room.Text or "").strip(), "confirmed": False}
+        try: payload["elevationOffsetIn"] = float(str(txt_slab_off.Text or "0").strip())
+        except ValueError: lbl_vg_status.Text = "Invalid Offset (in) number."; return
+        raw_bnd = str(txt_slab_bnd.Text or "").strip()
+        if raw_bnd:
+            try: payload["boundaryFt"] = json.loads(raw_bnd)
+            except ValueError as ex_b: lbl_vg_status.Text = "Invalid boundary JSON: " + str(ex_b); return
+        try:
+            prev = _backend_request(env, "POST", "/api/floors/{0}/slabs/{1}/update".format(flr_id, sid), payload, timeout_sec=30)
+            if MessageBox.Show(str(prev.get("summary") or "Update slab?"), "Confirm Floor Slab Update", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes:
+                lbl_vg_status.Text = "Slab update cancelled."; return
+            payload["confirmed"] = True
+            done = _backend_request(env, "POST", "/api/floors/{0}/slabs/{1}/update".format(flr_id, sid), payload, timeout_sec=60)
+            lbl_vg_status.Text = str(done.get("summary") or "Slab updated."); log_fn(lbl_vg_status.Text)
+        except Exception as ex:
+            lbl_vg_status.Text = "Slab update failed: " + str(ex); log_fn("Slab update error: " + str(ex))
+
+    btn_prev_patch.Click += _on_preview_patch
+    btn_apply_style.Click += lambda s, a: _quick_action("set_display_style", str(cmb_style.SelectedItem or "Shading"))
+    btn_reset_vg.Click += lambda s, a: _quick_action("reset_vg")
+    btn_del_dl.Click += lambda s, a: _quick_action("remove_detail_lines")
+    btn_hide.Click += lambda s, a: _quick_action("hide")
+    btn_isolate.Click += lambda s, a: _quick_action("isolate")
+    btn_unhide.Click += lambda s, a: _quick_action("unhide")
+    btn_pin.Click += lambda s, a: _quick_action("pin")
+    btn_unpin.Click += lambda s, a: _quick_action("unpin")
+    btn_sync_revit.Click += _on_sync_revit
+    btn_load_fams.Click += _on_load_fams
+    btn_swap_type.Click += _on_swap_type
+    btn_slab_apply.Click += _on_slab_update
+
+    return scroll, {
+        "set_live_rows": lambda rows: _render_vg_live_rows(live_rows_panel, rows, _on_pick_el),
+        "lbl_status": lbl_vg_status,
+    }
+
+
 def _apply_autorun_snapshot_impl(snap, ar_ui, state, pal, update_gates_fn, render_gal_fn):
     if not snap: return
     job = snap.get("job") or {}
@@ -1259,10 +1566,11 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
 
     btn_nav_auto = _nav_btn("Auto Run")
     btn_nav_manual = _nav_btn("Manual")
+    btn_nav_vg = _nav_btn("VG & Sync")
     btn_nav_csm = _nav_btn("CSM Library")
     btn_nav_settings = _nav_btn("Settings")
     btn_nav_exit = _nav_btn("Exit")
-    for nb in (btn_nav_auto, btn_nav_manual, btn_nav_csm, btn_nav_settings, btn_nav_exit):
+    for nb in (btn_nav_auto, btn_nav_manual, btn_nav_vg, btn_nav_csm, btn_nav_settings, btn_nav_exit):
         nav_sp.Children.Add(nb)
     nav_border.Child = nav_sp
     outer.Children.Add(nav_border)
@@ -1415,6 +1723,12 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     pages_host.Children.Add(pg_csm)
 
     # ============================================================
+    # PAGE 3b — VG & SYNC (Module-scope IPy 2.7 closure-safe!)
+    # ============================================================
+    pg_vg_scroll, vg_handles = _build_vg_sync_page(env, state, lambda m: _log(m), headless)
+    pages_host.Children.Add(pg_vg_scroll)
+
+    # ============================================================
     # PAGE 4 — SETTINGS (Plain Parameters, Providers, Learning, Advanced collapsed)
     # ============================================================
     pg_st_scroll = ScrollViewer(); pg_st_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; pg_st_scroll.Visibility = Visibility.Collapsed
@@ -1486,9 +1800,10 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         state["activePage"] = pk
         pg_ar_scroll.Visibility = Visibility.Visible if pk == "autorun" else Visibility.Collapsed
         pg_mr_scroll.Visibility = Visibility.Visible if pk == "manual" else Visibility.Collapsed
+        pg_vg_scroll.Visibility = Visibility.Visible if pk == "vg" else Visibility.Collapsed
         pg_csm.Visibility = Visibility.Visible if pk == "csm" else Visibility.Collapsed
         pg_st_scroll.Visibility = Visibility.Visible if pk == "settings" else Visibility.Collapsed
-        for k, b in (("autorun", btn_nav_auto), ("manual", btn_nav_manual), ("csm", btn_nav_csm), ("settings", btn_nav_settings)):
+        for k, b in (("autorun", btn_nav_auto), ("manual", btn_nav_manual), ("vg", btn_nav_vg), ("csm", btn_nav_csm), ("settings", btn_nav_settings)):
             b.FontWeight = FontWeights.Bold if k == pk else FontWeights.Normal
         if pk == "csm" and not headless:
             _refresh_csm("")
@@ -1501,7 +1816,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         built_done = bool(state["builtDone"])
         is_upper = float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or ""))
 
-        btn_nav_auto.IsEnabled = not busy; btn_nav_manual.IsEnabled = not busy
+        btn_nav_auto.IsEnabled = not busy; btn_nav_manual.IsEnabled = not busy; btn_nav_vg.IsEnabled = not busy
         btn_nav_csm.IsEnabled = not busy; btn_nav_settings.IsEnabled = not busy
         btn_ar_folder.IsEnabled = not busy; btn_ar_pdf.IsEnabled = not busy; btn_ar_files.IsEnabled = not busy
         btn_ar_save.IsEnabled = (not busy) and bool(state.get("autoRunId")) and bool(state.get("regRows"))
@@ -1706,6 +2021,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     # Navigation & Exit
     btn_nav_auto.Click += lambda s, a: _switch_page("autorun")
     btn_nav_manual.Click += lambda s, a: _switch_page("manual")
+    btn_nav_vg.Click += lambda s, a: _switch_page("vg")
     btn_nav_csm.Click += lambda s, a: _switch_page("csm")
     btn_nav_settings.Click += lambda s, a: _switch_page("settings")
     btn_open_cal.Click += lambda s, a: (_switch_page("settings"), setattr(exp_adv, "IsExpanded", True))
@@ -1981,6 +2297,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "switch_page": _switch_page, "check_health_and_load": _check_health_and_load,
         "set_register_rows": lambda rows: (state.__setitem__("regRows", list(rows)), _refresh_reg_ui()),
         "set_csm_rows": lambda rows, sum_txt: (_render_csm_rows(csm_rows_panel, rows), setattr(lbl_csm_sum, "Text", sum_txt)),
+        "vg": vg_handles,
         "apply_autorun_snapshot": _apply_ar_snap, "lbl_top_proj": lbl_top_proj, "health_lbl": health_lbl, "lbl_team_line": lbl_team_line,
     }
     if return_handles: return win, handles

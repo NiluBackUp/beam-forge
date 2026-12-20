@@ -565,3 +565,11 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - `p7` (`Level 2`): `31` walls (`13` ext, `18` int), `8` cols, `26` non-room bands dropped, zero `Deck`/`Observation Deck`/legend noise.
 - **Honest gap noted:** Thin-line sheets do not yet run swing-arc door detection (`doors=0` on this slice) or `<46>` window markers — keep as next focused CV upgrade.
 - **Rule added:** Always filter and trim color-room adjacency *before* collinear merging on thin-line architectural sheets, and reject mismatched `(imageWPx, imageHPx)` calibration before running CV or AI extraction.
+
+## 41. Visibility/Graphics Prompt Control, Live Family Sync, Pin/Unpin & Per-Room Sunken Slabs (2026-12-20)
+- **Feature:** Added end-to-end **VG & Sync** across Core, Backend, IronPython bridge, and classic Revit legacy light UI in 4 small commits:
+  1. `345b867` — `VisibilityActionModels.cs` & `VisibilityCommandParser.cs` (strict whitelisted JSON patch, zero arbitrary code execution; hide/unhide/isolate/reset_vg in `active_view`/`3d_view`, `DisplayStyle`, pin/unpin grids/levels/elements, type swap, per-room sunken slab offsets like `-5 in` bath below bedroom, confirmed detail-line removal) + `Test 45`.
+  2. `1dcb498` — Backend API (`/api/revit/vg/parse`, confirmation-gated `/api/revit/vg/apply`, `/api/revit/live-families`, `/api/floors/{floorId}/sync-from-revit`, preview+confirmed `/api/floors/{floorId}/slabs/{elementId}/update`) + `Test 46`.
+  3. `3162b2a` — IronPython 2.7 safe `vg_sync.py` (zero bare `.Name`, `OfCategoryId` for `ElementId`, exact `detail_lines.delete_detail_lines_confirmed(doc, ids, len(ids), True)` signature) + bridge routes in `external_event.py` / `startup.py`.
+  4. Slice 4 — Classic legacy light **`VG & Sync`** tab in `panel_ui.py` at module scope (`WrapPanel` imported, late-bound `_log` lambda, zero IPy 2.7 closure bloat), visually verified via `legacy_vg_sync.png`.
+- **Rule added:** Always pass `lambda m: _log(m)` when registering module-scope UI builders before local `_log` is defined, always check `detail_lines` / helper signatures before calling inside a Revit `Transaction`, and always use `OfCategoryId(ElementId)` rather than `OfCategory` for `el.Category.Id`.
