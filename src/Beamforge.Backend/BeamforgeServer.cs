@@ -8,6 +8,7 @@ using Beamforge.Core.Configuration;
 using Beamforge.Core.Dynamo;
 using Beamforge.Core.EnvironmentCheck;
 using Beamforge.Core.Families;
+using Beamforge.Core.Geometry;
 using Beamforge.Core.Models;
 using Beamforge.Core.Parameters;
 using Beamforge.Core.Pdf;
@@ -1065,6 +1066,342 @@ public static class BeamforgeServer
         {
             var items = LearningLoopExporter.ReadActiveLearningQueue(ctx.Env.DataDir, 100);
             return Results.Ok(new { count = items.Count, items });
+        });
+
+        // Token-protected multi-floor origin auto-alignment (locks Level 2+ onto Level 1 world origin (0,0))
+        api.MapPost("/floors/{floorId}/auto-align", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var project = ctx.Repo.GetProject(floor.ProjectId);
+            if (project is null) return Results.NotFound(new { error = "Project not found." });
+
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var allFloors = ctx.Repo.ListFloors(project.Id).OrderBy(f => f.LevelElevationFt).ThenBy(f => f.SortOrder).ToList();
+            var refFloor = allFloors.FirstOrDefault(f => f.Id != floor.Id && f.LevelElevationFt < floor.LevelElevationFt)
+                           ?? allFloors.FirstOrDefault(f => f.Id != floor.Id);
+            if (refFloor is null)
+                return Results.BadRequest(new { error = "Need a reference Level 1 floor to align against." });
+
+            var refCal = ctx.Repo.GetFloorCalibration(refFloor.Id);
+            if (refCal is null)
+                return Results.BadRequest(new { error = $"Reference floor '{refFloor.Name}' is not calibrated yet." });
+
+            var refImgPath = body?["referenceImageBfpx"]?.GetValue<string>();
+            var tgtImgPath = body?["targetImageBfpx"]?.GetValue<string>();
+            string? tmpAlignDir = null;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(refImgPath) || string.IsNullOrWhiteSpace(tgtImgPath))
+                {
+                    var refPlan = ctx.Repo.ListPlanFilesForFloor(refFloor.Id)
+                        .LastOrDefault(p => p.MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase));
+                    var tgtPlan = ctx.Repo.ListPlanFilesForFloor(floor.Id)
+                        .LastOrDefault(p => p.MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase));
+                    if (refPlan is null || tgtPlan is null)
+                        return Results.BadRequest(new { error = "Upload raster floor-plan images for both Level 1 and this floor first before running Auto-Align." });
+
+                    var refBlob = ctx.Blobs.ResolveFullPath(refPlan.BlobPath);
+                    var tgtBlob = ctx.Blobs.ResolveFullPath(tgtPlan.BlobPath);
+                    var scriptPath = Path.Combine(ctx.Env.RootDirectory, "scripts", "plan_pixels_ocr.ps1");
+                    if (!File.Exists(scriptPath))
+                        return Results.Problem($"Missing pixel helper script: {scriptPath}");
+
+                    tmpAlignDir = Path.Combine(Path.GetTempPath(), $"bf_align_{Guid.NewGuid():N}");
+                    Directory.CreateDirectory(tmpAlignDir);
+                    refImgPath = Path.Combine(tmpAlignDir, "ref.bfpx");
+                    tgtImgPath = Path.Combine(tmpAlignDir, "tgt.bfpx");
+                    var refOcr = Path.Combine(tmpAlignDir, "ref.json");
+                    var tgtOcr = Path.Combine(tmpAlignDir, "tgt.json");
+
+                    static void DumpBfpx(string ps1, string img, string outPix, string outOcr)
+                    {
+                        var psi = new System.Diagnostics.ProcessStartInfo("powershell",
+                            $"-NoProfile -ExecutionPolicy Bypass -File \"{ps1}\" -ImagePath \"{img}\" -OutPixels \"{outPix}\" -OutOcrJson \"{outOcr}\"")
+                        { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                        using var proc = System.Diagnostics.Process.Start(psi)
+                            ?? throw new InvalidOperationException("Failed to launch plan_pixels_ocr.ps1");
+                        proc.WaitForExit(30000);
+                        if (proc.ExitCode != 0)
+                            throw new InvalidOperationException($"plan_pixels_ocr.ps1 failed ({proc.ExitCode}): {proc.StandardError.ReadToEnd()}");
+                    }
+
+                    DumpBfpx(scriptPath, refBlob, refImgPath, refOcr);
+                    DumpBfpx(scriptPath, tgtBlob, tgtImgPath, tgtOcr);
+                }
+
+                if (!File.Exists(refImgPath) || !File.Exists(tgtImgPath))
+                    return Results.NotFound(new { error = "Reference or target BFPX image not found." });
+
+                var aligned = PlanOriginAligner.AlignToReference(
+                    RgbImage.LoadBfpx(refImgPath),
+                    refCal.OriginXPx,
+                    refCal.OriginYPx,
+                    refCal.PixelsPerFoot,
+                    RgbImage.LoadBfpx(tgtImgPath));
+
+                var toSave = new FloorCalibrationRecord
+                {
+                    FloorId = floor.Id,
+                    PixelsPerFoot = aligned.PixelsPerFoot,
+                    OriginXPx = aligned.OriginXPx,
+                    OriginYPx = aligned.OriginYPx,
+                    ImageWPx = aligned.ImageWidthPx,
+                    ImageHPx = aligned.ImageHeightPx,
+                    RotationDeg = 0.0,
+                    Source = "auto-align-to-level1",
+                    Confirmed = true,
+                    UpdatedAt = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
+                };
+                ctx.Repo.SaveFloorCalibration(toSave);
+                var saved = ctx.Repo.GetFloorCalibration(floor.Id);
+                return Results.Ok(new { aligned, calibration = saved, summary = aligned.Summary });
+            }
+            finally
+            {
+                if (tmpAlignDir is not null)
+                {
+                    try { Directory.Delete(tmpAlignDir, true); } catch { }
+                }
+            }
+        });
+
+        // Token-protected: extend ONLY exterior perimeter columns upward from the floor below.
+        // Never copies internal/center columns, canopy posts, doors, or windows from the lower floor.
+        api.MapPost("/floors/{floorId}/extend-columns-from-below", (string floorId, HttpRequest req, BeamforgeAppContext ctx) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var lowerFloor = ctx.Repo.ListFloors(floor.ProjectId)
+                .Where(f => f.LevelElevationFt < floor.LevelElevationFt - 0.1)
+                .OrderByDescending(f => f.LevelElevationFt)
+                .FirstOrDefault();
+            if (lowerFloor is null)
+                return Results.BadRequest(new { error = $"Floor '{floor.Name}' has no lower floor to extend exterior columns from." });
+
+            FloorExtraction ToLiteExtraction(FloorRecord flr, List<ElementRecord> els)
+            {
+                var ext = new FloorExtraction { FloorName = flr.Name };
+                foreach (var e in els)
+                {
+                    var g = ParameterResolver.ParseObject(e.GeometryJson);
+                    var p = ParameterResolver.ParseObject(e.ParametersJson);
+                    if (e.Category == "wall")
+                    {
+                        var s = g["startFt"]; var en = g["endFt"];
+                        if (s is null || en is null) continue;
+                        var kind = g["kind"]?.GetValue<string>() ?? (e.BfCode == "W1" ? "external" : "internal");
+                        ext.Walls.Add(new ExtractedWall(
+                            e.Id, e.BfCode, kind,
+                            new(s["x"]?.GetValue<double>() ?? 0, s["y"]?.GetValue<double>() ?? 0),
+                            new(en["x"]?.GetValue<double>() ?? 0, en["y"]?.GetValue<double>() ?? 0),
+                            p["thicknessIn"]?.GetValue<double>() ?? 15.0,
+                            p["heightFt"]?.GetValue<double>() ?? flr.FloorHeightFt,
+                            kind == "external", e.TypeName, 0.95, "db"));
+                    }
+                    else if (e.Category == "column")
+                    {
+                        var c = g["centerFt"];
+                        if (c is null) continue;
+                        ext.Columns.Add(new ExtractedColumn(
+                            e.Id, e.BfCode,
+                            new(c["x"]?.GetValue<double>() ?? 0, c["y"]?.GetValue<double>() ?? 0),
+                            p["widthIn"]?.GetValue<double>() ?? 15.0,
+                            p["depthIn"]?.GetValue<double>() ?? 15.0,
+                            p["heightFt"]?.GetValue<double>() ?? flr.FloorHeightFt,
+                            0.95, "db"));
+                    }
+                    else if (e.Category is "door" or "window")
+                    {
+                        var c = g["centerFt"];
+                        var hw = g["hostWallBfId"]?.GetValue<string>() ?? "";
+                        if (c is null || string.IsNullOrWhiteSpace(hw)) continue;
+                        ext.Openings.Add(new ExtractedOpening(
+                            e.Id, e.BfCode, e.Category, e.Id, hw,
+                            new(c["x"]?.GetValue<double>() ?? 0, c["y"]?.GetValue<double>() ?? 0),
+                            p["widthIn"]?.GetValue<double>() ?? 36.0,
+                            p["heightIn"]?.GetValue<double>() ?? 48.0,
+                            p["sillIn"]?.GetValue<double>() ?? 36.0,
+                            p["lintelIn"]?.GetValue<double>() ?? 84.0,
+                            null, 0.95, "db"));
+                    }
+                }
+                return ext;
+            }
+
+            var lowerEls = ctx.Repo.ListElementsForFloor(lowerFloor.Id);
+            var upperEls = ctx.Repo.ListElementsForFloor(floor.Id);
+            var report = PlanOriginAligner.ExtendExteriorColumnsForNextFloor(
+                ToLiteExtraction(lowerFloor, lowerEls),
+                ToLiteExtraction(floor, upperEls),
+                floor.FloorHeightFt);
+
+            if (report.ExtendedColumns.Count > 0)
+            {
+                var updated = new List<ElementRecord>(upperEls);
+                foreach (var c in report.ExtendedColumns)
+                {
+                    updated.Add(new ElementRecord
+                    {
+                        Id = $"{floor.Id.Substring(Math.Max(0, floor.Id.Length - 4)).ToUpperInvariant()}-{c.BfId}",
+                        ProjectId = floor.ProjectId,
+                        FloorId = floor.Id,
+                        BfCode = "C1",
+                        Category = "column",
+                        FamilyName = "Concrete-Rectangular-Column",
+                        TypeName = $"C1-{(int)Math.Round(c.WidthIn)}x{(int)Math.Round(c.DepthIn)}",
+                        GeometryJson = JsonSerializer.Serialize(new
+                        {
+                            centerFt = c.CenterFt,
+                            baseElevationFt = floor.LevelElevationFt,
+                            topElevationFt = floor.LevelElevationFt + floor.FloorHeightFt
+                        }, JsonDefaults.Options),
+                        ParametersJson = JsonSerializer.Serialize(new
+                        {
+                            widthIn = c.WidthIn,
+                            depthIn = c.DepthIn,
+                            heightFt = floor.FloorHeightFt,
+                            confidence = c.Confidence,
+                            evidence = c.Evidence
+                        }, JsonDefaults.Options),
+                        Status = "draft"
+                    });
+                }
+                ctx.Repo.ReplaceFloorElementsFromDraft(floor.ProjectId, floor.Id, updated);
+            }
+
+            return Results.Ok(new
+            {
+                floorId = floor.Id,
+                lowerFloorName = lowerFloor.Name,
+                extendedExteriorCount = report.ExtendedExteriorCount,
+                alreadyPresentCount = report.AlreadyPresentCount,
+                skippedInternalOrCanopyCount = report.SkippedInternalOrCanopyCount,
+                skippedLowerColumnIds = report.SkippedLowerColumnIds,
+                keptUpperInternalCount = report.KeptUpperInternalCount,
+                openingClearanceWarnings = report.OpeningClearanceWarnings,
+                note = "Only exterior perimeter columns were extended upward. Internal columns and all doors/windows remain strictly from this floor's own plan."
+            });
+        });
+
+        // Explicit Think-Before-Execute AI Pre-Flight Reasoning Gate (always thinks BEFORE any Revit transaction)
+        api.MapPost("/floors/{floorId}/plan-before-build", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var elements = ctx.Repo.ListElementsForFloor(floorId);
+            var cal = ctx.Repo.GetFloorCalibration(floorId);
+
+            var thinking = new List<string>();
+            var warnings = new List<string>();
+            bool isUpper = floor.LevelElevationFt > 0.1;
+
+            // Step 1: Calibration & Origin Verification
+            if (cal is null)
+            {
+                warnings.Add($"Floor '{floor.Name}' has NO saved calibration — origin alignment cannot be guaranteed.");
+                thinking.Add("1. [BLOCK] Missing calibration (originXPx, originYPx, pixelsPerFoot). Align floor before building.");
+            }
+            else
+            {
+                thinking.Add($"1. [OK] Calibration locked: origin=({cal.OriginXPx:0.##},{cal.OriginYPx:0.##}) px @ {cal.PixelsPerFoot:0.##} px/ft ({cal.ImageWPx}x{cal.ImageHPx} px).");
+            }
+
+            // Step 2: Upper-floor stacking & footing discipline
+            var cols = elements.Where(e => e.Category == "column").ToList();
+            var ftgs = elements.Where(e => e.Category == "footing").ToList();
+            var walls = elements.Where(e => e.Category == "wall").ToList();
+            var extWalls = walls.Where(e => (e.BfCode ?? "").Equals("W1", StringComparison.OrdinalIgnoreCase) || e.GeometryJson.Contains("\"external\"", StringComparison.OrdinalIgnoreCase)).ToList();
+            var intWalls = walls.Where(e => !extWalls.Contains(e)).ToList();
+            if (isUpper)
+            {
+                if (ftgs.Count > 0)
+                {
+                    warnings.Add($"Upper floor '{floor.Name}' (elev={floor.LevelElevationFt:0.#} ft) contains {ftgs.Count} footing(s) — upper floors must NOT have footings.");
+                    thinking.Add($"2. [WARN] Found {ftgs.Count} illegal upper-floor footings on {floor.Name}; strip before execution.");
+                }
+                else
+                {
+                    thinking.Add($"2. [OK] Upper floor '{floor.Name}' @ {floor.LevelElevationFt:0.#} ft has 0 footings — columns stack flush to next level.");
+                }
+            }
+            else
+            {
+                thinking.Add($"2. [OK] Ground floor '{floor.Name}' @ {floor.LevelElevationFt:0.#} ft: {cols.Count} columns, {ftgs.Count} footings.");
+            }
+
+            // Step 3: Load-path check vs lower floor (if exists)
+            var lowerFloor = ctx.Repo.ListFloors(floor.ProjectId)
+                .Where(f => f.LevelElevationFt < floor.LevelElevationFt - 0.1)
+                .OrderByDescending(f => f.LevelElevationFt)
+                .FirstOrDefault();
+            if (isUpper && lowerFloor is not null)
+            {
+                var lowerEls = ctx.Repo.ListElementsForFloor(lowerFloor.Id);
+                var lowerCols = lowerEls.Where(e => e.Category == "column").ToList();
+                int stackedCount = 0;
+                foreach (var c in cols)
+                {
+                    var cg = ParameterResolver.ParseObject(c.GeometryJson)["centerFt"];
+                    if (cg is null) continue;
+                    double cx = cg["x"]?.GetValue<double>() ?? 0, cy = cg["y"]?.GetValue<double>() ?? 0;
+                    bool match = lowerCols.Any(lc =>
+                    {
+                        var lcg = ParameterResolver.ParseObject(lc.GeometryJson)["centerFt"];
+                        if (lcg is null) return false;
+                        double dx = cx - (lcg["x"]?.GetValue<double>() ?? 0);
+                        double dy = cy - (lcg["y"]?.GetValue<double>() ?? 0);
+                        return Math.Sqrt(dx * dx + dy * dy) <= 1.0;
+                    });
+                    if (match) stackedCount++;
+                }
+                if (cols.Count > 0 && stackedCount < cols.Count)
+                    warnings.Add($"{cols.Count - stackedCount} of {cols.Count} upper-floor column(s) do not align directly over '{lowerFloor.Name}' columns.");
+                thinking.Add($"3. [CHECK] Load path vs '{lowerFloor.Name}': {stackedCount}/{cols.Count} columns align vertically within 1.0 ft.");
+            }
+            else
+            {
+                thinking.Add($"3. [OK] Base level structural sequence: C1+W1 shell -> verify gate -> {(isUpper ? "B1+W2+S1+D/WIN" : "F1+B1+W2+S1+stair+D/WIN")}.");
+            }
+
+            // Step 4: Trained local decision model summary (when weights artifact exists)
+            var modelPath = Path.Combine(ctx.Env.RootDirectory, "model-training", "weights", "local-decision-model.json");
+            if (File.Exists(modelPath))
+            {
+                try
+                {
+                    var model = LocalDecisionTrainer.LoadModelArtifact(modelPath);
+                    thinking.Add($"4. [MODEL] Local decision model ready ({model.ProjectCount} projects, {model.TotalExamples} examples, {model.Tasks.Count} tasks).");
+                }
+                catch
+                {
+                    thinking.Add("4. [MODEL] Local decision model unreadable; continuing with deterministic rules.");
+                }
+            }
+            else
+            {
+                thinking.Add("4. [MODEL] Deterministic structural rules active (run --train-corpus to generate local weights).");
+            }
+
+            // Step 5: Practical execution order & verification gate
+            thinking.Add($"5. [PLAN] Execute intentionally: (a) {extWalls.Count} W1 + {cols.Count} C1, (b) verify gate, (c) {intWalls.Count} W2 + openings, (d) live read-back compare by BF_ID.");
+
+            bool ready = warnings.Count == 0 && cal is not null && elements.Count > 0;
+            return Results.Ok(new
+            {
+                floorId = floor.Id,
+                floorName = floor.Name,
+                isUpperFloor = isUpper,
+                readyToExecute = ready,
+                thinkingSteps = thinking,
+                warnings
+            });
         });
 
         api.MapPost("/runs/{runId}/cancel", (string runId, HttpRequest req, BeamforgeAppContext ctx) =>

@@ -431,6 +431,10 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         "extraction": None,
         "elements": [],
         "approved": False,
+        "levelElevationFt": 0.0,
+        "floorHeightFt": 10.0,
+        "imageWPx": 0,
+        "imageHPx": 0,
         "cancelRequested": False,
         "twoPtActive": False,
         "twoPtFirstPx": None,
@@ -454,31 +458,32 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         log_box.AppendText(msg + "\n")
         log_box.ScrollToEnd()
 
-    # Header & Backend Health
+    # Header & Backend Health (compact — Start Backend only highlighted when offline)
     hdr = StackPanel()
     hdr.Orientation = Orientation.Horizontal
     hdr.Margin = Thickness(0, 0, 0, 6)
     health_lbl = _label("Backend: checking...")
     btn_start_backend = _btn("Start Backend")
-    btn_refresh = _btn("Refresh Projects")
+    btn_refresh = _btn("Refresh")
     hdr.Children.Add(health_lbl)
     hdr.Children.Add(btn_start_backend)
     hdr.Children.Add(btn_refresh)
     root.Children.Add(hdr)
 
-    # Project & Floor Selector Row
+    # STEP 1 — Project, Floor & Upload + Analyze Plan
     pf_row = StackPanel()
     pf_row.Orientation = Orientation.Horizontal
     pf_row.Margin = Thickness(0, 0, 0, 6)
     cmb_proj = ComboBox()
-    cmb_proj.Width = 230
+    cmb_proj.Width = 200
     cmb_proj.Margin = Thickness(0, 0, 8, 0)
     cmb_floor = ComboBox()
-    cmb_floor.Width = 210
+    cmb_floor.Width = 165
     cmb_floor.Margin = Thickness(0, 0, 8, 0)
     btn_new_proj = _btn("+ Project")
-    btn_new_floor = _btn("+ Next Floor")
-    btn_upload = _btn("Upload Plan (PDF/Img/DXF)")
+    btn_new_floor = _btn("+ Floor")
+    btn_upload = _btn("1. Upload & Analyze Plan")
+    btn_load_fix = _btn("Load Demo")
     pf_row.Children.Add(_label("Project:"))
     pf_row.Children.Add(cmb_proj)
     pf_row.Children.Add(_label("Floor:"))
@@ -486,87 +491,62 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     pf_row.Children.Add(btn_new_proj)
     pf_row.Children.Add(btn_new_floor)
     pf_row.Children.Add(btn_upload)
+    pf_row.Children.Add(btn_load_fix)
     root.Children.Add(pf_row)
 
-    # Structured Defaults Row
-    inputs = StackPanel()
-    inputs.Orientation = Orientation.Horizontal
-    inputs.Margin = Thickness(0, 0, 0, 6)
-    txt_w1 = TextBox(); txt_w1.Text = "10"; txt_w1.Width = 44; txt_w1.Margin = Thickness(0, 0, 8, 0)
-    txt_c1 = TextBox(); txt_c1.Text = "10"; txt_c1.Width = 44; txt_c1.Margin = Thickness(0, 0, 8, 0)
-    txt_w2 = TextBox(); txt_w2.Text = "5"; txt_w2.Width = 44; txt_w2.Margin = Thickness(0, 0, 8, 0)
-    txt_ht = TextBox(); txt_ht.Text = "10"; txt_ht.Width = 44; txt_ht.Margin = Thickness(0, 0, 8, 0)
-    txt_sill = TextBox(); txt_sill.Text = "48"; txt_sill.Width = 44
-    for lbl, ctrl in (("W1 (in):", txt_w1), ("C1 (in):", txt_c1), ("W2 (in):", txt_w2), ("Height (ft):", txt_ht), ("WIN Sill (in):", txt_sill)):
-        inputs.Children.Add(_label(lbl))
-        inputs.Children.Add(ctrl)
-    root.Children.Add(inputs)
-
-    # Free-text instruction box (confirmation-gated JSON patch; never Python code)
-    inst_row = StackPanel()
-    inst_row.Orientation = Orientation.Horizontal
-    inst_row.Margin = Thickness(0, 0, 0, 6)
-    prompt_box = TextBox(); prompt_box.Width = 580; prompt_box.Margin = Thickness(0, 0, 8, 0)
-    prompt_btn = _btn("Interpret Instruction (Confirm Patch)")
-    inst_row.Children.Add(_label("Instruction:"))
-    inst_row.Children.Add(prompt_box)
-    inst_row.Children.Add(prompt_btn)
-    root.Children.Add(inst_row)
-
-    # Calibration Row
+    # STEP 2 — Origin Alignment & Upper-Floor Column Extension
     cal_row = StackPanel()
     cal_row.Orientation = Orientation.Horizontal
     cal_row.Margin = Thickness(0, 0, 0, 4)
-    txt_ox = TextBox(); txt_ox.Width = 58; txt_ox.Margin = Thickness(0, 0, 6, 0)
-    txt_oy = TextBox(); txt_oy.Width = 58; txt_oy.Margin = Thickness(0, 0, 6, 0)
-    txt_ppf = TextBox(); txt_ppf.Width = 58; txt_ppf.Margin = Thickness(0, 0, 6, 0)
-    btn_save_cal = _btn("Save Calibration")
-    btn_two_pt = _btn("2-Pt Click Calibrate")
-    cal_row.Children.Add(_label("Origin X px:"))
+    txt_ox = TextBox(); txt_ox.Width = 54; txt_ox.Margin = Thickness(0, 0, 5, 0)
+    txt_oy = TextBox(); txt_oy.Width = 54; txt_oy.Margin = Thickness(0, 0, 5, 0)
+    txt_ppf = TextBox(); txt_ppf.Width = 54; txt_ppf.Margin = Thickness(0, 0, 6, 0)
+    btn_save_cal = _btn("Save Origin")
+    btn_two_pt = _btn("2-Pt Scale")
+    btn_auto_align = _btn("2. Align to L1")
+    btn_ext_cols = _btn("Extend L1 Ext Cols")
+    cal_row.Children.Add(_label("Origin X:"))
     cal_row.Children.Add(txt_ox)
-    cal_row.Children.Add(_label("Y px:"))
+    cal_row.Children.Add(_label("Y:"))
     cal_row.Children.Add(txt_oy)
     cal_row.Children.Add(_label("px/ft:"))
     cal_row.Children.Add(txt_ppf)
     cal_row.Children.Add(btn_save_cal)
     cal_row.Children.Add(btn_two_pt)
+    cal_row.Children.Add(btn_auto_align)
+    cal_row.Children.Add(btn_ext_cols)
     root.Children.Add(cal_row)
 
     cal_status = TextBlock()
-    cal_status.Text = "Calibration REQUIRED: enter origin X/Y px + px/ft or use 2-Pt Click Calibrate (silent defaults disabled)."
+    cal_status.Text = "Step 2: Calibration REQUIRED (enter Origin X/Y + px/ft, use 2-Pt Scale, or click Align to L1)."
     cal_status.Foreground = Brushes.Firebrick
     cal_status.Margin = Thickness(0, 0, 0, 4)
     root.Children.Add(cal_status)
 
-    # Extraction / Approve / Build Action Row
+    # STEP 3 & 4 — Explicit Overlay Approval Gate -> Think & Build (clean 3-button bar!)
     act_row = StackPanel()
     act_row.Orientation = Orientation.Horizontal
     act_row.Margin = Thickness(0, 0, 0, 6)
-    btn_load_fix = _btn("Load Fixture Extraction")
-    btn_live_ext = _btn("Run Live Extraction")
-    btn_approve = _btn("Approve Once")
+    btn_approve = _btn("3. Approve Overlay")
     btn_approve.IsEnabled = False
-    btn_build = _btn("Build (Locked Sequence)")
+    btn_build = _btn("4. Think & Build in Revit")
     btn_build.IsEnabled = False
     btn_cancel = _btn("Cancel")
-    act_row.Children.Add(btn_load_fix)
-    act_row.Children.Add(btn_live_ext)
+    btn_cancel.IsEnabled = False
     act_row.Children.Add(btn_approve)
     act_row.Children.Add(btn_build)
     act_row.Children.Add(btn_cancel)
     root.Children.Add(act_row)
 
-    # Native WPF Canvas overlay (resizable + zoomable!)
+    # Native WPF Canvas overlay (compact zoom bar; mouse wheel also zooms!)
     zoom_row = StackPanel()
     zoom_row.Orientation = Orientation.Horizontal
     zoom_row.Margin = Thickness(0, 0, 0, 3)
-    btn_zoom_out = _btn("Zoom -")
+    btn_zoom_out = _btn("-")
     lbl_zoom = _label("100%", margin_right=6)
-    btn_zoom_in = _btn("Zoom +")
+    btn_zoom_in = _btn("+")
     btn_zoom_fit = _btn("Fit")
-    btn_larger = _btn("Taller Canvas")
-    btn_smaller = _btn("Shorter Canvas")
-    for ctrl in (btn_zoom_out, lbl_zoom, btn_zoom_in, btn_zoom_fit, btn_larger, btn_smaller):
+    for ctrl in (btn_zoom_out, lbl_zoom, btn_zoom_in, btn_zoom_fit):
         zoom_row.Children.Add(ctrl)
     root.Children.Add(zoom_row)
 
@@ -585,18 +565,36 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     border.Child = canvas_scroll
     root.Children.Add(border)
 
-    # Detail-line check layer row
-    dl_row = StackPanel()
-    dl_row.Orientation = Orientation.Horizontal
-    dl_row.Margin = Thickness(0, 6, 0, 6)
+    # Footer — Defaults, Confirmable JSON Instruction Patch & Check Layer Toggle
+    inputs = StackPanel()
+    inputs.Orientation = Orientation.Horizontal
+    inputs.Margin = Thickness(0, 6, 0, 4)
+    txt_w1 = TextBox(); txt_w1.Text = "10"; txt_w1.Width = 40; txt_w1.Margin = Thickness(0, 0, 6, 0)
+    txt_c1 = TextBox(); txt_c1.Text = "10"; txt_c1.Width = 40; txt_c1.Margin = Thickness(0, 0, 6, 0)
+    txt_w2 = TextBox(); txt_w2.Text = "5"; txt_w2.Width = 40; txt_w2.Margin = Thickness(0, 0, 6, 0)
+    txt_ht = TextBox(); txt_ht.Text = "10"; txt_ht.Width = 40; txt_ht.Margin = Thickness(0, 0, 6, 0)
+    txt_sill = TextBox(); txt_sill.Text = "48"; txt_sill.Width = 40; txt_sill.Margin = Thickness(0, 0, 12, 0)
+    for lbl, ctrl in (("W1:", txt_w1), ("C1:", txt_c1), ("W2:", txt_w2), ("H(ft):", txt_ht), ("Sill:", txt_sill)):
+        inputs.Children.Add(_label(lbl))
+        inputs.Children.Add(ctrl)
     chk_refs = CheckBox()
-    chk_refs.Content = "Show Detail Line Check Layer (BF__REF)"
+    chk_refs.Content = "Check Layer (BF__REF)"
     chk_refs.IsChecked = True
-    chk_refs.Margin = Thickness(0, 3, 12, 0)
-    btn_del_refs = _btn("Delete Check Layer (Confirm Count)")
-    dl_row.Children.Add(chk_refs)
-    dl_row.Children.Add(btn_del_refs)
-    root.Children.Add(dl_row)
+    chk_refs.Margin = Thickness(0, 3, 8, 0)
+    btn_del_refs = _btn("Delete Check Layer")
+    inputs.Children.Add(chk_refs)
+    inputs.Children.Add(btn_del_refs)
+    root.Children.Add(inputs)
+
+    inst_row = StackPanel()
+    inst_row.Orientation = Orientation.Horizontal
+    inst_row.Margin = Thickness(0, 0, 0, 6)
+    prompt_box = TextBox(); prompt_box.Width = 560; prompt_box.Margin = Thickness(0, 0, 8, 0)
+    prompt_btn = _btn("Apply Instruction Patch")
+    inst_row.Children.Add(_label("Override:"))
+    inst_row.Children.Add(prompt_box)
+    inst_row.Children.Add(prompt_btn)
+    root.Children.Add(inst_row)
 
     # Progress & Log Area
     prog = ProgressBar()
@@ -616,14 +614,18 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     def _update_gates():
         calibrated = state["calibration"] is not None
         has_ext = bool(state["elements"])
+        is_upper = float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or ""))
+        btn_auto_align.IsEnabled = is_upper
+        btn_ext_cols.IsEnabled = is_upper and has_ext
         btn_approve.IsEnabled = calibrated and has_ext
         btn_build.IsEnabled = calibrated and has_ext and state["approved"]
         if calibrated:
             c = state["calibration"]
-            cal_status.Text = "Calibrated: origin ({0:g}, {1:g}) px @ {2:g} px/ft".format(c["originXPx"], c["originYPx"], c["pixelsPerFoot"])
+            cal_status.Text = "Origin locked: ({0:g}, {1:g}) px @ {2:g} px/ft — review overlay, then click '3. Approve Overlay'.".format(
+                c["originXPx"], c["originYPx"], c["pixelsPerFoot"])
             cal_status.Foreground = Brushes.DarkGreen
         else:
-            cal_status.Text = "Calibration REQUIRED: enter origin X/Y px + px/ft or use 2-Pt Click Calibrate (silent defaults disabled)."
+            cal_status.Text = "Step 2: Calibration REQUIRED (enter Origin X/Y + px/ft, use 2-Pt Scale, or click Align to L1)."
             cal_status.Foreground = Brushes.Firebrick
 
     def _redraw_canvas():
@@ -631,7 +633,9 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         if not cal:
             overlay_canvas.Children.Clear()
             return
-        tr = PlanTransform(cal["pixelsPerFoot"], cal["originXPx"], cal["originYPx"], cal.get("imageWPx", 709), cal.get("imageHPx", 1050))
+        img_w = cal.get("imageWPx") or state.get("imageWPx") or 709
+        img_h = cal.get("imageHPx") or state.get("imageHPx") or 1050
+        tr = PlanTransform(cal["pixelsPerFoot"], cal["originXPx"], cal["originYPx"], img_w, img_h)
         zval = float(state.get("zoom", 1.0))
         lbl_zoom.Text = "{0}%".format(int(round(zval * 100)))
         render_elements_to_wpf_canvas(
@@ -646,8 +650,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     btn_zoom_out.Click += lambda s, a: _set_zoom(state["zoom"] - 0.25)
     btn_zoom_in.Click += lambda s, a: _set_zoom(state["zoom"] + 0.25)
     btn_zoom_fit.Click += lambda s, a: _set_zoom(1.0)
-    btn_larger.Click += lambda s, a: (setattr(overlay_canvas, "Height", min(1100.0, float(overlay_canvas.Height) + 140.0)), _redraw_canvas())
-    btn_smaller.Click += lambda s, a: (setattr(overlay_canvas, "Height", max(260.0, float(overlay_canvas.Height) - 140.0)), _redraw_canvas())
 
     def _on_win_resize(sender, args):
         try:
@@ -735,14 +737,41 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         if 0 <= idx < len(state["projects"]):
             _load_floors_for_project(state["projects"][idx]["id"])
 
+    def _get_image_size(path):
+        try:
+            if path and os.path.isfile(path):
+                from System.Windows.Media.Imaging import BitmapImage
+                from System import Uri, UriKind
+                bi = BitmapImage()
+                bi.BeginInit()
+                bi.UriSource = Uri(path, UriKind.Absolute)
+                bi.EndInit()
+                return int(bi.PixelWidth), int(bi.PixelHeight)
+        except Exception:
+            pass
+        return 0, 0
+
     def _on_floor_changed(sender, args):
         idx = cmb_floor.SelectedIndex
         if 0 <= idx < len(state["floors"]):
             flr = state["floors"][idx]
             state["floorId"] = flr["id"]
             state["floorName"] = flr.get("name") or "Ground Floor"
+            state["levelElevationFt"] = float(flr.get("levelElevationFt") or 0.0)
+            state["floorHeightFt"] = float(flr.get("floorHeightFt") or 10.0)
+            txt_ht.Text = "{0:g}".format(state["floorHeightFt"])
+            # Clear stale floor geometry so Level 1 walls never bleed onto Level 2!
+            state["extraction"] = None
+            state["elements"] = []
+            state["planPath"] = None
+            state["planId"] = None
+            state["detailRefs"] = []
+            state["flaggedWallIds"] = set()
             state["approved"] = False
-            _log("Selected floor: " + state["floorName"] + " (" + state["floorId"] + ")")
+            state["imageWPx"] = 0
+            state["imageHPx"] = 0
+            _log("Selected floor: {0} (elev={1:g} ft, id={2}) — cleared previous floor overlay.".format(
+                state["floorName"], state["levelElevationFt"], state["floorId"]))
             _load_calibration_from_backend()
 
     cmb_proj.SelectionChanged += _on_proj_changed
@@ -791,23 +820,43 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         dlg.Filter = "Floor Plans|*.jpg;*.jpeg;*.png;*.webp;*.pdf;*.dxf;*.dwg|All Files|*.*"
         if dlg.ShowDialog():
             state["planPath"] = dlg.FileName
+            iw, ih = _get_image_size(dlg.FileName)
+            state["imageWPx"] = iw
+            state["imageHPx"] = ih
+            state["planId"] = None
+            state["calibration"] = None
+            state["approved"] = False
             try:
                 up = _upload_plan_file(env, state["floorId"], dlg.FileName)
                 state["planId"] = (up.get("plan") or {}).get("id")
-                _log("Uploaded plan: " + os.path.basename(dlg.FileName) + " (planId=" + str(state["planId"]) + ")")
-                _redraw_canvas()
+                _log("Step 1: Uploaded {0} ({1}x{2} px). Running live extraction...".format(
+                    os.path.basename(dlg.FileName), iw, ih))
+                btn_cancel.IsEnabled = True
+                res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(state["planId"]), {}, timeout_sec=180)
+                state["elements"] = res.get("elements") or []
+                _log("Step 1 complete: extracted {0} elements.".format(len(state["elements"])))
+                # On upper floors, automatically attempt origin alignment to Level 1 immediately
+                if float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or "")):
+                    _on_auto_align(None, None)
             except Exception as ex:
-                _log("Upload failed: " + str(ex))
+                _log("Upload & Analyze failed: " + str(ex))
+            finally:
+                btn_cancel.IsEnabled = False
+                _update_gates()
+                _redraw_canvas()
 
     btn_upload.Click += _on_upload
 
-    def _save_cal_values(ox, oy, ppf, w=709, h=1050, src="revit-panel"):
+    def _save_cal_values(ox, oy, ppf, w=0, h=0, src="revit-panel"):
         if not state["floorId"]:
             _log("Select an active floor before saving calibration.")
             return
         if ppf <= 0:
             _log("pixelsPerFoot must be > 0.")
             return
+        if w <= 0 or h <= 0:
+            w = state.get("imageWPx") or 709
+            h = state.get("imageHPx") or 1050
         payload = {
             "pixelsPerFoot": float(ppf),
             "originXPx": float(ox),
@@ -868,8 +917,33 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         except Exception as ex:
             _log("2-Pt calibration error: " + str(ex))
 
+    def _on_auto_align(sender, args):
+        if not state["floorId"]:
+            _log("Select an active floor before auto-aligning.")
+            return
+        try:
+            _log("Auto-aligning origin against Level 1 exterior poché walls...")
+            res = _backend_request(env, "POST", "/api/floors/{0}/auto-align".format(state["floorId"]), {})
+            cal = res.get("calibration")
+            if cal:
+                state["calibration"] = cal
+                txt_ox.Text = str(cal["originXPx"])
+                txt_oy.Text = str(cal["originYPx"])
+                txt_ppf.Text = str(cal["pixelsPerFoot"])
+                state["imageWPx"] = cal.get("imageWPx") or state.get("imageWPx")
+                state["imageHPx"] = cal.get("imageHPx") or state.get("imageHPx")
+                state["approved"] = False
+                _log("AUTO-ALIGN OK: " + str(res.get("summary") or ""))
+                _update_gates()
+                _redraw_canvas()
+            else:
+                _log("Auto-align returned no calibration: " + str(res.get("error") or res))
+        except Exception as ex:
+            _log("Auto-align failed: " + str(ex))
+
     overlay_canvas.MouseLeftButtonDown += _on_canvas_click
     btn_two_pt.Click += _on_two_pt
+    btn_auto_align.Click += _on_auto_align
 
     def _on_interpret(sender, args):
         if not state["floorId"]:
@@ -902,55 +976,73 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     prompt_btn.Click += _on_interpret
 
     def _on_load_fixture(sender, args):
-        fx_path = _resolve_repo_or_app_file(env, os.path.join("tests", "fixtures", "ground-floor-plan.expected.json"))
-        img_path = _resolve_repo_or_app_file(env, os.path.join("tests", "fixtures", "ground-floor-plan.jpg"))
+        is_l2 = ("2" in str(state.get("floorName") or "")) or (float(state.get("levelElevationFt") or 0.0) > 0.1)
+        fx_name = "level-2-plan.expected.json" if is_l2 else "ground-floor-plan.expected.json"
+        img_name = "level-2-plan.jpg" if is_l2 else "ground-floor-plan.jpg"
+        fx_path = _resolve_repo_or_app_file(env, os.path.join("tests", "fixtures", fx_name))
+        img_path = _resolve_repo_or_app_file(env, os.path.join("tests", "fixtures", img_name))
         if not fx_path:
-            _log("Fixture JSON not found (tests/fixtures/ground-floor-plan.expected.json).")
+            _log("Fixture JSON not found (tests/fixtures/" + fx_name + ").")
             return
         with open(fx_path, "r") as f:
             ext = json.load(f)
         state["extraction"] = ext
-        # Always switch underlay to the fixture image so alignment matches ground-floor-plan.jpg
+        # Always switch underlay to the matching floor's fixture image
         if img_path:
             state["planPath"] = img_path
+            iw, ih = _get_image_size(img_path)
+            if iw > 0 and ih > 0:
+                state["imageWPx"] = iw
+                state["imageHPx"] = ih
         state["elements"] = extraction_to_elements(
             ext, float(txt_w1.Text or 10), float(txt_w2.Text or 5), float(txt_c1.Text or 10), float(txt_ht.Text or 10), keep_fixture_widths=True
         )
         # Check for potential blocking/duplicate walls and highlight in red on canvas
-        pre = builder.prepare_floor_elements_for_build(state["elements"], existing_grids=ext.get("grids") or [])
+        pre = builder.prepare_floor_elements_for_build(state["elements"], existing_grids=ext.get("grids") or [], is_upper_floor=is_l2)
         blockages = pre.get("blockages") or []
         state["flaggedWallIds"] = set(b["wallId"].split("__S")[0] for b in blockages if b.get("wallId"))
         state["approved"] = False
-        _log("Loaded fixture extraction: {0} elements (pre-check: {1} footings synth, {2} walls sliced, {3} beams synth, {4} openings nudged, {5} blockage warnings).".format(
-            len(state["elements"]), pre["stats"]["footingsSynth"], pre["stats"]["wallsSliced"],
+        _log("Loaded fixture '{0}': {1} elements (upper={2}, pre-check: {3} footings synth, {4} walls sliced, {5} beams synth, {6} openings nudged, {7} blockage warnings).".format(
+            fx_name, len(state["elements"]), is_l2, pre["stats"]["footingsSynth"], pre["stats"]["wallsSliced"],
             pre["stats"]["beamsSynth"], pre["stats"]["openingsAdjusted"], pre["stats"]["blockageWarnings"]))
         if blockages:
             for b in blockages:
                 _log("  [RED BLOCKAGE] {0}: {1}".format(b["wallId"], b["reason"]))
         if not state["calibration"]:
-            txt_ox.Text = "14"
-            txt_oy.Text = "164"
-            txt_ppf.Text = "16.5"
+            if is_l2:
+                txt_ox.Text = "54"
+                txt_oy.Text = "129.5"
+                txt_ppf.Text = "16.5"
+            else:
+                txt_ox.Text = "14"
+                txt_oy.Text = "164"
+                txt_ppf.Text = "16.5"
         _update_gates()
         _redraw_canvas()
 
-    def _on_live_ext(sender, args):
-        if not state["planId"]:
-            _log("Upload a plan first before running live extraction.")
+    def _on_extend_cols(sender, args):
+        if not state["floorId"]:
+            _log("Select an upper floor (e.g. Level 2) before extending exterior columns.")
             return
         try:
-            _log("Running live extraction on plan " + str(state["planId"]) + "...")
-            res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(state["planId"]), {}, timeout_sec=180)
-            state["elements"] = res.get("elements") or []
+            res = _backend_request(env, "POST", "/api/floors/{0}/extend-columns-from-below".format(state["floorId"]), {})
+            _log("EXTEND L1 EXTERIOR COLUMNS: extended={0}, alreadyPresent={1}, skippedInternalOrCanopy={2} ({3}), keptUpperInternal={4}".format(
+                res.get("extendedExteriorCount", 0), res.get("alreadyPresentCount", 0),
+                res.get("skippedInternalOrCanopyCount", 0), ", ".join(res.get("skippedLowerColumnIds") or []),
+                res.get("keptUpperInternalCount", 0)))
+            for w in (res.get("openingClearanceWarnings") or []):
+                _log("  [CLEARANCE WARN] " + str(w))
+            elems_res = _backend_request(env, "GET", "/api/floors/{0}/elements".format(state["floorId"]))
+            if isinstance(elems_res, list):
+                state["elements"] = elems_res
             state["approved"] = False
-            _log("Live extraction complete: {0} elements.".format(len(state["elements"])))
             _update_gates()
             _redraw_canvas()
         except Exception as ex:
-            _log("Live extraction failed: " + str(ex))
+            _log("Extend columns failed: " + str(ex))
 
     btn_load_fix.Click += _on_load_fixture
-    btn_live_ext.Click += _on_live_ext
+    btn_ext_cols.Click += _on_extend_cols
 
     def _on_approve(sender, args):
         if not state["calibration"] or not state["elements"]:
@@ -973,7 +1065,9 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             return
         raw_elems = list(state["elements"])
         raw_grids = (state.get("extraction") or {}).get("grids") or []
-        pre = builder.prepare_floor_elements_for_build(raw_elems, existing_grids=raw_grids)
+        floor_elev_ft = float(state.get("levelElevationFt") or 0.0)
+        is_upper_floor = floor_elev_ft > 0.1 or ("2" in str(state.get("floorName") or ""))
+        pre = builder.prepare_floor_elements_for_build(raw_elems, existing_grids=raw_grids, is_upper_floor=is_upper_floor)
         blockages = pre.get("blockages") or []
         if blockages:
             state["flaggedWallIds"] = set(b["wallId"].split("__S")[0] for b in blockages if b.get("wallId"))
@@ -1017,17 +1111,40 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
         floor_name = state["floorName"]
         floor_id_val = state["floorId"]
-        floor_ht = float(txt_ht.Text or 10.0)
+        floor_ht = float(txt_ht.Text or state.get("floorHeightFt") or 10.0)
+        top_elev_ft = floor_elev_ft + floor_ht
+        top_lvl_name = "Level {0}".format(int(round(top_elev_ft / max(floor_ht, 1.0))) + 1)
         env_dir = env.get("BEAMFORGE_DATA_DIR")
         grids_data = pre.get("grids") or raw_grids
+
+        # Think-Before-Execute AI Pre-Flight Reasoning Gate (NEVER execute blindly!)
+        if floor_id_val:
+            try:
+                _log("THINK-BEFORE-EXECUTE: running AI & structural reasoning plan before touching Revit...")
+                plan_res = _backend_request(env, "POST", "/api/floors/{0}/plan-before-build".format(floor_id_val), {})
+                for idx_step, step in enumerate(plan_res.get("thinkingSteps") or [], 1):
+                    _log("  [THINK {0}] {1}".format(idx_step, step))
+                if plan_res.get("readyToExecute") is False:
+                    ans_plan = MessageBox.Show(
+                        "AI Think-Before-Execute flagged issues before build:\n\n" +
+                        "\n".join(["- " + str(w) for w in (plan_res.get("warnings") or [])[:10]]) +
+                        "\n\nContinue building anyway? (NO stops cleanly before modifying Revit.)",
+                        "Think-Before-Execute Warning", MessageBoxButton.YesNo, MessageBoxImage.Warning)
+                    if ans_plan != MessageBoxResult.Yes:
+                        _log("Build halted by Think-Before-Execute gate.")
+                        return
+            except Exception as ex_plan:
+                _log("Think-Before-Execute skipped (backend unreachable): " + str(ex_plan))
+
         norm_pkg = builder.normalize_to_builder_json(
-            elems, floor_name=floor_name, level_elev_ft=0.0, floor_ht_ft=floor_ht,
-            top_level_name="Level 2", tof_level_name="Top of Footing", footing_top_offset_ft=-4.0,
+            elems, floor_name=floor_name, level_elev_ft=floor_elev_ft, floor_ht_ft=floor_ht,
+            top_level_name=top_lvl_name, tof_level_name="Top of Footing", footing_top_offset_ft=-4.0,
             grids=grids_data,
         )
 
         state["cancelRequested"] = False
         btn_build.IsEnabled = False
+        btn_cancel.IsEnabled = True
         prog.Value = 5
         _log("Queued build in Revit ExternalEvent context (normalized ft JSON v2.0, {0} datum grids)...".format(len(grids_data)))
 
@@ -1083,14 +1200,14 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     _log("detail_lines FAILED: " + str(ex))
                 prog.Value = 15
 
-                # 2. Exterior shell (W1 + C1) — preNormalized=True (already sliced around columns, footings 100%, full beam grid!)
+                # 2. Exterior shell (W1 + C1) — preNormalized=True (already sliced around columns, footings 100% on L1 only!)
                 ext_elems = [e for e in elems if (e["category"] == "wall" and (e["geometry"].get("kind") == "external")) or e["category"] == "column"]
                 job_ext = {
                     "jobId": uuid.uuid4().hex,
                     "floorName": floor_name,
-                    "levelElevationFt": 0.0,
+                    "levelElevationFt": floor_elev_ft,
                     "floorHeightFt": floor_ht,
-                    "topLevelName": "Level 2",
+                    "topLevelName": top_lvl_name,
                     "topOfFootingLevelName": "Top of Footing",
                     "footingTopOffsetFt": -4.0,
                     "preNormalized": True,
@@ -1132,20 +1249,21 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     _log("Build cancelled after verify gate.")
                     return
 
-                # 4. Remaining sequence: F1 (all 18!), B1 (full grid!), W2, S1, stair, D/WIN
+                # 4. Remaining sequence: F1 (L1 only), B1 (full grid!), W2, S1, stair, D/WIN
                 rem_elems = [e for e in elems if e not in ext_elems]
+                rem_order = ["beams", "walls", "slabs", "stairs", "openings"] if is_upper_floor else ["foundation", "beams", "walls", "slabs", "stairs", "openings"]
                 job_rem = {
                     "jobId": uuid.uuid4().hex,
                     "floorName": floor_name,
-                    "levelElevationFt": 0.0,
+                    "levelElevationFt": floor_elev_ft,
                     "floorHeightFt": floor_ht,
-                    "topLevelName": "Level 2",
+                    "topLevelName": top_lvl_name,
                     "topOfFootingLevelName": "Top of Footing",
                     "footingTopOffsetFt": -4.0,
                     "preNormalized": True,
                     "footprintPoly": pre.get("footprintPoly") or [],
                     "centroid": pre.get("centroid"),
-                    "transactionOrder": ["foundation", "beams", "walls", "slabs", "stairs", "openings"],
+                    "transactionOrder": rem_order,
                     "elements": rem_elems,
                     "contextElements": elems,
                     "createAnnotations": False,
@@ -1195,6 +1313,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             except Exception as ex:
                 _log("BUILD ERROR: " + str(ex))
             finally:
+                btn_cancel.IsEnabled = False
                 _update_gates()
 
         _run_in_revit(_do_build)

@@ -1044,7 +1044,7 @@ def derive_and_snap_grids_to_columns(columns, existing_grids=None, snap_tol_ft=0
     return snapped_cols, new_grids, col_grid_map
 
 
-def prepare_floor_elements_for_build(elements, existing_grids=None):
+def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_floor=False):
     """Apply pure-Python pre-build geometry normalization:
     0. Capture closed un-sliced exterior footprint polygon BEFORE slicing walls!
     1. Deduplicate any overlapping/close columns (< 2.8 ft), keeping the exterior one
@@ -1078,8 +1078,14 @@ def prepare_floor_elements_for_build(elements, existing_grids=None):
     ops = [e for e in raw if (e.get("category") or "").lower() in ("door", "window", "opening")]
     others = [e for e in raw if (e.get("category") or "").lower() not in ("column", "footing", "wall", "beam", "door", "window", "opening")]
 
-    synth_ftgs = synthesize_missing_column_footings(cols, ftgs)
-    all_ftgs = ftgs + synth_ftgs
+    if is_upper_floor:
+        # Upper floors (Level 2+) NEVER synthesize or place footings below grade.
+        ftgs = []
+        synth_ftgs = []
+        all_ftgs = []
+    else:
+        synth_ftgs = synthesize_missing_column_footings(cols, ftgs)
+        all_ftgs = ftgs + synth_ftgs
 
     sliced_walls = []
     for w in walls:
@@ -2252,8 +2258,9 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         c = geom.get("centerFt", {})
         tof_level = gctx.get("tofLevel")
         matched_ftg = find_matching_footing(el, gctx.get("footings") or [])
-        # Rule 4b: Column base attaches to Top of Footing when footing exists (no gap!)
-        base_level = tof_level if (tof_level is not None and matched_ftg is not None) else level
+        # Rule 4b: Column base attaches to Top of Footing ONLY on ground floor (never plunge upper-floor columns down to grade!)
+        is_upper = float(level.Elevation) > 0.1
+        base_level = tof_level if ((not is_upper) and tof_level is not None and matched_ftg is not None) else level
         base_z = float(base_level.Elevation)
         pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), base_z)
         sized_type = _sized_type_name(typ_name or bf_code, "column", parms)
