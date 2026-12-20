@@ -46,6 +46,14 @@ public static partial class DrawingIntakeClassifier
         ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".dxf", ".dwg"
     };
 
+    public static readonly HashSet<string> BuildableRoles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ground_plan", "first_floor_plan", "second_floor_plan", "upper_plan", "foundation"
+    };
+
+    public static bool IsBuildableRole(string? role) =>
+        !string.IsNullOrWhiteSpace(role) && BuildableRoles.Contains(role.Trim());
+
     [GeneratedRegex(@"\b([AS]-?\d{3}[A-Z]?)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex SheetCodeRegex();
 

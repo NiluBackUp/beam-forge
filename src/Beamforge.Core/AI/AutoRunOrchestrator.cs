@@ -66,6 +66,13 @@ public sealed record AutoRunSnapshot(
     IReadOnlyList<AutoRunItemRecord> Items,
     IReadOnlyList<AutoRunStepRecord> Steps);
 
+public sealed record RegisterItemUpdate(
+    string ItemId,
+    string Role,
+    int FloorOrder,
+    string FloorName,
+    bool Selected);
+
 /// <summary>
 /// Deterministic confidence gate computed strictly from measurable CV/voting signals.
 /// Never trusts model self-reported confidence strings.
@@ -143,26 +150,31 @@ public sealed class AutoRunOrchestrator
     public AutoRunSnapshot CreateRunFromRegister(DrawingRegisterResult register, string? projectId = null)
     {
         var selectedPlans = register.Items
-            .Where(i => i.Selected && i.Role is "ground_plan" or "upper_plan")
+            .Where(i => i.Selected && DrawingIntakeClassifier.IsBuildableRole(i.Role))
             .OrderBy(i => i.FloorOrder)
             .ToList();
         int totalWeight = Math.Max(0, selectedPlans.Count * WeightPerFloor);
         var inputHash = string.Join("|", selectedPlans.Select(p => $"{p.ItemId}:{p.Sha256Hex}"));
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        var lbl = selectedPlans.Count > 0
+            ? $"Assign sheets & confirm ({selectedPlans.Count} floor plan(s) selected)"
+            : $"Assign sheet types below ({register.Items.Count} sheet(s) ready)";
 
         _db.ExecuteNonQuery(
             """
             INSERT OR REPLACE INTO autorun_jobs
-              (run_id, project_id, state, source_folder, total_weight, completed_weight, progress_pct, current_label, current_floor, input_hash)
+              (run_id, project_id, state, source_folder, total_weight, completed_weight, progress_pct, current_label, current_floor, input_hash, heartbeat_at)
             VALUES
-              (@rid, @pid, 'waiting_approval', @src, @tw, 0, 0.0, @lbl, @flr, @hash);
+              (@rid, @pid, 'waiting_approval', @src, @tw, 0, 0.0, @lbl, @flr, @hash, @now);
             """,
             ("rid", register.RunId),
             ("pid", projectId),
             ("src", register.SourceFolder),
             ("tw", totalWeight),
-            ("lbl", $"Plan preview ready ({selectedPlans.Count} floor(s)) — waiting approval"),
+            ("lbl", lbl),
             ("flr", selectedPlans.FirstOrDefault()?.SuggestedFloorName),
-            ("hash", inputHash));
+            ("hash", inputHash),
+            ("now", now));
 
         foreach (var it in register.Items)
         {
@@ -181,16 +193,55 @@ public sealed class AutoRunOrchestrator
                 ("fo", it.FloorOrder),
                 ("fln", it.SuggestedFloorName),
                 ("sha", it.Sha256Hex),
-                ("ist", it.Selected ? "queued" : "skipped"),
+                ("ist", it.Selected && DrawingIntakeClassifier.IsBuildableRole(it.Role) ? "queued" : "skipped"),
                 ("tp", it.ThumbnailPath));
         }
 
         RecordStep(register.RunId, -1, "intake", "Folder / PDF intake", "done",
-            $"Indexed {register.Items.Count} sheet(s) ({selectedPlans.Count} buildable floor plan(s), {register.AmbiguousCount} ambiguous).",
-            selectedPlans.FirstOrDefault()?.ThumbnailPath,
+            $"Indexed {register.Items.Count} sheet(s) ({selectedPlans.Count} buildable, {register.AmbiguousCount} suggested for manual assignment).",
+            selectedPlans.FirstOrDefault()?.ThumbnailPath ?? register.Items.FirstOrDefault()?.ThumbnailPath,
             JsonSerializer.Serialize(new { planCount = selectedPlans.Count, skipped = register.SkippedCount, ambiguous = register.AmbiguousCount }, JsonDefaults.Options));
 
         return GetRun(register.RunId)!;
+    }
+
+    public (bool Ok, int StatusCode, string? Error, AutoRunSnapshot? Snapshot) UpdateRegister(string runId, IReadOnlyList<RegisterItemUpdate> updates)
+    {
+        var snap = GetRun(runId);
+        if (snap is null) return (false, 404, "Auto-run not found.", null);
+        if (snap.Job.State is "running" or "paused_selector")
+            return (false, 409, "Cannot edit drawing register while Auto-Run is active.", snap);
+
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        foreach (var u in updates)
+        {
+            var role = (u.Role ?? "reference").Trim().ToLowerInvariant();
+            bool buildable = u.Selected && DrawingIntakeClassifier.IsBuildableRole(role);
+            var itemState = role == "ignore" ? "skipped" : (buildable ? "queued" : "skipped");
+            var fname = string.IsNullOrWhiteSpace(u.FloorName)
+                ? (role == "ground_plan" ? "Ground Floor" : role == "first_floor_plan" ? "First Floor" : role == "second_floor_plan" ? "Second Floor" : role == "foundation" ? "Foundation" : "")
+                : u.FloorName.Trim();
+            _db.ExecuteNonQuery(
+                """
+                UPDATE autorun_items
+                SET role=@role, floor_order=@fo, floor_name=@fln, item_state=@ist, updated_at=@now
+                WHERE run_id=@rid AND item_id=@iid;
+                """,
+                ("role", role), ("fo", u.FloorOrder), ("fln", fname), ("ist", itemState), ("now", now),
+                ("rid", runId), ("iid", u.ItemId));
+        }
+
+        var refreshed = GetRun(runId)!;
+        var buildableItems = refreshed.Items.Where(i => i.ItemState != "skipped" && DrawingIntakeClassifier.IsBuildableRole(i.Role)).ToList();
+        int totalWeight = buildableItems.Count * WeightPerFloor;
+        var lbl = buildableItems.Count > 0
+            ? $"Register saved: {buildableItems.Count} buildable sheet(s) ready"
+            : "Assign at least one sheet as Ground / First / Second Floor Plan";
+
+        _db.ExecuteNonQuery(
+            "UPDATE autorun_jobs SET total_weight=@tw, current_label=@lbl, state='waiting_approval', heartbeat_at=@now, error_message=NULL, finished_at=NULL WHERE run_id=@rid;",
+            ("tw", totalWeight), ("lbl", lbl), ("now", now), ("rid", runId));
+        return (true, 200, null, GetRun(runId));
     }
 
     private static string? Str(Dictionary<string, object?> r, string k) =>
@@ -280,10 +331,14 @@ public sealed class AutoRunOrchestrator
         if (HasActiveRun(runId))
             return (false, 409, "Another Auto-Run is already active. Wait or cancel it first.", snap);
 
+        var buildable = snap.Items.Where(i => i.ItemState != "skipped" && DrawingIntakeClassifier.IsBuildableRole(i.Role)).ToList();
+        if (buildable.Count == 0)
+            return (false, 400, "No buildable floor plans assigned. Use the Drawing Register dropdowns to assign at least one Ground / First / Second Floor Plan, then click Save Register.", snap);
+
         var now = DateTimeOffset.UtcNow.ToString("O");
         _db.ExecuteNonQuery(
-            "UPDATE autorun_jobs SET state='running', started_at=@now, heartbeat_at=@now, current_label='Approved — starting Ground Floor' WHERE run_id=@rid;",
-            ("now", now), ("rid", runId));
+            "UPDATE autorun_jobs SET state='running', started_at=@now, heartbeat_at=@now, total_weight=@tw, current_label=@lbl WHERE run_id=@rid;",
+            ("now", now), ("tw", buildable.Count * WeightPerFloor), ("lbl", $"Approved — starting {buildable.OrderBy(b => b.FloorOrder).First().FloorName}"), ("rid", runId));
         return (true, 200, null, GetRun(runId));
     }
 
@@ -482,7 +537,7 @@ public sealed class AutoRunOrchestrator
     {
         var snap = GetRun(runId);
         if (snap is null) return;
-        var planItems = snap.Items.Where(i => i.Role is "ground_plan" or "upper_plan" && i.ItemState != "skipped").ToList();
+        var planItems = snap.Items.Where(i => DrawingIntakeClassifier.IsBuildableRole(i.Role) && i.ItemState != "skipped").ToList();
         int total = Math.Max(1, planItems.Count * WeightPerFloor);
         int doneWeight = planItems.Sum(i => StageWeights.TryGetValue(i.CheckpointStage, out var w) ? w : 0);
         double pct = Math.Round(Math.Clamp(doneWeight * 100.0 / total, 0.0, 100.0), 1);

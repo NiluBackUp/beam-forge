@@ -89,7 +89,9 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("37. Auto-Run UI v2 Slice 2: Batch Intake Classifier, Floor Order, Thumb API & Traversal Guard", () => TestAutoRunIntakeSlice2Async(rootDir)),
     ("38. Auto-Run UI v2 Slice 3-4: State Machine, Weighted Progress, Confidence Gate, No Double Run, Hash Resume & Watchdog", () => TestAutoRunOrchestratorSlice3And4Async(rootDir)),
     ("39. Auto-Run UI v2 Slice 5: Step Gallery Frozen Thumbs, Result Summary, Plan Preview, Retry/Resume & IPy Closure Safety", () => TestAutoRunGallerySlice5Async(rootDir)),
-    ("40. Auto-Run ExternalEvent Floor Dispatch: Shared Builder Helper, Stop Between Groups, Read-Back Gate, Selector & 3D Thumb", () => TestAutoRunExternalEventDispatchAsync(rootDir))
+    ("40. Auto-Run ExternalEvent Floor Dispatch: Shared Builder Helper, Stop Between Groups, Read-Back Gate, Selector & 3D Thumb", () => TestAutoRunExternalEventDispatchAsync(rootDir)),
+    ("41. CSM Content Manager Library: Sample 82-Family Seed, SHA-256 Dedupe Import, Search, Missing Report & Rules", () => TestCsmLibraryAsync(rootDir)),
+    ("42. Editable Drawing Register & Stale Heartbeat Fix: 16 Ambiguous PDF Sheets Unblocked by Assignment, 0-Plan Approve 400", () => TestEditableRegisterAndHeartbeatFixAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3901,6 +3903,115 @@ static async Task TestAutoRunExternalEventDispatchAsync(string root)
     Assert(vrPy.Contains("def capture_single_3d_thumbnail(") && vrPy.Contains("ExportRange.SetOfViews"),
         "visual_review.py must expose capture_single_3d_thumbnail using ExportRange.SetOfViews");
     Console.WriteLine("    [AutoRunDispatch40] sharedBuilder=OK floorReuse=OK stopBetweenGroups=OK selectorResolve=OK thumb3D=OK");
+}
+
+static async Task TestCsmLibraryAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_csm_{Guid.NewGuid():N}");
+    var famDir = Path.Combine(tmp, "user_fams");
+    Directory.CreateDirectory(famDir);
+    await File.WriteAllBytesAsync(Path.Combine(famDir, "Custom_Dining_Table.rfa"), Encoding.UTF8.GetBytes("FAKE-RFA-CONTENT-1"));
+    await File.WriteAllBytesAsync(Path.Combine(famDir, "Custom_Dining_Table_Copy.rfa"), Encoding.UTF8.GetBytes("FAKE-RFA-CONTENT-1")); // identical SHA-256!
+
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=csm-token
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("csm-token")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        var sum = JsonNode.Parse(await http.GetStringAsync("/api/csm/summary"))!;
+        Assert(sum["totalFamilies"]!.GetValue<int>() == 82, $"Expected 82 seeded sample families, got {sum["totalFamilies"]}");
+        Assert(sum["mappingRuleCount"]!.GetValue<int>() >= 10, "Default mapping rules must be seeded");
+
+        // Import folder: 2 files with identical bytes -> 1 added, 1 deduplicated!
+        var imp = JsonNode.Parse(await (await http.PostAsync("/api/csm/import-folder",
+            new StringContent(JsonSerializer.Serialize(new { folderPath = famDir }), Encoding.UTF8, "application/json"))).Content.ReadAsStringAsync())!;
+        Assert(imp["scannedFiles"]!.GetValue<int>() == 2 && imp["addedCount"]!.GetValue<int>() == 1 && imp["deduplicatedCount"]!.GetValue<int>() == 1,
+            $"CSM SHA-256 dedupe failed: {imp}");
+
+        var search = JsonNode.Parse(await http.GetStringAsync("/api/csm/search?q=Kitchen"))!;
+        Assert(search["count"]!.GetValue<int>() >= 1, "CSM search for Kitchen must match seeded sample families");
+
+        var miss = JsonNode.Parse(await http.GetStringAsync("/api/csm/missing-report?required=Kitchen,NonExistentUnicorn"))!;
+        Assert(miss["found"]!.AsArray().Count == 1 && miss["missing"]!.AsArray().Count == 1, $"Unexpected missing report: {miss}");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    Console.WriteLine("    [CsmLibrary41] seeded82=OK shaDedupe=OK search=OK missingReport=OK");
+}
+
+static async Task TestEditableRegisterAndHeartbeatFixAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_reg_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=reg-token
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("reg-token")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o), Encoding.UTF8, "application/json");
+
+        // Simulate 16 ambiguous PDF sheets (like sampleInputData.pdf!)
+        var items = Enumerable.Range(1, 16).Select(p => new DrawingIntakeItem(
+            $"drw_{p:D3}", Path.Combine(tmp, "sampleInputData.pdf"), $"sampleInputData p{p}.pdf", ".pdf",
+            p, 16, "reference", 0.35, -1, "", "ambiguous", true, false, $"sha{p:D60}", null, 1000, null)).ToList();
+        var reg = new DrawingRegisterResult("ar_sample16", DateTimeOffset.UtcNow.ToString("O"), null, items, 0, 16, 0, []);
+        ctx.AutoRun.CreateRunFromRegister(reg);
+
+        // 0 buildable -> approve MUST return 400 (never enter running & stale-fail 0/0!)
+        var badAp = await http.PostAsync("/api/autorun/runs/ar_sample16/approve", null);
+        Assert(badAp.StatusCode == HttpStatusCode.BadRequest, $"0-plan approve must return 400, got {badAp.StatusCode}");
+
+        // User assigns p1 = Ground Floor Plan, p2 = First Floor Plan -> unblocks immediately!
+        var edits = new object[]
+        {
+            new { itemId = "drw_001", role = "ground_plan", floorOrder = 0, floorName = "Ground Floor", selected = true },
+            new { itemId = "drw_002", role = "first_floor_plan", floorOrder = 1, floorName = "First Floor", selected = true },
+            new { itemId = "drw_003", role = "ignore", floorOrder = -1, floorName = "", selected = false },
+        };
+        var updResp = await http.PutAsync("/api/autorun/runs/ar_sample16/register", J(new { items = edits }));
+        updResp.EnsureSuccessStatusCode();
+        var upd = JsonNode.Parse(await updResp.Content.ReadAsStringAsync())!;
+        Assert(upd["job"]!["totalWeight"]!.GetValue<int>() == 200, "Assigning 2 floors must set totalWeight=200");
+
+        // Now approve succeeds and enters running with fresh heartbeat!
+        var okAp = await http.PostAsync("/api/autorun/runs/ar_sample16/approve", null);
+        okAp.EnsureSuccessStatusCode();
+        var snap = JsonNode.Parse(await http.GetStringAsync("/api/autorun/runs/ar_sample16"))!;
+        Assert(snap["job"]!["state"]!.GetValue<string>() == "running", "Assigned run must stay running (not stale-failed)");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    Console.WriteLine("    [RegisterFix42] zeroPlan400=OK assign16Unblocks=OK approveRuns=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)

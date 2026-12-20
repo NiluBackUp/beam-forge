@@ -25,6 +25,7 @@ public sealed class BeamforgeAppContext : IDisposable
     public BlobStore Blobs { get; }
     public ParameterResolver Parameters { get; }
     public FamilyManifestService Families { get; }
+    public CsmLibraryService Csm { get; }
     public UpdateChecker Updates { get; }
     public RevitBridgeClient Bridge { get; }
     public IGeminiClient Gemini { get; }
@@ -54,6 +55,7 @@ public sealed class BeamforgeAppContext : IDisposable
         Blobs = new BlobStore(Env.BlobDir);
         Parameters = new ParameterResolver(Env.DefaultParametersPath);
         Families = new FamilyManifestService(Env);
+        Csm = new CsmLibraryService(Db, Env.RootDirectory);
         Updates = new UpdateChecker(Env);
         Bridge = new RevitBridgeClient(Env, bridgeHttpClient);
         HasInjectedSingleClient = geminiClient is not null;
@@ -1552,16 +1554,80 @@ public static class BeamforgeServer
         // --- Auto-Run UI v2 Slice 3-5: State machine, checkpoints, confidence gate, gallery & resume ---
         api.MapGet("/autorun/runs", (BeamforgeAppContext ctx) =>
         {
-            ctx.AutoRun.FailStaleRuns(TimeSpan.FromSeconds(45));
+            ctx.AutoRun.FailStaleRuns(TimeSpan.FromSeconds(180));
             var runs = ctx.AutoRun.ListRuns(25);
             return Results.Ok(new { count = runs.Count, runs });
         });
 
         api.MapGet("/autorun/runs/{runId}", (string runId, BeamforgeAppContext ctx) =>
         {
-            ctx.AutoRun.FailStaleRuns(TimeSpan.FromSeconds(45));
+            ctx.AutoRun.FailStaleRuns(TimeSpan.FromSeconds(180));
             var snap = ctx.AutoRun.GetRun(runId);
             return snap is null ? Results.NotFound(new { error = "Auto-run not found." }) : Results.Ok(snap);
+        });
+
+        api.MapPut("/autorun/runs/{runId}/register", async (string runId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var arr = body?["items"]?.AsArray();
+            if (arr is null || arr.Count == 0)
+                return Results.BadRequest(new { error = "items array is required." });
+            var edits = arr.OfType<JsonObject>().Select(o => new RegisterItemUpdate(
+                o["itemId"]?.GetValue<string>() ?? "",
+                o["role"]?.GetValue<string>() ?? "reference",
+                o["floorOrder"]?.GetValue<int>() ?? -1,
+                o["floorName"]?.GetValue<string>() ?? "",
+                o["selected"]?.GetValue<bool>() ?? false)).ToList();
+            var (ok, status, err, snap) = ctx.AutoRun.UpdateRegister(runId, edits);
+            return ok ? Results.Ok(snap) : Results.Json(new { error = err, run = snap }, statusCode: status);
+        });
+
+        // --- CSM Content Manager Library (SQLite metadata, SHA-256 dedupe, search, missing report) ---
+        api.MapGet("/csm/summary", (BeamforgeAppContext ctx) => Results.Ok(ctx.Csm.GetSummary()));
+
+        api.MapGet("/csm/search", (string? q, string? category, string? phase, BeamforgeAppContext ctx) =>
+        {
+            var rows = ctx.Csm.Search(q, category, phase, 200);
+            return Results.Ok(new { count = rows.Count, families = rows });
+        });
+
+        api.MapGet("/csm/families/{familyId}", (string familyId, BeamforgeAppContext ctx) =>
+        {
+            var row = ctx.Csm.GetById(familyId);
+            return row is null ? Results.NotFound(new { error = "CSM family not found." }) : Results.Ok(row);
+        });
+
+        api.MapPost("/csm/import-folder", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var folderPath = body?["folderPath"]?.GetValue<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+                return Results.BadRequest(new { error = "Valid existing folderPath is required." });
+            return Results.Ok(ctx.Csm.ImportFolder(folderPath));
+        });
+
+        api.MapGet("/csm/missing-report", (string? required, BeamforgeAppContext ctx) =>
+        {
+            var reqList = (required ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return Results.Ok(ctx.Csm.GetMissingReport(reqList));
+        });
+
+        api.MapGet("/csm/mapping-rules", (BeamforgeAppContext ctx) =>
+        {
+            var rules = ctx.Csm.ListMappingRules();
+            return Results.Ok(new { count = rules.Count, rules });
+        });
+
+        api.MapPost("/csm/mapping-rule", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var sk = body?["symbolKey"]?.GetValue<string>() ?? "";
+            var cat = body?["categoryHint"]?.GetValue<string>() ?? "Generic Models";
+            var fn = body?["familyName"]?.GetValue<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(sk))
+                return Results.BadRequest(new { error = "symbolKey is required." });
+            ctx.Csm.UpsertMappingRule(sk, cat, fn, body?["preferredType"]?.GetValue<string>(), body?["notes"]?.GetValue<string>() ?? "");
+            return Results.Ok(new { ok = true, symbolKey = sk });
         });
 
         api.MapPost("/autorun/runs/{runId}/approve", (string runId, BeamforgeAppContext ctx) =>
