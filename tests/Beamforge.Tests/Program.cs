@@ -2039,6 +2039,16 @@ static Task<int> RunDeterministicCvProofAsync(string root)
         {
             Console.WriteLine($"  [bench] {b.Category,-8} exp={b.ExpectedCount,2} det={b.DetectedCount,2} matched={b.Matched,2} missed={b.Missed,2} extra={b.Extra,2} maxErrIn={b.MaxErrorIn,5:0.00} meanErrIn={b.MeanErrorIn,5:0.00} missedIds=[{string.Join(",", b.MissedIds)}] extraIds=[{string.Join(",", b.ExtraIds)}]");
         }
+        foreach (var wid in report.Walls.ExtraIds)
+        {
+            var cw = detected.Walls.First(x => x.CandidateId == wid);
+            Console.WriteLine($"  [extra-wall] {wid} {cw.Orientation} ({cw.StartFt.X:0.00},{cw.StartFt.Y:0.00})->({cw.EndFt.X:0.00},{cw.EndFt.Y:0.00}) thk={cw.AvgThicknessPx}px {cw.PixelEvidence}");
+        }
+        foreach (var cid in report.Columns.ExtraIds)
+        {
+            var cc = detected.Columns.First(x => x.CandidateId == cid);
+            Console.WriteLine($"  [extra-col] {cid} ({cc.CenterFt.X:0.00},{cc.CenterFt.Y:0.00}) src={cc.Source} inf={cc.Inferred} score={cc.InferenceScore:0.00} {cc.PixelEvidence}");
+        }
         Console.WriteLine($"  [ocr] tokens={detected.OcrTokens.Count}: {string.Join(" | ", detected.OcrTokens.Select(t => $"{t.Text}({t.Category}@{t.CenterFt.X:0.0},{t.CenterFt.Y:0.0})"))}");
         return Task.FromResult(0);
     }

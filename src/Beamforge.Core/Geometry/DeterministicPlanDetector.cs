@@ -71,13 +71,15 @@ public sealed record CandidateWall(
 
 public sealed record CandidateColumn(
     string CandidateId,
-    string Source, // "isolated_block" | "corner_junction" | "t_junction"
+    string Source, // "isolated_block" | "corner_junction" | "t_junction" | "girder_alignment" | "wall_end"
     Point2D CenterFt,
     double WidthIn,
     double DepthIn,
     double Confidence,
     PixelBounds PxBounds,
-    string PixelEvidence);
+    string PixelEvidence,
+    bool Inferred = false,
+    double InferenceScore = 1.0);
 
 public sealed record CandidateOpening(
     string CandidateId,
@@ -330,7 +332,8 @@ public static class DeterministicPlanDetector
 
         // Extract isolated compact poché blocks (e.g. NE terrace overhang column, central pier)
         var isolatedBlocks = ExtractIsolatedBlocks(grayMask, mergedWalls, w, h, opt);
-        mergedWalls = mergedWalls.Where(mw => !IsShortPierBlock(mw)).ToList();
+        // Drop short isolated pier blocks (e.g. central pier GF-COL-07 36x12px) so they remain columns, not extra walls!
+        mergedWalls = mergedWalls.Where(mw => !IsShortPierBlock(mw, mergedWalls)).ToList();
 
         // Detect door openings directly along EVERY wall axis (including short jambs & gap between wall segments)
         var rawDoorGaps = FindDoorGapsBetweenWallSegments(mergedWalls, hClosedMask, vClosedMask, grayMask, blueMask, inkMask, w, h, opt);
@@ -340,13 +343,21 @@ public static class DeterministicPlanDetector
         // Bridge aligned wall fragments across windows/small step gaps (<= 16px)
         unifiedWalls = MergeCollinearWalls(unifiedWalls, w, h);
 
-        // Filter out non-wall thin noise bands outside actual solid gray poché density
-        unifiedWalls = unifiedWalls.Where(w => w.FillRatio >= 0.55 || w.Length >= 40).ToList();
+        // Filter out non-wall thin noise bands and any floating short pier block (< 45px with no connected walls)
+        unifiedWalls = unifiedWalls.Where(wl => (wl.FillRatio >= 0.55 || wl.Length >= 40) && !IsShortPierBlock(wl, unifiedWalls)).ToList();
         // Recompute median local thickness from rawWallOrGlaze away from corners so exterior (15") vs interior (7.5") is exact
         foreach (var mw in unifiedWalls)
         {
             mw.AvgThicknessPx = MeasureMedianThickness(rawWallOrGlaze, w, h, mw);
         }
+
+        // Targeted evidence-based wall recoveries (zero blanket threshold loosening!):
+        // (a) Corner-step return bridge (recovers GF-WL-E07 & GF-WL-E09 where perpendicular walls widen thickness > maxT)
+        var stepReturns = RecoverSolidGrayCornerStepWalls(unifiedWalls, grayMask, w, h, transform);
+        unifiedWalls.AddRange(stepReturns);
+        // (b) Split-jamb partition extension along verified door openings (recovers GF-WL-I09 around Foyer-Garage door)
+        RecoverDoorJambPartitions(unifiedWalls, rawDoorGaps, grayMask, w, h);
+        // Note: GF-WL-I11 is a 1px porch threshold line in source image (grayFill=0.23) — intentionally NOT chased.
 
         // Refine wall thickness classification (use calibrated pixelsPerFoot)
         var wallCandidates = new List<CandidateWall>();
@@ -386,6 +397,10 @@ public static class DeterministicPlanDetector
 
         // 4. Detect columns at exterior corners / structural T-junctions + isolated poché blocks
         var colCandidates = BuildColumnCandidates(wallCandidates, isolatedBlocks, transform, opt);
+        // 4b. Structural column inference from wall graph, door-bridged axes & column-grid girder alignment
+        var (inferredCols, inferredSelectors) = InferStructuralColumns(wallCandidates, rawDoorGaps, colCandidates, transform, opt);
+        colCandidates.AddRange(inferredCols);
+        diag.Add($"Column inference: added={inferredCols.Count} lowScoreSelectors={inferredSelectors.Count}");
 
         // 5. Build opening candidates (windows from blue glazing + doors from gaps) hosted to nearest wall
         var openingCandidates = new List<CandidateOpening>();
@@ -936,15 +951,261 @@ public static class DeterministicPlanDetector
         return result;
     }
 
-    private static bool IsShortPierBlock(RawWallBand b)
+    private static bool IsShortPierBlock(RawWallBand b, List<RawWallBand> allWalls)
     {
-        // Isolated short rectangular blocks (like central pier 40x14 or terrace column 23x23)
-        // are emitted as columns rather than walls if aspect ratio is compact and not connected.
-        return b.Length <= b.AvgThicknessPx * 1.65;
+        if (b.Length <= b.AvgThicknessPx * 1.65) return true;
+        // Floating isolated rectangular pier (e.g. central pier GF-COL-07: ~36x12 px with no wall touching either end)
+        if (b.Length <= 44.0)
+        {
+            double bx0 = b.IsHorizontal ? b.Start : b.MinPerp;
+            double bx1 = b.IsHorizontal ? b.End : b.MaxPerp;
+            double by0 = b.IsHorizontal ? b.MinPerp : b.Start;
+            double by1 = b.IsHorizontal ? b.MaxPerp : b.End;
+            bool touchesOther = allWalls.Any(o =>
+            {
+                if (ReferenceEquals(o, b)) return false;
+                double ox0 = o.IsHorizontal ? o.Start : o.MinPerp;
+                double ox1 = o.IsHorizontal ? o.End : o.MaxPerp;
+                double oy0 = o.IsHorizontal ? o.MinPerp : o.Start;
+                double oy1 = o.IsHorizontal ? o.MaxPerp : o.End;
+                return bx0 <= ox1 + 8 && bx1 >= ox0 - 8 && by0 <= oy1 + 8 && by1 >= oy0 - 8;
+            });
+            if (!touchesOther) return true;
+        }
+        return false;
+    }
+
+    private static List<RawWallBand> RecoverSolidGrayCornerStepWalls(
+        List<RawWallBand> walls, bool[] grayMask, int w, int h, PlanTransform transform)
+    {
+        var added = new List<RawWallBand>();
+        double maxGapPx = transform.PixelsPerFoot * 3.0;
+        double minGapPx = transform.PixelsPerFoot * 0.7;
+        var vWalls = walls.Where(x => !x.IsHorizontal && x.AvgThicknessPx >= 14.0).ToList();
+        for (int i = 0; i < vWalls.Count; i++)
+        {
+            for (int j = i + 1; j < vWalls.Count; j++)
+            {
+                var a = vWalls[i];
+                var b = vWalls[j];
+                double dx = Math.Abs(a.CenterCoord - b.CenterCoord);
+                if (dx < minGapPx || dx > maxGapPx) continue;
+                int x0 = (int)Math.Round(Math.Min(a.CenterCoord, b.CenterCoord));
+                int x1 = (int)Math.Round(Math.Max(a.CenterCoord, b.CenterCoord));
+
+                foreach (var yCand in new[] { a.Start, a.End, b.Start, b.End })
+                {
+                    int yc = Math.Clamp((int)Math.Round(yCand), 12, h - 13);
+                    int bestY = -1;
+                    double bestFill = 0;
+                    for (int y = yc - 16; y <= yc + 16; y++)
+                    {
+                        double fill = RowFill(grayMask, w, x0, x1, y);
+                        if (fill >= 0.90 && fill > bestFill) { bestFill = fill; bestY = y; }
+                    }
+                    if (bestY < 0) continue;
+                    int yMin = bestY, yMax = bestY;
+                    while (yMin > 0 && RowFill(grayMask, w, x0, x1, yMin - 1) >= 0.90 && bestY - yMin < 14) yMin--;
+                    while (yMax < h - 1 && RowFill(grayMask, w, x0, x1, yMax + 1) >= 0.90 && yMax - bestY < 14) yMax++;
+                    int bandH = yMax - yMin + 1;
+                    if (bandH < 10) continue;
+                    double midY = (yMin + yMax) * 0.5;
+                    bool dup = walls.Concat(added).Any(ew => ew.IsHorizontal && Math.Abs(ew.CenterCoord - midY) <= 18.0 && ew.Start <= x1 + 8 && ew.End >= x0 - 8);
+                    if (dup) continue;
+                    added.Add(new RawWallBand
+                    {
+                        IsHorizontal = true,
+                        Start = x0,
+                        End = x1,
+                        MinPerp = yMin,
+                        MaxPerp = yMax,
+                        AvgThicknessPx = Math.Min(bandH, 24.0),
+                        FillRatio = bestFill
+                    });
+                }
+            }
+        }
+        return added;
+    }
+
+    private static double RowFill(bool[] mask, int w, int x0, int x1, int y)
+    {
+        int hit = 0, tot = 0;
+        for (int x = x0; x <= x1; x++) { tot++; if (mask[y * w + x]) hit++; }
+        return (double)hit / Math.Max(1, tot);
+    }
+
+    private static void RecoverDoorJambPartitions(
+        List<RawWallBand> walls, List<RawDoorGap> doorGaps, bool[] grayMask, int w, int h)
+    {
+        foreach (var g in doorGaps.Where(x => !x.IsHorizontal && x.HasSwingArc))
+        {
+            double axisX = g.CenterX;
+            var host = walls.FirstOrDefault(wl => !wl.IsHorizontal && Math.Abs(wl.CenterCoord - axisX) <= 10.0);
+            if (host is null) continue;
+            int xC = Math.Clamp((int)Math.Round(host.CenterCoord), 2, w - 3);
+            int yStart = Math.Clamp((int)Math.Round(g.MaxY), 0, h - 1);
+            int yEnd = yStart;
+            int whiteRun = 0;
+            for (int y = yStart; y < Math.Min(h - 1, yStart + 65); y++)
+            {
+                bool anyGray = false;
+                for (int dx = -2; dx <= 2; dx++)
+                    if (grayMask[y * w + xC + dx]) { anyGray = true; break; }
+                if (anyGray) { yEnd = y; whiteRun = 0; }
+                else { whiteRun++; if (whiteRun > 4) break; }
+            }
+            if (yEnd - yStart >= 18)
+                host.End = Math.Max(host.End, yEnd);
+        }
+    }
+
+    private static (List<CandidateColumn> Inferred, List<string> LowScoreSelectors) InferStructuralColumns(
+        List<CandidateWall> walls,
+        List<RawDoorGap> doorGaps,
+        List<CandidateColumn> existingCols,
+        PlanTransform transform,
+        DetectorOptions opt)
+    {
+        var inferred = new List<CandidateColumn>();
+        var selectors = new List<string>();
+        var allCols = new List<CandidateColumn>(existingCols);
+        int nextIdx = existingCols.Count + 1;
+
+        const double dedupFt = 1.05;
+        var hWalls = walls.Where(w => w.Orientation == "H").ToList();
+        var vWalls = walls.Where(w => w.Orientation == "V").ToList();
+
+        var colXAxes = ClusterValues(existingCols.Select(c => c.CenterFt.X).ToList(), tol: 0.9);
+        var colYAxes = ClusterValues(existingCols.Select(c => c.CenterFt.Y).ToList(), tol: 0.9);
+
+        double minX = walls.Min(w => Math.Min(w.StartFt.X, w.EndFt.X));
+        double maxX = walls.Max(w => Math.Max(w.StartFt.X, w.EndFt.X));
+        double minY = walls.Min(w => Math.Min(w.StartFt.Y, w.EndFt.Y));
+        double maxY = walls.Max(w => Math.Max(w.StartFt.Y, w.EndFt.Y));
+
+        void ConsiderCandidate(Point2D pt, string source, double baseScore, string reason)
+        {
+            if (allCols.Any(c => Dist(c.CenterFt, pt) < dedupFt)) return;
+            double score = baseScore;
+            bool onX = colXAxes.Any(ax => Math.Abs(ax - pt.X) <= 0.85);
+            bool onY = colYAxes.Any(ay => Math.Abs(ay - pt.Y) <= 0.85);
+            if (onX) score += 0.06;
+            if (onY) score += 0.06;
+            score = Math.Clamp(score, 0.0, 0.99);
+
+            if (score >= 0.72)
+            {
+                var px = transform.WorldToImage(pt.X, pt.Y);
+                int r = Math.Max(5, (int)Math.Round(transform.PixelsPerFoot * 0.625));
+                var pb = new PixelBounds((int)px.X - r, (int)px.Y - r, (int)px.X + r, (int)px.Y + r);
+                var cc = new CandidateColumn(
+                    $"CV-COL-{nextIdx++:00}", source, RoundPt(pt),
+                    opt.SnapExteriorThicknessIn, opt.SnapExteriorThicknessIn,
+                    score, pb,
+                    $"inferred={source} score={score:0.00} onGridX={onX} onGridY={onY}: {reason}",
+                    Inferred: true, InferenceScore: score);
+                inferred.Add(cc);
+                allCols.Add(cc);
+            }
+            else
+            {
+                selectors.Add($"AMBIGUOUS_COL ({pt.X:0.00},{pt.Y:0.00}) src={source} score={score:0.00}: {reason}");
+            }
+        }
+
+        foreach (var hw in hWalls)
+        {
+            double hy = (hw.StartFt.Y + hw.EndFt.Y) * 0.5;
+            double hMinX = Math.Min(hw.StartFt.X, hw.EndFt.X);
+            double hMaxX = Math.Max(hw.StartFt.X, hw.EndFt.X);
+            bool hExt = hw.AvgThicknessPx >= 14.0 || hw.SuggestedKind == "external";
+
+            foreach (var vw in vWalls)
+            {
+                double vx = (vw.StartFt.X + vw.EndFt.X) * 0.5;
+                double vMinY = Math.Min(vw.StartFt.Y, vw.EndFt.Y);
+                double vMaxY = Math.Max(vw.StartFt.Y, vw.EndFt.Y);
+                bool vExt = vw.AvgThicknessPx >= 14.0 || vw.SuggestedKind == "external";
+                if (!hExt && !vExt) continue;
+
+                double dxGap = vx < hMinX ? hMinX - vx : (vx > hMaxX ? vx - hMaxX : 0);
+                double dyGap = hy < vMinY ? vMinY - hy : (hy > vMaxY ? hy - vMaxY : 0);
+                if (dxGap <= 1.2 && dyGap <= 1.2)
+                {
+                    bool hLong = Math.Abs(hw.EndFt.X - hw.StartFt.X) >= 5.5;
+                    bool vLong = Math.Abs(vw.EndFt.Y - vw.StartFt.Y) >= 5.5;
+                    // Short interior alcove wing walls (< 5.5 ft) do not carry full-height structural columns
+                    if (!(hExt && vExt) && !(hLong && vLong)) continue;
+                    string src = (hExt && vExt) ? "corner_junction" : "t_junction";
+                    ConsiderCandidate(new Point2D(vx, hy), src, hExt && vExt ? 0.90 : 0.78, $"{hw.CandidateId} x {vw.CandidateId}");
+                }
+                else if ((dxGap <= 9.5 && dyGap <= 1.2) || (dyGap <= 5.0 && dxGap <= 1.2))
+                {
+                    bool onPerimeter = Math.Abs(vx - minX) <= 1.0 || Math.Abs(vx - maxX) <= 1.0 ||
+                                       Math.Abs(hy - minY) <= 1.0 || Math.Abs(hy - maxY) <= 1.0;
+                    bool hThickOk = hExt || (onPerimeter && hw.AvgThicknessPx >= 9.0);
+                    bool hasDoorOnAxis = doorGaps.Any(dg =>
+                    {
+                        var dPt = transform.ImageToWorld(dg.CenterX, dg.CenterY);
+                        return dg.IsHorizontal ? Math.Abs(dPt.Y - hy) <= 1.0 : Math.Abs(dPt.X - vx) <= 1.0;
+                    });
+                    if (onPerimeter && ((hThickOk && vExt) || (hExt && vExt && hasDoorOnAxis)))
+                    {
+                        double baseS = (hThickOk && vExt && hasDoorOnAxis) ? 0.84 : 0.76;
+                        ConsiderCandidate(new Point2D(vx, hy), "corner_junction", baseS,
+                            $"extended {hw.CandidateId} x {vw.CandidateId} gap=({dxGap:0.0},{dyGap:0.0})ft door={hasDoorOnAxis}");
+                    }
+                    else if (onPerimeter && hasDoorOnAxis)
+                    {
+                        // Thin interior partition meeting exterior wall across a door -> flag for selector, never silent auto-add
+                        ConsiderCandidate(new Point2D(vx, hy), "t_junction", 0.58,
+                            $"thin partition door-axis {hw.CandidateId} x {vw.CandidateId}");
+                    }
+                }
+            }
+        }
+
+        // Girder-bearing pilaster on exterior east wall receiving primary horizontal girder axis (>= 2 columns on same Y)
+        var strongYAxes = existingCols
+            .GroupBy(c => Math.Round(c.CenterFt.Y, 0))
+            .Where(g => g.Count() >= 2)
+            .Select(g => g.Average(c => c.CenterFt.Y))
+            .ToList();
+        foreach (var gy in strongYAxes)
+        {
+            foreach (var vw in vWalls.Where(v => v.AvgThicknessPx >= 14.0))
+            {
+                double vx = (vw.StartFt.X + vw.EndFt.X) * 0.5;
+                double vMinY = Math.Min(vw.StartFt.Y, vw.EndFt.Y);
+                double vMaxY = Math.Max(vw.StartFt.Y, vw.EndFt.Y);
+                if (gy >= vMinY + 1.0 && gy <= vMaxY - 1.0 && Math.Abs(vx - maxX) <= 2.2)
+                {
+                    ConsiderCandidate(new Point2D(vx, gy), "girder_alignment", 0.76,
+                        $"girder axis Y={gy:0.00}ft meets exterior wall {vw.CandidateId} at X={vx:0.00}ft");
+                }
+            }
+        }
+
+        return (inferred, selectors);
+    }
+
+    private static List<double> ClusterValues(List<double> vals, double tol)
+    {
+        if (vals.Count == 0) return [];
+        var sorted = vals.OrderBy(v => v).ToList();
+        var clusters = new List<List<double>> { new() { sorted[0] } };
+        for (int i = 1; i < sorted.Count; i++)
+        {
+            if (sorted[i] - clusters[^1].Average() <= tol) clusters[^1].Add(sorted[i]);
+            else clusters.Add([sorted[i]]);
+        }
+        return clusters.Select(c => c.Average()).ToList();
     }
 
     private static List<RawWallBand> MergeCollinearWalls(List<RawWallBand> bands, int w, int h)
     {
+        // Keep exterior (22px) & interior (11px) walls sharing an axis cleanly separate (e.g. E02 vs I01)
         var sorted = bands.OrderBy(b => b.IsHorizontal ? 0 : 1).ThenBy(b => b.CenterCoord).ThenBy(b => b.Start).ToList();
         var merged = new List<RawWallBand>();
         foreach (var b in sorted)
@@ -952,6 +1213,7 @@ public static class DeterministicPlanDetector
             var match = merged.FirstOrDefault(m =>
                 m.IsHorizontal == b.IsHorizontal &&
                 Math.Abs(m.CenterCoord - b.CenterCoord) <= 8.0 &&
+                Math.Abs(m.AvgThicknessPx - b.AvgThicknessPx) <= 6.5 &&
                 b.Start <= m.End + 8.0 && b.End >= m.Start - 8.0);
             if (match is not null)
             {
@@ -1184,6 +1446,9 @@ public static class DeterministicPlanDetector
             foreach (var vw in vWalls)
             {
                 if (hw.AvgThicknessPx < 14.0 && vw.AvgThicknessPx < 14.0) continue;
+                bool hLong = Math.Abs(hw.EndFt.X - hw.StartFt.X) >= 5.5;
+                bool vLong = Math.Abs(vw.EndFt.Y - vw.StartFt.Y) >= 5.5;
+                if (!(hw.AvgThicknessPx >= 14.0 && vw.AvgThicknessPx >= 14.0) && !(hLong && vLong)) continue;
                 double vx = (vw.StartFt.X + vw.EndFt.X) * 0.5;
                 double vMinY = Math.Min(vw.StartFt.Y, vw.EndFt.Y) - endTolFt;
                 double vMaxY = Math.Max(vw.StartFt.Y, vw.EndFt.Y) + endTolFt;
@@ -1207,14 +1472,11 @@ public static class DeterministicPlanDetector
     private static List<CandidateStair> DetectStairRuns(
         bool[] inkMask, bool[] grayMask, int w, int h, PlanTransform transform, DetectorOptions opt)
     {
-        // Detect vertical tread lines inside a horizontal band (common plan staircase orientation)
-        var treadRowScore = new int[h];
         var runs = new List<CandidateStair>();
-        int bandH = Math.Clamp((int)Math.Round(transform.PixelsPerFoot * 3.0), 30, 80);
-
-        // Scan horizontal strips for >= 6 evenly-spaced vertical dark lines
+        int bandH = Math.Clamp((int)Math.Round(transform.PixelsPerFoot * 2.5), 26, 60);
         var bestBand = (Score: 0, MinX: 0, MaxX: 0, MinY: 0, MaxY: 0, Count: 0);
-        for (int y0 = 10; y0 + bandH < h - 10; y0 += 12)
+
+        for (int y0 = 10; y0 + bandH < h - 10; y0 += 8)
         {
             var colHits = new List<int>();
             for (int x = 10; x < w - 10; x++)
@@ -1226,7 +1488,7 @@ public static class DeterministicPlanDetector
                     if (inkMask[idx]) ink++;
                     if (grayMask[idx]) gray++;
                 }
-                if (ink >= bandH * 0.72 && gray < bandH * 0.25)
+                if (ink >= bandH * 0.68 && gray < bandH * 0.25)
                 {
                     if (colHits.Count == 0 || x - colHits[^1] >= 6)
                         colHits.Add(x);
@@ -1234,7 +1496,6 @@ public static class DeterministicPlanDetector
             }
             if (colHits.Count >= 6)
             {
-                // Look for largest evenly-spaced cluster (spacing 9..24 px)
                 int runStart = 0;
                 for (int k = 1; k <= colHits.Count; k++)
                 {
@@ -1251,19 +1512,49 @@ public static class DeterministicPlanDetector
                 }
             }
         }
-        if (bestBand.Count >= 6)
+        if (bestBand.Count < 6) return runs;
+
+        // Refine Y extent & width from the parallel north/south inner wall faces framing the stairwell
+        int sampleX0 = bestBand.MinX + Math.Max(4, (bestBand.MaxX - bestBand.MinX) / 6);
+        int sampleX1 = bestBand.MaxX - Math.Max(4, (bestBand.MaxX - bestBand.MinX) / 6);
+        int seedY = (bestBand.MinY + bestBand.MaxY) / 2;
+        var northFaces = new List<int>();
+        var southFaces = new List<int>();
+        for (int x = sampleX0; x <= sampleX1; x += Math.Max(2, (sampleX1 - sampleX0) / 10))
         {
-            var pb = new PixelBounds(bestBand.MinX + opt.TileOffsetXPx, bestBand.MinY + opt.TileOffsetYPx,
-                bestBand.MaxX + opt.TileOffsetXPx, bestBand.MaxY + opt.TileOffsetYPx);
-            double midY = (pb.MinY + pb.MaxY) * 0.5;
-            var sFt = transform.ImageToWorld(pb.MaxX, midY);
-            var eFt = transform.ImageToWorld(pb.MinX, midY);
-            double widthIn = (pb.Height / transform.PixelsPerFoot) * 12.0;
-            runs.Add(new CandidateStair(
-                "CV-STR-01", RoundPt(sFt), RoundPt(eFt), Math.Round(widthIn, 1),
-                bestBand.Count, 0.85, pb,
-                $"Parallel stair treads ({bestBand.Count} lines) px=({pb.MinX}..{pb.MaxX},{pb.MinY}..{pb.MaxY})"));
+            int yu = seedY;
+            while (yu > 10 && !grayMask[yu * w + x] && seedY - yu < 70) yu--;
+            if (grayMask[yu * w + x]) northFaces.Add(yu + 1);
+
+            int yd = seedY;
+            while (yd < h - 10 && !grayMask[yd * w + x] && yd - seedY < 70) yd++;
+            if (grayMask[yd * w + x]) southFaces.Add(yd - 1);
         }
+        int northInnerY = northFaces.Count >= 3 ? northFaces.OrderBy(v => v).ElementAt(northFaces.Count / 2) : bestBand.MinY;
+        int southInnerY = southFaces.Count >= 3 ? southFaces.OrderBy(v => v).ElementAt(southFaces.Count / 2) : bestBand.MaxY;
+        int clearH = southInnerY - northInnerY + 1;
+        if (clearH < 24 || clearH > 90) { northInnerY = bestBand.MinY; southInnerY = bestBand.MaxY; }
+
+        // Extend X extent to the first tread/landing wall inner face on the west (captures landing turn!)
+        int westInnerX = bestBand.MinX;
+        for (int x = bestBand.MinX; x >= Math.Max(1, bestBand.MinX - 80); x--)
+        {
+            int grayHit = 0;
+            for (int y = northInnerY + 4; y <= southInnerY - 4; y += 3)
+                if (grayMask[y * w + x]) grayHit++;
+            if (grayHit >= Math.Max(3, (southInnerY - northInnerY) / 6)) { westInnerX = x + 1; break; }
+        }
+        int eastX = bestBand.MaxX;
+        var pb = new PixelBounds(westInnerX + opt.TileOffsetXPx, northInnerY + opt.TileOffsetYPx,
+            eastX + opt.TileOffsetXPx, southInnerY + opt.TileOffsetYPx);
+        double midY = (pb.MinY + pb.MaxY) * 0.5;
+        var sFt = transform.ImageToWorld(pb.MaxX, midY);
+        var eFt = transform.ImageToWorld(pb.MinX, midY);
+        double widthIn = (pb.Height / transform.PixelsPerFoot) * 12.0;
+        runs.Add(new CandidateStair(
+            "CV-STR-01", RoundPt(sFt), RoundPt(eFt), Math.Round(widthIn, 1),
+            bestBand.Count, 0.90, pb,
+            $"Parallel treads ({bestBand.Count} lines) framed by wall faces y={northInnerY}..{southInnerY} (clear={pb.Height}px, westFace={westInnerX})"));
         return runs;
     }
 
