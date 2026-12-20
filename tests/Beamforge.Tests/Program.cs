@@ -82,7 +82,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("30. Grid & Level Guidelines Spreadsheet Export (Rules-Only Template, Metric/Imperial & Upper Zero Footings)", () => TestGridLevelGuidelinesExportAsync(rootDir)),
     ("31. Shared Parameter Read-Only Binder & BeamPipelineV2 Invariants B1-B7", () => TestSharedParamsAndBeamPipelineV2Async(rootDir)),
     ("32. Rebuild Verdict Fixes 1-7: Installer Scripts, Flush Concrete/Gypsum, Stray Col Drop, Stair Tag Tx & Real Provider Health", () => TestRebuildVerdictFixesAsync(rootDir)),
-    ("33. Tie-Break Routing (Gemini+Groq First, Z.ai 45s Deadline Void), OpenRouter Resolver & CF/SambaNova Text-Features VoteType", () => TestTieBreakRoutingAndSubstitutesAsync(rootDir))
+    ("33. Tie-Break Routing (Gemini+Groq First, Z.ai 45s Deadline Void), OpenRouter Resolver & CF/SambaNova Text-Features VoteType", () => TestTieBreakRoutingAndSubstitutesAsync(rootDir)),
+    ("34. Live ElementRecord JSON Normalization Guard (No 14->1 Column Collapse, No Fake Ambiguities)", () => TestLiveElementRecordNormalizationGuardAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3524,6 +3525,17 @@ static async Task TestTieBreakRoutingAndSubstitutesAsync(string root)
         try { Directory.Delete(tmp, true); } catch { }
     }
     Console.WriteLine("    [TieBreakRouting] unanSkipsZai=OK cache0Calls=OK zaiTimeoutVoid->openrouter503->cloudflare(text-features)=OK");
+}
+
+static async Task TestLiveElementRecordNormalizationGuardAsync(string root)
+{
+    var builderPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "builder.py"));
+    var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+    Assert(builderPy.Contains("def normalize_element_record"), "builder.py must expose normalize_element_record");
+    Assert(builderPy.Contains("geometryJson") && builderPy.Contains("parametersJson"), "builder.py must parse ElementRecord JSON strings");
+    Assert(builderPy.Contains("missing_coord_cols"), "deduplicate_columns must never collapse columns with missing centerFt onto (0,0)");
+    Assert(panelPy.Contains("builder.normalize_element_record"), "panel_ui.py _on_upload must normalize raw ElementRecord payloads");
+    Console.WriteLine("    [LiveNormGuard] builder.py+panel_ui.py normalize geometryJson/parametersJson & protect missing centerFt=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)

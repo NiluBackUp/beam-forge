@@ -421,3 +421,18 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   2. `panel_ui.py`: Added **`Cloudflare`** and **`SambaNova`** chips right on the top `AI Team:` status bar (live `healthStatus`, real color coding & error tooltip).
 - **Honest model chip explanation:** `Z.ai: DEGRADED` = upstream `HTTP 429` (`1305` overloaded); `OpenRouter: ERROR` = upstream Nvidia `HTTP 503`; `SambaNova: ERROR` = `HTTP 402` (`balance_units: 0`, stays disabled, no card). **`Gemini`, `Groq`, and `Cloudflare` (`@cf/mistralai/mistral-small-3.1-24b-instruct`) all show `PASS` live!**
 - **Rule added:** Never apply the same vertical offset to both `STRUCTURAL_BEAM_END0/END1_ELEVATION` and `Z_OFFSET_VALUE` on Revit `Structural Framing` beams — pick **one** (`Z_OFFSET_VALUE` only, end offsets `0.0`).
+
+## 30. Live Level 2 Column Dedup Bug (`14→1`) & `48` Ambiguity False Positives (2026-12-20)
+- **Milestone before slice:** Clean GF+L2 Revit 2024 rebuild screenshots **approved by Ikio** (zero `5"` horizontal gap, zero top stubs, smooth concrete exterior, gypsum interior, zero stray `Grid F` post, GF second run `new=0 rbOk=True mm=0`, L2 `new=92 rbOk=True mm=0`). Pushed `b519651..b6718c4` (`8` commits, `DIFF_SCAN_HITS=0`) to `origin/main`.
+- **Root cause (smoking-gun exact):**
+  - `POST /api/plans/{planId}/extract` returns raw C# `ElementRecord[]` objects containing **JSON strings** (`geometryJson`, `parametersJson`) — **not** parsed `geometry`/`parameters` dicts.
+  - `panel_ui.py` (`_on_upload`, line `1281`) stored `res.get("elements")` verbatim into `state["elements"]` without parsing (unlike the fixture loader, which populates dicts).
+  - Downstream in `builder.py`: `deduplicate_columns()` read `(c.get("geometry") or c).get("centerFt")` → `{}` → **`(0.0, 0.0)` for every column**, collapsing all columns (`14 → 1`!) inside `min_dist_ft=2.8`, and `find_ambiguities()` read empty `parameters` → flagging **`48`** fake missing `thicknessIn`/`widthIn`/`hostWallBfId` ambiguities.
+- **Fixes shipped:**
+  1. `builder.py`: Added `normalize_element_record(el)` handling all 3 shapes (`ElementRecord` JSON strings, wrapped `{element, resolvedParameters}`, and already-parsed fixture dicts), called automatically at entry of `prepare_floor_elements_for_build()` and `find_ambiguities()`. Guarded `deduplicate_columns()` so columns lacking `centerFt` are never collapsed onto `(0.0, 0.0)`.
+  2. `panel_ui.py`: `_on_upload()` normalizes every live-extracted element via `builder.normalize_element_record(e)` immediately on receipt (fixes live overlay rendering too!).
+- **Live Level 2 proof (no fixture fallback, real `POST /api/plans/{id}/extract` + real IronPython 2.7.9):**
+  - Confirmed raw payload really had `RAW_COL_COUNT=25`, `HAS_GEOM_DICT=False`, `HAS_GEOM_JSON=True`.
+  - After fix: **`cols=24, deduped=1, strayDropped=0, ftgs=0+0, walls=29->42, beams=5+29, disc=0`** (no `14→1` collapse!).
+  - Ambiguities dropped **`48 → 2` real unhosted CV openings** (`CV-DR-04`, `CV-WN-13`), **`missingParams` for thickness/width = `0`**, **`lowConf=0`**.
+- **Rule added:** Always normalize backend `ElementRecord` JSON strings (`geometryJson`, `parametersJson`) into dicts at **both** the UI boundary (`panel_ui.py`) and the geometry entry points (`builder.py`), and never allow missing coordinates to default silently to `(0.0, 0.0)` during deduplication.
