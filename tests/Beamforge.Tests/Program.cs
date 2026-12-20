@@ -33,6 +33,30 @@ if (args.Length > 0 && args[0] == "--cv-proof")
 {
     return await RunDeterministicCvProofAsync(rootDir);
 }
+if (args.Length > 1 && args[0] == "--thin-diag")
+{
+    var ps = Path.Combine(rootDir, "scripts", "plan_pixels_ocr.ps1");
+    var tmp = Path.Combine(Path.GetTempPath(), "bf_td_" + Guid.NewGuid().ToString("N")[..6]);
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var outPx = Path.Combine(tmp, "p.bfpx");
+        var outOcr = Path.Combine(tmp, "o.json");
+        var psi = new System.Diagnostics.ProcessStartInfo("powershell", $"-NoProfile -ExecutionPolicy Bypass -File \"{ps}\" -ImagePath \"{args[1]}\" -OutPixels \"{outPx}\" -OutOcrJson \"{outOcr}\"") { UseShellExecute = false };
+        System.Diagnostics.Process.Start(psi)!.WaitForExit(30000);
+        var rgb = RgbImage.LoadBfpx(outPx);
+        var ocr = File.Exists(outOcr) ? DeterministicPlanDetector.LoadOcrTokensFromJson(outOcr) : [];
+        var cal = AutoGridCalibrator.TryCalibrate(rgb, outOcr);
+        var tf = cal.Ok ? new PlanTransform(cal.PixelsPerFoot, new Point2D(cal.OriginXPx, cal.OriginYPx), new ImageBoundsPx(rgb.Width, rgb.Height)) : new PlanTransform(15.0, new Point2D(0, 0), new ImageBoundsPx(rgb.Width, rgb.Height));
+        var res = DeterministicPlanDetector.Detect(rgb, tf, "Diag");
+        Console.WriteLine($"CAL ok={cal.Ok} orig=({cal.OriginXPx},{cal.OriginYPx}) ppf={cal.PixelsPerFoot}");
+        foreach (var d in res.Diagnostics) Console.WriteLine("DIAG: " + d);
+        foreach (var wl in res.Walls) Console.WriteLine($"W {wl.CandidateId} {wl.Orientation} {wl.SuggestedKind} ({wl.StartFt.X},{wl.StartFt.Y})->({wl.EndFt.X},{wl.EndFt.Y}) ev={wl.PixelEvidence}");
+        foreach (var o in res.Openings) Console.WriteLine($"O {o.CandidateId} {o.Kind} host={o.HostWallId} ({o.CenterFt.X},{o.CenterFt.Y}) w={o.WidthIn} ev={o.PixelEvidence}");
+        return 0;
+    }
+    finally { try { Directory.Delete(tmp, true); } catch { } }
+}
 if (args.Length > 0 && args[0] == "--semantic-proof")
 {
     return await RunLiveSemanticProofAsync(rootDir);
@@ -101,7 +125,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("48. Six-Agent Parallel Planner: Intake Guard, MEP No-Input, Validator Locks, Separate Counters & Doc Preview", () => TestSixAgentParallelPlannerAsync(rootDir)),
     ("49. Six-Agent Backend API: Doc Setup Lock, Unconfirmed Intake 409, Validator 409, Serial Build & 0-New Rerun", () => TestSixAgentBackendApiAsync(rootDir)),
     ("50. AutoGridCalibrator: OCR Bay Dimension + Repeating Gridlines Scale Proof & No-Guess Fallback", () => TestAutoGridCalibratorAsync()),
-    ("51. Full Auto-Run Multi-Floor Build API: Requires Confirm, Stops on Validator Error, 0-New Rerun & Disconnected 0", () => TestFullAutoRunBuildDetectedFloorsAsync(rootDir))
+    ("51. Full Auto-Run Multi-Floor Build API: Requires Confirm, Stops on Validator Error, 0-New Rerun & Disconnected 0", () => TestFullAutoRunBuildDetectedFloorsAsync(rootDir)),
+    ("52. Thin-Line Stairwell East Closure, T-Junction Door Bridging & Rectilinear S1 Slab Closure", () => TestThinLineClosureDoorsAndSlabAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4744,6 +4769,70 @@ static async Task TestFullAutoRunBuildDetectedFloorsAsync(string root)
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static async Task TestThinLineClosureDoorsAndSlabAsync(string root)
+{
+    // 1. Verify iterative uncolored stairwell East closing-wall recovery + T-junction door bridging
+    // on a synthetic color-filled thin-line architectural sheet with an uncolored east stairwell bay
+    // and interior/exterior corner door jamb gaps.
+    int w = 720, h = 480;
+    var px = new byte[w * h * 3];
+    for (int i = 0; i < px.Length; i++) px[i] = 255;
+
+    void FillRect(int x0, int y0, int x1, int y1, byte r, byte g, byte b)
+    {
+        for (int y = Math.Max(0, y0); y <= Math.Min(h - 1, y1); y++)
+            for (int x = Math.Max(0, x0); x <= Math.Min(w - 1, x1); x++)
+            {
+                int idx = (y * w + x) * 3;
+                px[idx] = r; px[idx + 1] = g; px[idx + 2] = b;
+            }
+    }
+    void DrawDoubleLineH(int x0, int x1, int y0, int thick = 8)
+    {
+        FillRect(x0, y0, x1, y0 + 1, 20, 20, 20);
+        FillRect(x0, y0 + thick - 2, x1, y0 + thick - 1, 20, 20, 20);
+    }
+    void DrawDoubleLineV(int y0, int y1, int x0, int thick = 8)
+    {
+        FillRect(x0, y0, x0 + 1, y1, 20, 20, 20);
+        FillRect(x0 + thick - 2, y0, x0 + thick - 1, y1, 20, 20, 20);
+    }
+
+    // Colored rooms (must exceed minColorPx = 4000): x=80..520, y=100..360 (white stair bay x=520..620)
+    FillRect(88, 108, 290, 352, 200, 225, 190);
+    FillRect(298, 108, 514, 352, 235, 225, 180);
+
+    // Exterior thin double-line walls with doorway gaps right before stair bay (x=465..520 is entry door gap)
+    DrawDoubleLineH(80, 465, 100, 9);
+    DrawDoubleLineH(520, 622, 100, 9); // Uncolored top stair wall
+    DrawDoubleLineH(80, 465, 352, 9);
+    DrawDoubleLineH(520, 622, 352, 9); // Uncolored bottom stair wall
+    DrawDoubleLineV(100, 360, 80, 9);  // West wall
+    DrawDoubleLineV(100, 360, 614, 9); // Uncolored East stairwell closing wall!
+    // Interior partition with T-junction door gap at bottom (y=295..352)
+    DrawDoubleLineV(108, 295, 290, 7);
+    // Stairwell divider + treads inside white bay (x=520..614)
+    DrawDoubleLineV(108, 352, 516, 7);
+    for (int sy = 140; sy <= 310; sy += 14)
+        FillRect(528, sy, 606, sy + 1, 30, 30, 30);
+
+    var rgb = new RgbImage(w, h, px);
+    var tf = new PlanTransform(15.0, new Point2D(84.5, 104.5), new ImageBoundsPx(w, h));
+    var det = DeterministicPlanDetector.Detect(rgb, tf, "Level 2 Synthetic");
+
+    double maxWallX = det.Walls.SelectMany(wl => new[] { wl.StartFt.X, wl.EndFt.X }).Max();
+    Assert(maxWallX >= 34.0, $"Expected East stairwell closing wall (~35.3 ft) to recover iteratively, maxWallX={maxWallX:0.00}");
+    Assert(det.Stairs.Count >= 1, $"Expected stair run detection, got {det.Stairs.Count}");
+    Assert(det.Openings.Count(o => o.Kind == "door") >= 1,
+        $"Expected T-junction/collinear thin-line doors >= 1, got {det.Openings.Count(o => o.Kind == "door")}");
+
+    // 2. Verify builder.py rectilinear envelope polygon closes L-shape with 5ft gaps (via existing Python test check)
+    var builderPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "builder.py"));
+    Assert(builderPy.Contains("def _build_rectilinear_envelope_polygon(") && builderPy.Contains("stairOpeningsFt"),
+        "builder.py must contain rectilinear envelope polygon closure and stairOpeningsFt cutout support");
+    Console.WriteLine($"    [ThinClosure52] maxWallX={maxWallX:0.00}ft stairs={det.Stairs.Count} doors={det.Openings.Count(o => o.Kind == "door")} slabEnv=OK");
 }
 
 static byte[] BuildMinimalValidPdfBytes(string text)

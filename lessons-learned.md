@@ -651,6 +651,13 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   3. Widened stairwell closing-wall alignment (`110 px` across uncolored stair openings when both top & bottom perpendicular walls align within `22 px`) so `Level 2`'s East `Grid 7` wall closes cleanly above `Ground Floor`.
 - **Rule added:** Always attach `_SuppressWarningsPreprocessor` to `StairsEditScope` child `Transaction` blocks as well as `scope.Commit(...)`, enforce `ActualRunWidth >= STAIRS_TYPE_MIN_RUN_WIDTH` and `runSpan >= 1.25 * rise`, and validate multi-floor alignment visually across orbited 3D Revit screenshots.
 
+## 51. Rectilinear Exterior Slab Closure, Level 2 East Stairwell Recovery & Thin-Line Door Bridging (2026-12-21)
+- **Root causes fixed:**
+  1. `build_exterior_footprint_polygon` in `builder.py` previously returned `[]` whenever wide doorway/stairwell gaps (`2..8 ft`, e.g. patio doors `106A`/`106B` on Ground Floor or entry/deck doors `201A`/`201B`/`206B` on Level 2) exceeded `join_tol_ft = 0.75 ft`, silently skipping `S1` floor slab synthesis on BOTH floors (`slabs = 0` in live Revit). Added `_build_rectilinear_envelope_polygon` orthogonal grid flood-fill envelope closure + Level 2 `stairOpeningsFt` stairwell cutout loop (with safe outer-loop fallback) so both Ground Floor and Level 2 always receive closed `S1` slabs flush to exterior beam/wall faces.
+  2. `ExtractColorFilledThinLineWalls` in `DeterministicPlanDetector.cs` previously dropped all three uncolored stairwell enclosing walls on `drw_007` (`N`, `S`, `E` across the `201A`/`201B` entry/deck doorway gap) in single-pass recovery, left `1 px`-offset collinear wall pieces unmerged across window openings, and falsely flagged an interior living-room sofa edge parallel inside the East wall as `external`. Added iterative stairwell wall closure, thin-line relaxed thickness merge, and parallel outer-wall shielding suppression for interior furniture edges.
+  3. `BridgeThinLineDoorGapsAndEmitDoors` + `DetectThinLineOpenings` previously missed interior T-junction doors and room-backed exterior corner doors (`0` doors built). Extended door-gap bridging to corner/T-junction jamb gaps (`2.0..5.6 ft`) backed by colored rooms and required multi-pixel edge dark count (`>= 2`) so single-pixel door swing/threshold lines never mask doorway openings.
+- **Rule added:** Compute rectilinear exterior wall footprints with corner/door-gap bridging before rejecting `S1` slab synthesis, and verify closed floor slabs (`slabs >= 2`) plus hosted doors (`doors > 0`) and matching multi-floor East `Grid 7` wall closure on every live Revit 3D build.
+
 
 
 
