@@ -1234,35 +1234,52 @@ public static class BeamforgeServer
             });
         });
 
-        // Live single-shot probe (zero retry loop) updating real provider health in ProviderUsageTracker
+        // Live single-shot probe (zero retry loop) updating real provider health in ProviderUsageTracker.
+        // Resolves OpenRouter 'auto-free-vision-structured' via OpenRouterCataloguePicker identically to live orchestrator.
         api.MapPost("/ai/providers/probe", async (BeamforgeAppContext ctx, CancellationToken ct) =>
         {
-            string[] names = ["gemini", "zai", "groq", "openrouter"];
+            string[] names = ["gemini", "zai", "groq", "openrouter", "cloudflare", "sambanova"];
             var results = new List<object>();
             foreach (var n in names)
             {
                 if (!AiProviderFactory.IsProviderConfigured(n, ctx.Env))
                 {
-                    results.Add(new { name = n, ok = false, status = "OFFLINE", latencyMs = 0, message = "Not configured" });
+                    results.Add(new { name = n, ok = false, status = "OFFLINE", resolvedModel = "", voteType = "none", latencyMs = 0, message = "Not configured" });
                     continue;
                 }
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    var prov = AiProviderFactory.CreateByName(n, ctx.Env, new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
+                    string resolvedModel = n switch
+                    {
+                        "gemini" => ctx.Env.GeminiModel,
+                        "zai" => ctx.Env.ZaiModel,
+                        "groq" => ctx.Env.GroqModel,
+                        "openrouter" => await ctx.Orchestrator.ResolveOpenRouterModelAsync(ct),
+                        "cloudflare" => ctx.Env.CloudflareModel,
+                        "sambanova" => ctx.Env.SambaNovaModel,
+                        _ => ""
+                    };
+                    var probeHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+                    IGeminiClient prov = n == "openrouter"
+                        ? new OpenAiCompatibleFreeProvider(
+                            ctx.Env, "openrouter", ctx.Env.OpenRouterApiBaseUrl, resolvedModel, ctx.Env.OpenRouterApiKey,
+                            "OPENROUTER_API_KEY", "OPENROUTER_MODEL", requiresApiKey: true, supportsStrictJsonSchema: true, httpClient: probeHttp)
+                        : AiProviderFactory.CreateByName(n, ctx.Env, probeHttp);
+                    var voteType = OpenAiCompatibleFreeProvider.IsTextOnlyModel(n, resolvedModel) ? "text-features" : "vision";
                     var chk = await prov.VerifyModelAsync(ct);
                     sw.Stop();
                     bool is429 = chk.StatusCode == 429;
                     bool isDisabled = chk.StatusCode is 401 or 404 && (chk.Message ?? "").Contains("ZDR", StringComparison.OrdinalIgnoreCase);
                     ctx.Orchestrator.Usage.Record(n, chk.Ok, sw.ElapsedMilliseconds, is429, false, false, chk.Message, isDisabled);
-                    results.Add(new { name = n, ok = chk.Ok, status = chk.Ok ? "PASS" : (isDisabled ? "DISABLED" : (is429 ? "DEGRADED" : "ERROR")), statusCode = chk.StatusCode, latencyMs = sw.ElapsedMilliseconds, message = chk.Message });
+                    results.Add(new { name = n, ok = chk.Ok, status = chk.Ok ? "PASS" : (isDisabled ? "DISABLED" : (is429 ? "DEGRADED" : "ERROR")), statusCode = chk.StatusCode, resolvedModel, voteType, latencyMs = sw.ElapsedMilliseconds, message = chk.Message });
                 }
                 catch (Exception ex)
                 {
                     sw.Stop();
                     bool isTimeout = ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("canceled", StringComparison.OrdinalIgnoreCase);
                     ctx.Orchestrator.Usage.Record(n, false, sw.ElapsedMilliseconds, false, false, isTimeout, ex.Message);
-                    results.Add(new { name = n, ok = false, status = isTimeout ? "DEGRADED" : "ERROR", latencyMs = sw.ElapsedMilliseconds, message = HttpGeminiClient.Truncate(ex.Message, 140) });
+                    results.Add(new { name = n, ok = false, status = isTimeout ? "DEGRADED" : "ERROR", resolvedModel = "", voteType = "unknown", latencyMs = sw.ElapsedMilliseconds, message = HttpGeminiClient.Truncate(ex.Message, 140) });
                 }
             }
             return Results.Ok(new { checkedUtc = DateTimeOffset.UtcNow.ToString("O"), results });
