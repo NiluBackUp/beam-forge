@@ -373,6 +373,13 @@ public static class DeterministicPlanDetector
                 usedColorThinLine = true;
                 mergedWalls = thinWalls;
                 thinLineExterior = thinExt;
+                // Color-filled Room Legend PDFs paint entire rooms blue (Hall, Bedroom, Linen) —
+                // never treat room-fill blue pixels as window glazing!
+                if (rawWindows.Count > 0)
+                {
+                    diag.Add($"Color-filled room legend mode: cleared {rawWindows.Count} blue-fill false window component(s).");
+                    rawWindows.Clear();
+                }
             }
         }
 
@@ -422,7 +429,7 @@ public static class DeterministicPlanDetector
                     && Math.Min(e.End, mw.End) >= Math.Max(e.Start, mw.Start))
                 : thickIn >= opt.ExteriorThresholdIn;
             if (usedColorThinLine)
-                thickIn = Math.Clamp(thickIn, isExt ? 7.5 : 4.0, isExt ? 15.0 : 9.0);
+                thickIn = isExt ? 10.0 : 5.0;
             if (opt.SnapToUnifiedThickness)
                 thickIn = isExt ? opt.SnapExteriorThicknessIn : opt.SnapInteriorThicknessIn;
 
@@ -433,6 +440,8 @@ public static class DeterministicPlanDetector
 
             var sFt = transform.ImageToWorld(x0 + opt.TileOffsetXPx, y0 + opt.TileOffsetYPx);
             var eFt = transform.ImageToWorld(x1 + opt.TileOffsetXPx, y1 + opt.TileOffsetYPx);
+            if (usedColorThinLine && !isExt && Dist(sFt, eFt) < 2.5)
+                continue;
             var pb = new PixelBounds(
                 (int)Math.Round((mw.IsHorizontal ? mw.Start : mw.MinPerp) + opt.TileOffsetXPx),
                 (int)Math.Round((mw.IsHorizontal ? mw.MinPerp : mw.Start) + opt.TileOffsetYPx),
@@ -461,17 +470,36 @@ public static class DeterministicPlanDetector
 
         // 5. Build opening candidates (windows from blue glazing + doors from gaps) hosted to nearest wall
         var openingCandidates = new List<CandidateOpening>();
+        int droppedUnhostedWin = 0, droppedUnhostedDoor = 0, droppedOversizedWin = 0;
+        double winMaxDistFt = usedColorThinLine ? 2.5 : 1.25;
         int wnIdx = 1;
         foreach (var wb in rawWindows)
         {
             bool isHoriz = wb.Width >= wb.Height;
             double spanPx = Math.Max(wb.Width, wb.Height);
             double widthIn = (spanPx / transform.PixelsPerFoot) * 12.0;
+            if (widthIn < 16.0 || widthIn > 108.0)
+            {
+                droppedOversizedWin++;
+                continue;
+            }
             var centerFt = transform.ImageToWorld(wb.CenterX + opt.TileOffsetXPx, wb.CenterY + opt.TileOffsetYPx);
-            var host = FindNearestHostWall(wallCandidates, centerFt, isHoriz ? "H" : "V", 1.25);
+            var host = FindNearestHostWall(wallCandidates, centerFt, isHoriz ? "H" : "V", winMaxDistFt)
+                       ?? FindNearestHostWall(wallCandidates, centerFt, null, 2.0);
+            if (host is null)
+            {
+                droppedUnhostedWin++;
+                continue;
+            }
+            double hostLenFt = Dist(host.StartFt, host.EndFt);
+            if (usedColorThinLine && widthIn / 12.0 > hostLenFt - 0.5)
+            {
+                droppedOversizedWin++;
+                continue;
+            }
             var pb = new PixelBounds(wb.MinX + opt.TileOffsetXPx, wb.MinY + opt.TileOffsetYPx, wb.MaxX + opt.TileOffsetXPx, wb.MaxY + opt.TileOffsetYPx);
             openingCandidates.Add(new CandidateOpening(
-                $"CV-WN-{wnIdx++:00}", "window", host?.CandidateId,
+                $"CV-WN-{wnIdx++:00}", "window", host.CandidateId,
                 RoundPt(centerFt), Math.Round(widthIn, 1), 0.95, pb, false,
                 $"Blue glazing px=({pb.MinX}..{pb.MaxX},{pb.MinY}..{pb.MaxY}) span={spanPx:0}px"));
         }
@@ -482,7 +510,13 @@ public static class DeterministicPlanDetector
             double widthIn = (dg.SpanPx / transform.PixelsPerFoot) * 12.0;
             if (widthIn < 20.0 || widthIn > 150.0) continue;
             var centerFt = transform.ImageToWorld(dg.CenterX + opt.TileOffsetXPx, dg.CenterY + opt.TileOffsetYPx);
-            var host = FindNearestHostWall(wallCandidates, centerFt, dg.IsHorizontal ? "H" : "V", 1.5);
+            var host = FindNearestHostWall(wallCandidates, centerFt, dg.IsHorizontal ? "H" : "V", 1.5)
+                       ?? FindNearestHostWall(wallCandidates, centerFt, null, 1.75);
+            if (host is null)
+            {
+                droppedUnhostedDoor++;
+                continue;
+            }
             var pb = new PixelBounds(
                 (int)Math.Round(dg.MinX + opt.TileOffsetXPx),
                 (int)Math.Round(dg.MinY + opt.TileOffsetYPx),
@@ -490,9 +524,18 @@ public static class DeterministicPlanDetector
                 (int)Math.Round(dg.MaxY + opt.TileOffsetYPx));
             double conf = dg.HasSwingArc ? 0.90 : (widthIn >= 72 ? 0.86 : 0.65);
             openingCandidates.Add(new CandidateOpening(
-                $"CV-DR-{drIdx++:00}", "door", host?.CandidateId,
+                $"CV-DR-{drIdx++:00}", "door", host.CandidateId,
                 RoundPt(centerFt), Math.Round(widthIn, 1), conf, pb, dg.HasSwingArc,
                 $"Wall gap px=({pb.MinX}..{pb.MaxX},{pb.MinY}..{pb.MaxY}) span={dg.SpanPx:0}px swingArc={dg.HasSwingArc}"));
+        }
+        if (droppedUnhostedWin > 0 || droppedUnhostedDoor > 0 || droppedOversizedWin > 0)
+            diag.Add($"Dropped openings: unhostedWin={droppedUnhostedWin}, unhostedDoor={droppedUnhostedDoor}, oversizedWin={droppedOversizedWin}");
+
+        // 5b. Generic color-filled thin-line opening detector (OCR window tags / diamond marks + wall door breaks)
+        if (usedColorThinLine && wallCandidates.Count > 0)
+        {
+            var thinOps = DetectThinLineOpenings(image, inkMask, w, h, wallCandidates, colCandidates, rawOcrTokens, transform, opt, diag);
+            openingCandidates.AddRange(thinOps);
         }
 
         // 6. Detect stair tread runs (parallel evenly-spaced lines)
@@ -1686,13 +1729,13 @@ public static class DeterministicPlanDetector
         return comps;
     }
 
-    private static CandidateWall? FindNearestHostWall(List<CandidateWall> walls, Point2D pt, string orientation, double maxDistFt)
+    private static CandidateWall? FindNearestHostWall(List<CandidateWall> walls, Point2D pt, string? orientation, double maxDistFt)
     {
         CandidateWall? best = null;
         double bestD = double.MaxValue;
         foreach (var wl in walls)
         {
-            if (wl.Orientation != orientation) continue;
+            if (!string.IsNullOrEmpty(orientation) && wl.Orientation != orientation) continue;
             double d = PointToSegmentDist(pt, wl.StartFt, wl.EndFt);
             if (d <= maxDistFt && d < bestD) { bestD = d; best = wl; }
         }
@@ -1964,6 +2007,213 @@ public static class DeterministicPlanDetector
         int n = 0;
         for (int i = 0; i < arr.Length; i++) if (arr[i]) n++;
         return n;
+    }
+
+    private static List<CandidateOpening> DetectThinLineOpenings(
+        RgbImage image,
+        bool[] inkMask,
+        int w,
+        int h,
+        List<CandidateWall> walls,
+        List<CandidateColumn> cols,
+        IReadOnlyList<OcrToken>? rawOcrTokens,
+        PlanTransform transform,
+        DetectorOptions opt,
+        List<string> diag)
+    {
+        var added = new List<CandidateOpening>();
+        var extWalls = walls.Where(wl => wl.SuggestedKind == "external").ToList();
+        double ppf = transform.PixelsPerFoot;
+        int wnIdx = 1, drIdx = 1;
+
+        void TryAddWindow(Point2D tagCenterFt, string sourceDesc, double widthIn = 48.0)
+        {
+            CandidateWall? bestWall = null;
+            double bestDist = double.MaxValue;
+            Point2D bestProj = tagCenterFt;
+            foreach (var ew in extWalls)
+            {
+                double len = Dist(ew.StartFt, ew.EndFt);
+                if (len < widthIn / 12.0 + 1.0) continue;
+                var proj = ProjectOntoSegment(tagCenterFt, ew.StartFt, ew.EndFt);
+                double d = Dist(tagCenterFt, proj);
+                if (d >= 0.45 && d <= 5.5 && d < bestDist)
+                {
+                    bestDist = d;
+                    bestWall = ew;
+                    bestProj = proj;
+                }
+            }
+            if (bestWall is null) return;
+            // Clamp away from wall ends & columns (>= 0.90 ft jamb clearance)
+            double margin = (widthIn / 24.0) + 0.6;
+            double dStart = Dist(bestProj, bestWall.StartFt);
+            double dEnd = Dist(bestProj, bestWall.EndFt);
+            if (dStart < margin || dEnd < margin) return;
+            if (cols.Any(c => Dist(c.CenterFt, bestProj) < (widthIn / 24.0) + (c.WidthIn / 24.0) + 0.75)) return;
+            if (added.Any(o => o.Kind == "window" && Dist(o.CenterFt, bestProj) < 2.5)) return;
+
+            var px = transform.WorldToImage(bestProj.X, bestProj.Y);
+            int halfSpanPx = Math.Max(8, (int)Math.Round((widthIn / 24.0) * ppf));
+            bool isH = bestWall.Orientation == "H";
+            var pb = new PixelBounds(
+                (int)px.X - (isH ? halfSpanPx : 6),
+                (int)px.Y - (isH ? 6 : halfSpanPx),
+                (int)px.X + (isH ? halfSpanPx : 6),
+                (int)px.Y + (isH ? 6 : halfSpanPx));
+            added.Add(new CandidateOpening(
+                $"CV-WN-{wnIdx++:00}", "window", bestWall.CandidateId,
+                RoundPt(bestProj), widthIn, 0.88, pb, false, sourceDesc));
+        }
+
+        // (1a) Window markers from OCR tokens (e.g. "46", "W1", "WIN2") adjacent to W1 exterior walls
+        if (rawOcrTokens is not null)
+        {
+            foreach (var tok in rawOcrTokens)
+            {
+                var txt = (tok.Text ?? "").Trim();
+                if (!System.Text.RegularExpressions.Regex.IsMatch(txt, @"^(?:46|W\d{1,2}|WIN\d{0,2})$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    continue;
+                double cx = (tok.PxBounds.MinX + tok.PxBounds.MaxX) * 0.5;
+                double cy = (tok.PxBounds.MinY + tok.PxBounds.MaxY) * 0.5;
+                var ptFt = transform.ImageToWorld(cx + opt.TileOffsetXPx, cy + opt.TileOffsetYPx);
+                TryAddWindow(ptFt, $"OCR window mark '{txt}' px=({cx:0},{cy:0})");
+            }
+        }
+
+        // (1b) Compact dark-outlined hollow marker blobs outside exterior walls (catches hex/diamond tags missed by OCR)
+        var tagComps = ExtractInkComponents(inkMask, w, h, minArea: 28, maxArea: 650);
+        foreach (var tb in tagComps)
+        {
+            int bw = tb.MaxX - tb.MinX + 1, bh = tb.MaxY - tb.MinY + 1;
+            if (bw < 14 || bw > 54 || bh < 12 || bh > 48) continue;
+            double aspect = (double)bw / bh;
+            if (aspect < 0.65 || aspect > 2.2) continue;
+            double cx = (tb.MinX + tb.MaxX) * 0.5;
+            double cy = (tb.MinY + tb.MaxY) * 0.5;
+            var ptFt = transform.ImageToWorld(cx + opt.TileOffsetXPx, cy + opt.TileOffsetYPx);
+            TryAddWindow(ptFt, $"Hollow exterior tag blob px=({tb.MinX}..{tb.MaxX},{tb.MinY}..{tb.MaxY})");
+        }
+
+        // (2) Door openings: neutral/white break along W1/W2 wall bands flanked by solid dark wall edges
+        int minGapPx = Math.Max(22, (int)Math.Round(2.1 * ppf));
+        int maxGapPx = Math.Max(minGapPx + 12, (int)Math.Round(4.6 * ppf));
+        foreach (var wl in walls)
+        {
+            double lenFt = Dist(wl.StartFt, wl.EndFt);
+            if (lenFt < 4.5) continue;
+            bool isH = wl.Orientation == "H";
+            var sp = transform.WorldToImage(wl.StartFt.X, wl.StartFt.Y);
+            var ep = transform.WorldToImage(wl.EndFt.X, wl.EndFt.Y);
+            int p0 = Math.Clamp((int)Math.Round(Math.Min(isH ? sp.X : sp.Y, isH ? ep.X : ep.Y)) + 10, 4, (isH ? w : h) - 5);
+            int p1 = Math.Clamp((int)Math.Round(Math.Max(isH ? sp.X : sp.Y, isH ? ep.X : ep.Y)) - 10, 4, (isH ? w : h) - 5);
+            int qCenter = (int)Math.Round(isH ? (sp.Y + ep.Y) * 0.5 : (sp.X + ep.X) * 0.5);
+            int probeHalf = Math.Clamp((int)Math.Round(0.45 * ppf), 4, 9);
+            if (p1 - p0 < minGapPx + 12) continue;
+
+            int gapStart = -1;
+            for (int p = p0; p <= p1; p++)
+            {
+                bool hasWallDark = false;
+                for (int dq = -probeHalf; dq <= probeHalf; dq++)
+                {
+                    int q = qCenter + dq;
+                    if (q < 0 || q >= (isH ? h : w)) continue;
+                    int x = isH ? p : q;
+                    int y = isH ? q : p;
+                    var (r, g, b) = image.GetPixel(x, y);
+                    int lum = (r + g + b) / 3;
+                    int chroma = Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b));
+                    if (lum <= 145 && chroma <= 38)
+                    {
+                        hasWallDark = true;
+                        break;
+                    }
+                }
+                if (!hasWallDark)
+                {
+                    if (gapStart < 0) gapStart = p;
+                }
+                else
+                {
+                    if (gapStart >= 0)
+                    {
+                        int gapLen = p - gapStart;
+                        if (gapLen >= minGapPx && gapLen <= maxGapPx)
+                        {
+                            double pMid = (gapStart + p - 1) * 0.5;
+                            var ptFt = transform.ImageToWorld(
+                                (isH ? pMid : qCenter) + opt.TileOffsetXPx,
+                                (isH ? qCenter : pMid) + opt.TileOffsetYPx);
+                            double widthIn = Math.Clamp(Math.Round((gapLen / ppf) * 12.0), 30.0, 42.0);
+                            if (Dist(ptFt, wl.StartFt) >= 1.8 && Dist(ptFt, wl.EndFt) >= 1.8
+                                && !cols.Any(c => Dist(c.CenterFt, ptFt) < (widthIn / 24.0) + (c.WidthIn / 24.0) + 0.75)
+                                && !added.Any(o => Dist(o.CenterFt, ptFt) < 2.6))
+                            {
+                                var pb = isH
+                                    ? new PixelBounds(gapStart, qCenter - 6, p - 1, qCenter + 6)
+                                    : new PixelBounds(qCenter - 6, gapStart, qCenter + 6, p - 1);
+                                added.Add(new CandidateOpening(
+                                    $"CV-DR-{drIdx++:00}", "door", wl.CandidateId,
+                                    RoundPt(ptFt), widthIn, 0.85, pb, false,
+                                    $"Thin-line wall break span={gapLen}px on {wl.CandidateId}"));
+                            }
+                        }
+                        gapStart = -1;
+                    }
+                }
+            }
+        }
+
+        diag.Add($"Thin-line openings detected: windows={added.Count(x => x.Kind == "window")}, doors={added.Count(x => x.Kind == "door")}");
+        return added;
+    }
+
+    private static List<PixelBounds> ExtractInkComponents(bool[] inkMask, int w, int h, int minArea, int maxArea)
+    {
+        var visited = new bool[w * h];
+        var comps = new List<PixelBounds>();
+        var q = new Queue<int>();
+        for (int y = 2; y < h - 2; y++)
+        {
+            for (int x = 2; x < w - 2; x++)
+            {
+                int i0 = y * w + x;
+                if (!inkMask[i0] || visited[i0]) continue;
+                visited[i0] = true;
+                q.Enqueue(i0);
+                int minX = x, maxX = x, minY = y, maxY = y, area = 0;
+                while (q.Count > 0)
+                {
+                    int cur = q.Dequeue();
+                    area++;
+                    int cx = cur % w, cy = cur / w;
+                    if (cx < minX) minX = cx;
+                    if (cx > maxX) maxX = cx;
+                    if (cy < minY) minY = cy;
+                    if (cy > maxY) maxY = cy;
+                    if (area <= maxArea)
+                    {
+                        if (cx > 0 && inkMask[cur - 1] && !visited[cur - 1]) { visited[cur - 1] = true; q.Enqueue(cur - 1); }
+                        if (cx + 1 < w && inkMask[cur + 1] && !visited[cur + 1]) { visited[cur + 1] = true; q.Enqueue(cur + 1); }
+                        if (cy > 0 && inkMask[cur - w] && !visited[cur - w]) { visited[cur - w] = true; q.Enqueue(cur - w); }
+                        if (cy + 1 < h && inkMask[cur + w] && !visited[cur + w]) { visited[cur + w] = true; q.Enqueue(cur + w); }
+                    }
+                }
+                if (area >= minArea && area <= maxArea)
+                    comps.Add(new PixelBounds(minX, minY, maxX, maxY));
+            }
+        }
+        return comps;
+    }
+
+    private static Point2D ProjectOntoSegment(Point2D p, Point2D a, Point2D b)
+    {
+        double vx = b.X - a.X, vy = b.Y - a.Y;
+        double len2 = vx * vx + vy * vy;
+        if (len2 <= 1e-9) return a;
+        double t = Math.Clamp(((p.X - a.X) * vx + (p.Y - a.Y) * vy) / len2, 0.0, 1.0);
+        return new Point2D(a.X + t * vx, a.Y + t * vy);
     }
 
     private static double Dist(Point2D a, Point2D b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));

@@ -90,6 +90,20 @@ public sealed class RevitBridgeClient(EnvConfig env, HttpClient? httpClient = nu
 
         if (!resp.IsSuccessStatusCode)
         {
+            try
+            {
+                var parsedErr = JsonSerializer.Deserialize<BridgeBuildResponse>(body, JsonDefaults.Options);
+                if (parsedErr is not null && parsedErr.Errors.Count > 0)
+                {
+                    return new BridgeBuildResponse(
+                        false,
+                        string.IsNullOrWhiteSpace(parsedErr.JobId) ? job.JobId : parsedErr.JobId,
+                        parsedErr.Outcomes ?? [],
+                        parsedErr.Errors,
+                        body);
+                }
+            }
+            catch { }
             return new BridgeBuildResponse(
                 false,
                 job.JobId,

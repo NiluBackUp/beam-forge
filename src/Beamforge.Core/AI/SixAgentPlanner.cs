@@ -18,7 +18,7 @@ public static class SixAgentIds
 
     public static readonly string[] LockedBuildPhaseOrder =
     [
-        "grids", "levels", "foundations", "columns", "beams", "walls", "openings", "rooms", "mep", "documentation"
+        "foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "rooms", "mep", "documentation"
     ];
 }
 

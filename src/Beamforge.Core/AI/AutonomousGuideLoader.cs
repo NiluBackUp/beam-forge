@@ -119,6 +119,10 @@ public sealed class AutonomousGuideLoader
         bool isUpper = floor.LevelElevationFt > Summary.UpperFloorZeroFootingsElevationFt;
         var extThicknesses = new List<double>();
         var intThicknesses = new List<double>();
+        var wallIds = new HashSet<string>(
+            elements.Where(e => string.Equals(e.Category, "wall", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Id))
+                    .Select(e => e.Id!),
+            StringComparer.OrdinalIgnoreCase);
         var colCenters = new List<(string Id, Point2D Center, double HalfFt)>();
         var openings = new List<(string Id, Point2D Center, double WidthFt)>();
 
@@ -163,9 +167,20 @@ public sealed class AutonomousGuideLoader
                 }
             }
 
-            // 4. Collect openings for jamb clearance check
+            // 4. Collect openings for jamb clearance & host-wall existence check
             if (cat is "door" or "window" or "opening")
             {
+                var hostId = geom?["hostWallBfId"]?.GetValue<string>()?.Trim();
+                if (wallIds.Count > 0 && (string.IsNullOrWhiteSpace(hostId) || !wallIds.Contains(hostId)))
+                {
+                    issues.Add(new PhaseValidationIssue(
+                        "UNHOSTED_OPENING",
+                        "error",
+                        el.Id,
+                        string.IsNullOrWhiteSpace(hostId)
+                            ? $"Opening '{el.Id}' ({cat}) is missing hostWallBfId."
+                            : $"Opening '{el.Id}' ({cat}) references missing host wall '{hostId}'."));
+                }
                 var c = ReadPt(geom?["centerFt"]);
                 if (c is not null)
                 {

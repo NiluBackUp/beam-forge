@@ -47,9 +47,9 @@ public static partial class AutoGridCalibrator
         // 3. Detect horizontal gridline peaks to anchor originY cleanly
         var (hPeaks, _, _) = FindDominantAxisPeaks(image, isVertical: false);
 
-        // Anchor origin at first vertical peak of the dominant repeating series
+        // Anchor originX at start of vertical bay series; anchor originY on horizontal grid series matching vBayPx (skipping floating dim lines)
         double originX = FindSeriesStart(vPeaks, vBayPx);
-        double originY = hPeaks.Count > 0 ? hPeaks[0] : image.Height * 0.2;
+        double originY = FindHorizontalGridOrigin(hPeaks, vBayPx, image.Height);
         double ppf = Math.Round(vBayPx / bayFeet, 4);
 
         if (ppf < 2.0 || ppf > 120.0)
@@ -207,6 +207,22 @@ public static partial class AutoGridCalibrator
                 return peaks[i];
         }
         return peaks.Count > 0 ? peaks[0] : 0;
+    }
+
+    private static double FindHorizontalGridOrigin(List<int> hPeaks, double vBayPx, int imageHeight)
+    {
+        if (hPeaks.Count == 0) return imageHeight * 0.2;
+        double tol = Math.Max(8, vBayPx * 0.09);
+        for (int i = 0; i < hPeaks.Count - 1; i++)
+        {
+            for (int j = i + 1; j < hPeaks.Count; j++)
+            {
+                double d = hPeaks[j] - hPeaks[i];
+                if (Math.Abs(d - vBayPx) <= tol || Math.Abs(d - 2.0 * vBayPx) <= tol * 1.5)
+                    return hPeaks[i];
+            }
+        }
+        return hPeaks[0];
     }
 
     private static AutoCalibrationResult Fail(string reason) =>

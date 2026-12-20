@@ -1542,6 +1542,114 @@ public static class BeamforgeServer
             return Results.Ok(res);
         });
 
+        // --- Autonomous Grid Calibration endpoint (used by Start Auto Run before /extract) ---
+        api.MapPost("/floors/{floorId}/auto-calibrate", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { ok = false, calibrated = false, error = "Floor not found." });
+
+            var existing = ctx.Repo.GetFloorCalibration(floorId);
+            if (existing is not null && existing.Confirmed && existing.PixelsPerFoot > 0)
+            {
+                return Results.Ok(new
+                {
+                    ok = true,
+                    calibrated = true,
+                    alreadyCalibrated = true,
+                    pixelsPerFoot = existing.PixelsPerFoot,
+                    originXPx = existing.OriginXPx,
+                    originYPx = existing.OriginYPx,
+                    source = existing.Source,
+                    reason = "Existing confirmed calibration reused."
+                });
+            }
+
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            var ocrHint = body?["ocrHint"]?.GetValue<string>() ?? "";
+            var unitHint = body?["unitHint"]?.GetValue<string>();
+
+            var plan = ctx.Repo.ListPlanFilesForFloor(floorId).OrderByDescending(p => p.CreatedAt).FirstOrDefault();
+            if (plan is null)
+                return Results.Ok(new { ok = false, calibrated = false, reason = "No plan file uploaded for this floor yet." });
+
+            var planPath = ctx.Blobs.ResolveFullPath(plan.BlobPath);
+            if (string.IsNullOrWhiteSpace(planPath) || !File.Exists(planPath))
+                return Results.Ok(new { ok = false, calibrated = false, reason = "Plan image blob missing on disk." });
+
+            var scriptPath = ResolvePixelHelperScript(ctx.Env.RootDirectory);
+            if (scriptPath is null)
+                return Results.Ok(new { ok = false, calibrated = false, reason = "Pixel helper script (scripts/plan_pixels_ocr.ps1) not found." });
+
+            var tmpDir = Path.Combine(ctx.Env.DataDir, "tmp-cv", Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                var outPix = Path.Combine(tmpDir, "plan.bfpx");
+                var outOcr = Path.Combine(tmpDir, "ocr.json");
+                var psi = new System.Diagnostics.ProcessStartInfo("powershell",
+                    $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -ImagePath \"{planPath}\" -OutPixels \"{outPix}\" -OutOcrJson \"{outOcr}\"")
+                { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                using var proc = System.Diagnostics.Process.Start(psi)!;
+                var tOut = proc.StandardOutput.ReadToEndAsync(ct);
+                var tErr = proc.StandardError.ReadToEndAsync(ct);
+                await proc.WaitForExitAsync(ct);
+                await Task.WhenAll(tOut, tErr);
+
+                if (proc.ExitCode != 0 || !File.Exists(outPix))
+                    return Results.Ok(new { ok = false, calibrated = false, reason = $"Pixel helper exited {proc.ExitCode}." });
+
+                var rgb = RgbImage.LoadBfpx(outPix);
+                var combinedOcr = ocrHint;
+                if (File.Exists(outOcr))
+                {
+                    try
+                    {
+                        var arr = JsonNode.Parse(await File.ReadAllTextAsync(outOcr, ct)) as JsonArray;
+                        if (arr is not null)
+                            combinedOcr += " " + string.Join(" ", arr.OfType<JsonObject>().Select(o => o["text"]?.GetValue<string>() ?? ""));
+                    }
+                    catch { }
+                }
+
+                var autoCal = AutoGridCalibrator.TryCalibrate(rgb, combinedOcr, unitHint);
+                if (!autoCal.Ok)
+                    return Results.Ok(new { ok = false, calibrated = false, reason = autoCal.Reason });
+
+                ctx.Repo.SaveFloorCalibration(new FloorCalibrationRecord
+                {
+                    FloorId = floor.Id,
+                    PixelsPerFoot = autoCal.PixelsPerFoot,
+                    OriginXPx = autoCal.OriginXPx,
+                    OriginYPx = autoCal.OriginYPx,
+                    ImageWPx = rgb.Width,
+                    ImageHPx = rgb.Height,
+                    RotationDeg = 0,
+                    CalibrationPointsJson = "[]",
+                    Source = autoCal.Source,
+                    Confirmed = true
+                });
+
+                return Results.Ok(new
+                {
+                    ok = true,
+                    calibrated = true,
+                    alreadyCalibrated = false,
+                    pixelsPerFoot = autoCal.PixelsPerFoot,
+                    originXPx = autoCal.OriginXPx,
+                    originYPx = autoCal.OriginYPx,
+                    source = autoCal.Source,
+                    reason = autoCal.Reason
+                });
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDir, true); } catch { }
+            }
+        });
+
         // --- Auto-Run UI v2 Slice 2: Batch Intake & Drawing Register ---
         // --- One-Click Full Auto-Run: approves & serially builds all 0-error calibrated floors from a 6-agent run ---
         api.MapPost("/autorun/build-detected-floors", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
@@ -1607,25 +1715,23 @@ public static class BeamforgeServer
 
                 var job = BuildJobFromElements("build_floor", floor, allElems, project.TemplateName, ctx, project);
                 job.TransactionOrder = [.. SixAgentIds.LockedBuildPhaseOrder];
-                var buildRes = await ctx.Bridge.SendJobAsync(job, ct);
-                if (!buildRes.Ok)
+                BridgeBuildResponse buildRes;
+                try
                 {
-                    allOk = false; stopReason = buildRes.Errors.FirstOrDefault()?.Message ?? $"Revit build failed on '{floor.Name}'.";
+                    buildRes = await ctx.Bridge.SendJobAsync(job, ct);
+                }
+                catch (Exception ex)
+                {
+                    allOk = false;
+                    stopReason = $"Revit bridge error on '{floor.Name}': {ex.Message}";
                     results.Add(new { floorId = fid, floorName = floor.Name, ok = false, error = stopReason, run = snap });
                     break;
                 }
-
-                int newCnt = 0;
-                var verifiedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Persist any elements that DID get placed in Revit even if a later item errored
                 foreach (var oc in buildRes.Outcomes)
                 {
-                    var st = (oc.Status ?? "").ToLowerInvariant();
-                    if (st is "built" or "created" or "updated" or "skipped" or "existing")
+                    if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId))
                     {
-                        if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId) && !alreadyBuilt.Contains(oc.BfId) && st is "built" or "created")
-                            newCnt++;
-                        if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId))
-                            verifiedIds.Add(oc.BfId);
                         var exEl = allElems.FirstOrDefault(e => e.Id.Equals(oc.BfId, StringComparison.OrdinalIgnoreCase));
                         if (exEl is not null)
                         {
@@ -1634,6 +1740,29 @@ public static class BeamforgeServer
                             exEl.Status = "built";
                             ctx.Repo.UpsertElement(exEl);
                         }
+                    }
+                }
+                if (!buildRes.Ok)
+                {
+                    allOk = false;
+                    stopReason = buildRes.Errors.Count > 0
+                        ? string.Join("; ", buildRes.Errors.Take(3).Select(e => string.IsNullOrWhiteSpace(e.BfId) ? e.Message : $"{e.BfId}: {e.Message}"))
+                        : $"Revit build failed on '{floor.Name}'.";
+                    results.Add(new { floorId = fid, floorName = floor.Name, ok = false, error = stopReason, errors = buildRes.Errors, run = snap });
+                    break;
+                }
+
+                int newCnt = 0;
+                var verifiedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var oc in buildRes.Outcomes)
+                {
+                    var st = (oc.Status ?? "").ToLowerInvariant();
+                    if (st is "new" or "built" or "created" or "updated" or "skipped" or "existing")
+                    {
+                        if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId) && !alreadyBuilt.Contains(oc.BfId) && st is "new" or "built" or "created")
+                            newCnt++;
+                        if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId))
+                            verifiedIds.Add(oc.BfId);
                     }
                 }
 
@@ -1728,6 +1857,7 @@ public static class BeamforgeServer
 
             var docSetup = ctx.SixAgentStore.GetDocumentationSetup(project.Id);
             int seqIdx = 0;
+            double? refExtMinX = null, refExtMinY = null;
             foreach (var item in buildable)
             {
                 var floorName = string.IsNullOrWhiteSpace(item.SuggestedFloorName)
@@ -1802,7 +1932,39 @@ public static class BeamforgeServer
                                 });
 
                                 var tf = new PlanTransform(ppf, new Point2D(ox, oy), new ImageBoundsPx(rgb.Width, rgb.Height));
-                                var cv = DeterministicPlanDetector.Detect(rgb, tf, floor.Name);
+                                var ocrList = File.Exists(outOcr) ? DeterministicPlanDetector.LoadOcrTokensFromJson(outOcr) : [];
+                                var cv = DeterministicPlanDetector.Detect(rgb, tf, floor.Name, ocrList);
+
+                                // Lock upper floors' North-West W1 envelope flush onto Ground Floor's structural origin (zero multi-floor X/Y overhang)
+                                var extW = cv.Walls.Where(w => w.SuggestedKind == "external").ToList();
+                                if (extW.Count > 0)
+                                {
+                                    double curMinX = extW.Min(w => Math.Min(w.StartFt.X, w.EndFt.X));
+                                    double curMinY = extW.Min(w => Math.Min(w.StartFt.Y, w.EndFt.Y));
+                                    if (seqIdx == 0)
+                                    {
+                                        refExtMinX = curMinX;
+                                        refExtMinY = curMinY;
+                                    }
+                                    else if (refExtMinX.HasValue && refExtMinY.HasValue)
+                                    {
+                                        double dxFt = curMinX - refExtMinX.Value;
+                                        double dyFt = curMinY - refExtMinY.Value;
+                                        if ((Math.Abs(dxFt) > 0.25 && Math.Abs(dxFt) < 20.0) || (Math.Abs(dyFt) > 0.25 && Math.Abs(dyFt) < 20.0))
+                                        {
+                                            ox = Math.Round(ox + dxFt * ppf, 1);
+                                            oy = Math.Round(oy + dyFt * ppf, 1);
+                                            ctx.Repo.SaveFloorCalibration(new FloorCalibrationRecord
+                                            {
+                                                FloorId = floor.Id, PixelsPerFoot = ppf, OriginXPx = ox, OriginYPx = oy,
+                                                ImageWPx = rgb.Width, ImageHPx = rgb.Height, RotationDeg = 0,
+                                                CalibrationPointsJson = "[]", Source = autoCal.Source + "+aligned_l1", Confirmed = true
+                                            });
+                                            tf = new PlanTransform(ppf, new Point2D(ox, oy), new ImageBoundsPx(rgb.Width, rgb.Height));
+                                            cv = DeterministicPlanDetector.Detect(rgb, tf, floor.Name, ocrList);
+                                        }
+                                    }
+                                }
                                 wallCount = cv.Walls.Count;
                                 colCount = cv.Columns.Count;
                                 opCount = cv.Openings.Count;
@@ -2478,14 +2640,15 @@ public static class BeamforgeServer
             if (!buildRes.Ok)
                 return Results.UnprocessableEntity(new { ok = false, error = buildRes.Errors.FirstOrDefault()?.Message ?? "Revit serial build failed.", bridge = buildRes, run = snap });
 
+            // Refresh verified counts STRICTLY from Revit BF_ID read-back outcomes (never planned-only!)
             int newCount = 0;
             var verifiedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var oc in buildRes.Outcomes)
             {
                 var status = (oc.Status ?? "").ToLowerInvariant();
-                if (status is "built" or "created" or "updated" or "skipped" or "existing")
+                if (status is "new" or "built" or "created" or "updated" or "skipped" or "existing")
                 {
-                    if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId) && !alreadyBuilt.Contains(oc.BfId) && status is "built" or "created")
+                    if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId) && !alreadyBuilt.Contains(oc.BfId) && status is "new" or "built" or "created")
                         newCount++;
                     if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId))
                         verifiedIds.Add(oc.BfId);
