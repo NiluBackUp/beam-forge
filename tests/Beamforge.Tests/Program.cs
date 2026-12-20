@@ -81,7 +81,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("29. Online 3-Model AI Orchestrator: .env.local, Free Guardrail, Majority-3, Substitution, Cache & Laya Tie-Only", () => TestAiOrchestratorTeamAsync(rootDir)),
     ("30. Grid & Level Guidelines Spreadsheet Export (Rules-Only Template, Metric/Imperial & Upper Zero Footings)", () => TestGridLevelGuidelinesExportAsync(rootDir)),
     ("31. Shared Parameter Read-Only Binder & BeamPipelineV2 Invariants B1-B7", () => TestSharedParamsAndBeamPipelineV2Async(rootDir)),
-    ("32. Rebuild Verdict Fixes 1-7: Installer Scripts, Flush Concrete/Gypsum, Stray Col Drop, Stair Tag Tx & Real Provider Health", () => TestRebuildVerdictFixesAsync(rootDir))
+    ("32. Rebuild Verdict Fixes 1-7: Installer Scripts, Flush Concrete/Gypsum, Stray Col Drop, Stair Tag Tx & Real Provider Health", () => TestRebuildVerdictFixesAsync(rootDir)),
+    ("33. Tie-Break Routing (Gemini+Groq First, Z.ai 45s Deadline Void), OpenRouter Resolver & CF/SambaNova Text-Features VoteType", () => TestTieBreakRoutingAndSubstitutesAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3422,6 +3423,107 @@ static async Task TestRebuildVerdictFixesAsync(string root)
         try { Directory.Delete(tmp, true); } catch { }
     }
     Console.WriteLine("    [Fixes 1-7] scripts=OK materials=CONC/GYP strayCol+stairTx+stubTrim=OK realHealth=READY/PASS/DEGRADED/DISABLED/OFFLINE");
+}
+
+static async Task TestTieBreakRoutingAndSubstitutesAsync(string root)
+{
+    // 1. OpenRouter probe resolver never sends alias verbatim
+    var srvCs = await File.ReadAllTextAsync(Path.Combine(root, "src", "Beamforge.Backend", "BeamforgeServer.cs"));
+    Assert(srvCs.Contains("ResolveOpenRouterModelAsync"), "POST /ai/providers/probe must resolve OpenRouter alias via ResolveOpenRouterModelAsync");
+
+    // 2. Honest vision vs text-features classification
+    Assert(OpenAiCompatibleFreeProvider.IsTextOnlyModel("sambanova", "gpt-oss-120b"), "gpt-oss-120b must be marked text-features");
+    Assert(OpenAiCompatibleFreeProvider.IsTextOnlyModel("sambanova", "GLM-5.3"), "GLM-5.3 must be marked text-features");
+    Assert(!OpenAiCompatibleFreeProvider.IsTextOnlyModel("sambanova", "gemma-4-31B-it"), "gemma-4-31B-it must be vision");
+    Assert(!OpenAiCompatibleFreeProvider.IsTextOnlyModel("cloudflare", "@cf/mistralai/mistral-small-3.1-24b-instruct"), "mistral-small-3.1 must be vision");
+    Assert(!OpenAiCompatibleFreeProvider.IsTextOnlyModel("groq", "qwen/qwen3.8-27b"), "qwen3.8-27b must be vision");
+
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_tb_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var envFile = Path.Combine(tmp, ".env");
+        await File.WriteAllTextAsync(envFile, $"""
+            BEAMFORGE_DATA_DIR={tmp}
+            AI_ORCHESTRATOR_MODE=majority3
+            AI_VOTE_PROVIDERS=gemini,zai,groq
+            AI_SUBSTITUTE_CHAIN=openrouter,cloudflare,sambanova
+            ZAI_VOTE_DEADLINE_SECONDS=1
+            AI_SUBSTITUTE_DEADLINE_SECONDS=5
+            AI_CLASSIFY_CACHE_ENABLED=true
+            LAYA_ONLY_ON_TIE=true
+            """);
+        var env = new EnvConfig(root, envFile);
+        var cv = new CandidatePlanGeometry("GF", 100, 100, 0, 0, 10,
+            [new CandidateWall("W-01", "H", new Point2D(0, 0), new Point2D(10, 0), 10.0, 10.0, "external", 0.9, new PixelBounds(0, 0, 100, 10), 0.9, "test")],
+            [],
+            [new CandidateOpening("O-01", "door", "W-01", new Point2D(5, 0), 36.0, 0.9, new PixelBounds(40, 0, 20, 10), true, "test")],
+            [], [], []);
+
+        // 3a. Unanimous Gemini+Groq -> SKIPS Z.ai completely!
+        var callsA = new List<string>();
+        var teamUnan = new AiOrchestratorTeam(env, new ProviderUsageTracker(Path.Combine(tmp, "u1")),
+            new LayaDecisionGate("http://127.0.0.1:1"),
+            customClassifier: (prov, _, _, _, _, _, _) =>
+            {
+                lock (callsA) callsA.Add(prov);
+                return Task.FromResult(new SemanticClassificationResult(prov, "m", "rc", [],
+                    [new("W-01", "external", "W1", true, 0.9, "ok")],
+                    [new("O-01", "D1", "entry", 0.9, "ok")], [], [], [], "vision"));
+            });
+        var repA = await teamUnan.ClassifyWithTeamAsync([1, 2, 3], "image/jpeg", cv, "GF-Unan", new JsonObject());
+        Assert(!callsA.Contains("zai"), $"Unanimous Gemini+Groq must SKIP Z.ai, got calls=[{string.Join(",", callsA)}]");
+        Assert(repA.SlotEvents.Any(e => e.SlotProvider == "zai" && e.Status == "skipped-unanimous"),
+            "Expected skipped-unanimous slot event for Z.ai");
+        var repA2 = await teamUnan.ClassifyWithTeamAsync([1, 2, 3], "image/jpeg", cv, "GF-Unan", new JsonObject());
+        Assert(repA2.CacheHit && repA2.TotalLatencyMs == 0 && callsA.Count == 2,
+            "Cache rerun must make 0 additional calls");
+
+        // 3b. Disagreement -> calls Z.ai -> forced 1s deadline timeout-void -> OpenRouter fails 503 -> Cloudflare text-features substitutes & breaks tie!
+        var callsB = new List<string>();
+        var teamSub = new AiOrchestratorTeam(env, new ProviderUsageTracker(Path.Combine(tmp, "u2")),
+            new LayaDecisionGate("http://127.0.0.1:1"),
+            customClassifier: async (prov, _, _, _, _, _, token) =>
+            {
+                lock (callsB) callsB.Add(prov);
+                if (prov == "gemini")
+                    return new SemanticClassificationResult(prov, "m", "rc", [],
+                        [new("W-01", "external", "W1", true, 0.9, "ok")],
+                        [new("O-01", "D1", "entry", 0.9, "ok")], [], [], [], "vision");
+                if (prov == "groq")
+                    return new SemanticClassificationResult(prov, "m", "rc", [],
+                        [new("W-01", "external", "W1", true, 0.9, "ok")],
+                        [new("O-01", "D2", "hall", 0.85, "ok")], [], [], [], "vision");
+                if (prov == "zai")
+                {
+                    await Task.Delay(5000, token); // Exceeds 1s hard deadline -> timeout-void!
+                    throw new InvalidOperationException("should not reach");
+                }
+                if (prov == "openrouter")
+                    throw new HttpRequestException("HTTP 503 upstream unavailable");
+                // Cloudflare substitute breaks the tie honestly as text-features!
+                return new SemanticClassificationResult(prov, "@cf/text", "rc", [],
+                    [new("W-01", "external", "W1", true, 0.88, "ok")],
+                    [new("O-01", "D1", "entry", 0.88, "ok")], [], [], [], "text-features");
+            });
+        var repB = await teamSub.ClassifyWithTeamAsync([4, 5, 6], "image/jpeg", cv, "GF-VoidSub", new JsonObject());
+        Assert(repB.SlotEvents.Any(e => e.SlotProvider == "zai" && e.ActualProvider == "zai" && e.Status == "timeout-void"),
+            "Forced slow Z.ai must record timeout-void");
+        Assert(repB.SlotEvents.Any(e => e.ActualProvider == "openrouter" && e.Status == "failed"),
+            "OpenRouter 503 must be tried before Cloudflare");
+        Assert(repB.SlotEvents.Any(e => e.ActualProvider == "cloudflare" && e.Status == "substituted"),
+            "Cloudflare must substitute in exact order OpenRouter -> Cloudflare -> SambaNova");
+        Assert(repB.SettledOpenings.Single().BfCode == "D1", "Substitute Cloudflare vote must break tie in favor of D1");
+        Assert(repB.ProviderVoteTypes is not null && repB.ProviderVoteTypes["cloudflare"] == "text-features",
+            "Vote report must honestly record cloudflare voteType='text-features'");
+        Assert(repB.ProviderVoteTypes!["gemini"] == "vision",
+            "Vote report must record gemini voteType='vision'");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    Console.WriteLine("    [TieBreakRouting] unanSkipsZai=OK cache0Calls=OK zaiTimeoutVoid->openrouter503->cloudflare(text-features)=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)

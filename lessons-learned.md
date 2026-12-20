@@ -393,3 +393,21 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   2. Never call `tag_element()` after `StairsEditScope.Commit()` without opening a `Transaction`.
   3. Never label an AI provider chip `PASS` solely from `configured=true`; reflect real `Usage` / live probe status (`READY` until verified).
   4. Never allow isolated exterior posts with zero wall contact (`Grid F`) to survive pre-build prep or pass read-back (`disconnectedCount` must equal `0`).
+
+## 28. Tie-Break Routing (`Gemini+Groq` First, `Z.ai` `45s` Void), OpenRouter Resolver & Cloudflare/SambaNova Live Limits (2026-12-20)
+- **Fixes shipped:**
+  1. **OpenRouter probe alias bug:** `POST /api/ai/providers/probe` previously passed `auto-free-vision-structured` verbatim (`HTTP 400`). Wired `AiOrchestratorTeam.ResolveOpenRouterModelAsync()` so probe and live orchestrator resolve identically (`nvidia/nemotron-3.5-super-vl:free`, etc.).
+  2. **Honest `voteType` (`vision` vs `text-features`):** Added `OpenAiCompatibleFreeProvider.IsTextOnlyModel()` and `VoteType` on `SemanticClassificationResult` + `ProviderVoteTypes` on `OrchestratorVoteReport` — text-only models omit `image_url`, classify strictly from locked CV features, and never claim image seen.
+  3. **Routing & anti-retry-storm policy:** Cache-first (`0` calls) → **`gemini` + `groq` parallel first** → **`zai` serial tie-break only** (skipped cleanly with `skipped-unanimous` if primary pair agrees 100%, hard deadline **`45s`**, `timeout-void` / `429-void` discards late reply) → substitutes strictly in order **`openrouter` → `cloudflare` → `sambanova`** (`25s` deadline, **max 1 backoff retry / 2 attempts**).
+  4. **Gemini 3 Flash truncation & SambaNova `402`:** Live run caught `gemini-3-flash-preview` truncating JSON at `max_tokens=4096` (thinking tokens) → bumped Gemini classification `maxTokens` to `8192`. Added `HTTP 402` / `PAYMENT_METHOD_REQUIRED` to `isSessionFatal` so exhausted free-tier accounts session-disable immediately.
+- **Live 6-provider single-shot probe findings (no retry loop, zero keys printed):**
+  - `gemini` (`gemini-3-flash-preview`, `vision`): **`PASS`** (`2,786 ms`).
+  - `groq` (`qwen/qwen3.8-27b`, `vision`): **`PASS`** (`636 ms`).
+  - `zai` (`glm-4.6v-flash`, `vision`): **`DEGRADED`** (`1,615 ms`, transient `HTTP 429` code `1305`).
+  - `openrouter` (`nvidia/nemotron-3.5-super-vl:free`, `vision` resolved!): **`ERROR`** (`940 ms`, Nvidia upstream `HTTP 503`).
+  - `cloudflare`: `@cf/meta/llama-3.2-11b-vision-instruct` returned **`HTTP 403`** (Meta license required); **`@cf/mistralai/mistral-small-3.1-24b-instruct`** passed **`HTTP 200` (`915 ms`) with vision** — updated `EnvConfig.cs` default (user should mirror in `.env.local`).
+  - `sambanova` (`gemma-4-31B-it`, `vision`): first probe passed **`2,408 ms`**, subsequent probe hit **`HTTP 402`** (`balance_units: 0`, `PAYMENT_METHOD_REQUIRED`).
+- **Live Ground Floor routing proof (`vote-report-ground-floor-20261220-130152.json`):**
+  - `groq` `ok 7,024 ms [vision] 25W/17O` · `gemini` `34,590 ms` truncated JSON (now fixed to `8192`) → `openrouter` `HTTP 503` `5,548 ms` (2 attempts max) → `cloudflare` **`timeout-void 24,999 ms`** (exact `25s` cutoff!) → `sambanova` `HTTP 402` `8,868 ms` → `zai` **`429-void 3,011 ms`** (2 attempts max) · **Cache Run 2: `cacheHit=True, latencyMs=0, newApiCalls=0`.**
+- **Note on AppData `.env.local`:** Repo `.env.local` has Cloudflare & SambaNova keys set; `%LOCALAPPDATA%\Beamforge\.env.local` still has both `<EMPTY>` (not edited per instruction).
+- **Rule added:** Always cap free-tier retries at `1` backoff (`2` attempts total), enforce hard per-slot deadlines (`45s` Z.ai / `25s` substitutes), and session-disable `HTTP 402` alongside `401`/`404`/`ZDR`.
