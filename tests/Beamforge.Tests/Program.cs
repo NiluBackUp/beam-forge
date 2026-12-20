@@ -1921,7 +1921,7 @@ static async Task TestExtendExteriorColumnsRuleAsync(string root)
             var afterEls = ctx.Repo.ListElementsForFloor(f2Id);
             Assert(afterEls.Count(e => e.Category == "column") == 16, $"Expected 16 columns on L2 after extending exterior cols, got {afterEls.Count(e => e.Category == "column")}");
             Assert(afterEls.Count(e => e.Category == "window") == 13, "L2 must keep its own 13 windows (never copy L1)");
-            Assert(afterEls.Count(e => e.Category == "door") == 6, "L2 must keep its own 6 doors (never copy L1)");
+            Assert(afterEls.Count(e => e.Category == "door") == 7, "L2 must keep its own 7 doors (incl. Bath2 ensuite L2-DR-07, never copy L1)");
             Assert(afterEls.Count(e => e.Category == "footing") == 0, "L2 must keep 0 footings");
             Console.WriteLine($"    [Extend L1->L2] extended={resNode["extendedExteriorCount"]} alreadyOnL2={resNode["alreadyPresentCount"]} skipped={resNode["skippedLowerColumnIds"]} warnings={resNode["openingClearanceWarnings"]}");
         }
