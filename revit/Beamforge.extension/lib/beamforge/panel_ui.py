@@ -1112,6 +1112,229 @@ def _render_csm_rows(panel, families):
         b.Child = g; panel.Children.Add(b)
 
 
+def _render_agents_rows(panel, agents, can_approve_all_base, val_errors, on_preview, on_approve):
+    panel.Children.Clear()
+    if not agents:
+        tb = TextBlock(); tb.Text = "Confirm Intake page assignment first, then click 'Run Parallel 6-Agent Plan'."
+        tb.Foreground = _hex_brush(_HEX_MUTED); tb.Margin = Thickness(8); panel.Children.Add(tb)
+        return
+    for i, a in enumerate(agents):
+        b = Border()
+        b.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+        b.BorderBrush = _hex_brush("#E0E0E0"); b.BorderThickness = Thickness(0, 0, 0, 1)
+        b.Padding = Thickness(6, 4, 6, 4)
+        g = Grid()
+        for w in (148, 86, 62, 72, 220, 62, 74):
+            cd = ColumnDefinition()
+            cd.Width = GridLength(w, GridUnitType.Pixel) if w != 220 else GridLength(1, GridUnitType.Star)
+            g.ColumnDefinitions.Add(cd)
+
+        aid = str(a.get("agentId") or "")
+        st = str(a.get("status") or "waiting")
+        st_color = "#107C10" if st == "done" else ("#B45309" if st == "needs_user" else ("#B91C1C" if st == "failed" else _HEX_MUTED))
+        planned_txt = "{0}{1}".format(a.get("plannedCount") or 0, " (sht)" if aid == "documentation" else "")
+        ver_txt = str(a.get("verifiedPlacedCount") or 0)
+
+        t_name = TextBlock(); t_name.Text = str(a.get("displayName") or aid); t_name.FontWeight = FontWeights.SemiBold; t_name.FontSize = 10.8; t_name.VerticalAlignment = VerticalAlignment.Center
+        t_st = TextBlock(); t_st.Text = st; t_st.Foreground = _hex_brush(st_color); t_st.FontWeight = FontWeights.SemiBold; t_st.FontSize = 10.5; t_st.VerticalAlignment = VerticalAlignment.Center
+        t_pl = TextBlock(); t_pl.Text = planned_txt; t_pl.FontSize = 10.8; t_pl.VerticalAlignment = VerticalAlignment.Center
+        t_vr = TextBlock(); t_vr.Text = ver_txt; t_vr.FontSize = 10.8; t_vr.FontWeight = FontWeights.SemiBold; t_vr.VerticalAlignment = VerticalAlignment.Center
+        t_nt = TextBlock(); t_nt.Text = str(a.get("note") or ""); t_nt.FontSize = 10.2; t_nt.Foreground = _hex_brush(_HEX_TEXT)
+        t_nt.TextWrapping = TextWrapping.Wrap; t_nt.Margin = Thickness(0, 0, 6, 0); t_nt.VerticalAlignment = VerticalAlignment.Center
+
+        for ci, ctrl in enumerate((t_name, t_st, t_pl, t_vr, t_nt)):
+            Grid.SetColumn(ctrl, ci); g.Children.Add(ctrl)
+
+        b_prev = Button(); b_prev.Content = "Preview"; b_prev.Height = 22; b_prev.FontSize = 10.0; b_prev.Margin = Thickness(0, 0, 4, 0)
+        def _mk_prev(rec):
+            def _h(s, e): on_preview(rec)
+            return _h
+        b_prev.Click += _mk_prev(a)
+        Grid.SetColumn(b_prev, 5); g.Children.Add(b_prev)
+
+        b_app = Button(); b_app.Height = 22; b_app.FontSize = 10.0
+        if aid == "validator":
+            b_app.Content = "Gate"; b_app.IsEnabled = False
+        elif aid == "documentation":
+            b_app.Content = "Phase 2"; b_app.IsEnabled = False
+        elif a.get("approved"):
+            b_app.Content = "Approved"; b_app.IsEnabled = False
+        elif aid == "mep" and not a.get("approvalRequired"):
+            b_app.Content = "Optional"; b_app.IsEnabled = False
+        else:
+            b_app.Content = "Approve"
+            b_app.IsEnabled = bool(can_approve_all_base) and int(val_errors or 0) == 0
+        def _mk_app(agent_id):
+            def _h(s, e): on_approve(agent_id)
+            return _h
+        b_app.Click += _mk_app(aid)
+        Grid.SetColumn(b_app, 6); g.Children.Add(b_app)
+
+        b.Child = g; panel.Children.Add(b)
+
+
+def _build_agents_page(env, state, log_fn, headless):
+    """Builds the classic Revit legacy light 'Agents' (6-agent parallel mode) tab at module scope (IPy 2.7 safe)."""
+    scroll = ScrollViewer(); scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    scroll.Visibility = Visibility.Collapsed
+    root = StackPanel(); root.Margin = Thickness(0, 0, 4, 4); scroll.Content = root
+
+    ag_state = {"snap": None}
+
+    def _btn_a(txt, mr=6):
+        b = Button(); b.Content = txt; b.Height = 24; b.Padding = Thickness(8, 0, 8, 0)
+        b.Margin = Thickness(0, 0, mr, 4); b.FontSize = 11.0
+        return b
+
+    # Top controls
+    gb_top = GroupBox(); gb_top.Header = "6-Agent Parallel Mode (Agents 1-5 Plan in Parallel · Serial Single-Threaded Revit Build)"
+    gb_top.Background = Brushes.White; gb_top.BorderBrush = _hex_brush(_HEX_BORDER); gb_top.Padding = Thickness(6); gb_top.Margin = Thickness(0, 0, 0, 6)
+    sp_top = StackPanel(); gb_top.Content = sp_top
+    bar = StackPanel(); bar.Orientation = Orientation.Horizontal
+    chk_intake_ok = CheckBox(); chk_intake_ok.Content = "Intake page assignment confirmed"; chk_intake_ok.VerticalAlignment = VerticalAlignment.Center
+    chk_intake_ok.Margin = Thickness(0, 0, 10, 4); chk_intake_ok.FontSize = 11.0
+    btn_run_plan = _btn_a("Run 6-Agent Plan")
+    btn_approve_all = _btn_a("Approve All"); btn_approve_all.IsEnabled = False
+    btn_build_serial = _btn_a("Build Serially in Revit"); btn_build_serial.FontWeight = FontWeights.SemiBold; btn_build_serial.IsEnabled = False
+    btn_doc_run = _btn_a("Doc 02 Run (Phase 2 Locked)", mr=0); btn_doc_run.IsEnabled = False
+    for w in (chk_intake_ok, btn_run_plan, btn_approve_all, btn_build_serial, btn_doc_run): bar.Children.Add(w)
+    sp_top.Children.Add(bar)
+
+    lbl_gate = TextBlock(); lbl_gate.FontSize = 10.8; lbl_gate.Foreground = _hex_brush(_HEX_MUTED)
+    lbl_gate.Text = "Confirm Intake assignment -> Plan -> Review agent overlays -> Approve (or Approve All) -> Build Serially. Provider cap: 2 parallel slots."
+    sp_top.Children.Add(lbl_gate)
+    root.Children.Add(gb_top)
+
+    # Agents table
+    gb_tbl = GroupBox(); gb_tbl.Header = "Agent Status & Honest Counters (Planned vs Verified in Revit — Never Mixed)"
+    gb_tbl.Background = Brushes.White; gb_tbl.BorderBrush = _hex_brush(_HEX_BORDER); gb_tbl.Padding = Thickness(6); gb_tbl.Margin = Thickness(0, 0, 0, 6)
+    sp_tbl = StackPanel(); gb_tbl.Content = sp_tbl
+
+    hdr = Border(); hdr.Background = _hex_brush("#EAEAEA"); hdr.Padding = Thickness(6, 3, 6, 3)
+    hg = Grid()
+    for w in (148, 86, 62, 72, 220, 62, 74):
+        cd = ColumnDefinition()
+        cd.Width = GridLength(w, GridUnitType.Pixel) if w != 220 else GridLength(1, GridUnitType.Star)
+        hg.ColumnDefinitions.Add(cd)
+    for ci, ht in enumerate(("Agent", "Status", "Planned", "Verified", "Note / Phase", "Overlay", "Approval")):
+        htb = TextBlock(); htb.Text = ht; htb.FontWeight = FontWeights.SemiBold; htb.FontSize = 10.5
+        Grid.SetColumn(htb, ci); hg.Children.Add(htb)
+    hdr.Child = hg; sp_tbl.Children.Add(hdr)
+
+    rows_panel = StackPanel(); sp_tbl.Children.Add(rows_panel)
+
+    # Footer separate totals
+    ftr = Border(); ftr.Background = _hex_brush("#F4F4F4"); ftr.BorderBrush = _hex_brush("#DCDCDC"); ftr.BorderThickness = Thickness(0, 1, 0, 0)
+    ftr.Padding = Thickness(8, 5, 8, 5); ftr.Margin = Thickness(0, 4, 0, 0)
+    lbl_totals = TextBlock(); lbl_totals.FontSize = 11.0; lbl_totals.FontWeight = FontWeights.SemiBold
+    lbl_totals.Text = "Model Totals — Planned: 0  |  Verified in Revit (BF_ID): 0  |  Disconnected: 0  |  Last Run New: 0  (Doc sheets tracked separately)"
+    ftr.Child = lbl_totals; sp_tbl.Children.Add(ftr)
+    root.Children.Add(gb_tbl)
+
+    # Selected Agent Plan Overlay Preview (Read-only JSON / Documentation 01 Setup)
+    gb_prev = GroupBox(); gb_prev.Header = "Selected Agent Plan Overlay Preview (Read-Only JSON)"
+    gb_prev.Background = Brushes.White; gb_prev.BorderBrush = _hex_brush(_HEX_BORDER); gb_prev.Padding = Thickness(6); gb_prev.Margin = Thickness(0, 0, 0, 6)
+    txt_prev = TextBox(); txt_prev.IsReadOnly = True; txt_prev.Height = 135
+    try:
+        from System.Windows.Media import FontFamily as _WpfFontFamily
+        txt_prev.FontFamily = _WpfFontFamily("Consolas")
+    except Exception:
+        pass
+    txt_prev.FontSize = 10.5; txt_prev.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; txt_prev.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
+    txt_prev.Text = "Click 'Preview' on any agent row to inspect its typed JSON plan or Documentation read-only sheet preview."
+    gb_prev.Content = txt_prev
+    root.Children.Add(gb_prev)
+
+    def _on_preview(rec):
+        raw = str(rec.get("planSummaryJson") or "{}")
+        try:
+            pretty = json.dumps(json.loads(raw), indent=2)
+        except Exception:
+            pretty = raw
+        gb_prev.Header = "Overlay Preview — {0} ({1}, scope={2})".format(rec.get("displayName"), rec.get("status"), rec.get("phaseScope"))
+        txt_prev.Text = pretty
+
+    def _apply_snap(snap):
+        ag_state["snap"] = snap
+        if not snap:
+            _render_agents_rows(rows_panel, [], False, 0, _on_preview, _on_approve_one)
+            btn_approve_all.IsEnabled = False; btn_build_serial.IsEnabled = False
+            return
+        agents = snap.get("agents") or []
+        val_errs = int(snap.get("validatorErrorCount") or 0)
+        can_all = bool(snap.get("canApproveAll")) and val_errs == 0
+        can_bld = bool(snap.get("canBuildSerially")) and val_errs == 0
+        btn_approve_all.IsEnabled = can_all
+        btn_build_serial.IsEnabled = can_bld
+        lbl_gate.Text = str(snap.get("buildLockReason") or "")
+        lbl_gate.Foreground = _hex_brush("#B91C1C" if val_errs > 0 else ("#107C10" if can_bld else _HEX_MUTED))
+        lbl_totals.Text = "Model Totals — Planned: {0}  |  Verified in Revit (BF_ID): {1}  |  Disconnected: {2}  |  Last Run New: {3}  (Doc sheets separate)".format(
+            snap.get("totalPlannedCount") or 0,
+            snap.get("totalVerifiedPlacedCount") or 0,
+            snap.get("disconnectedCount") or 0,
+            snap.get("newElementsLastBuild") or 0,
+        )
+        _render_agents_rows(rows_panel, agents, bool(snap.get("intakeConfirmed")), val_errs, _on_preview, _on_approve_one)
+
+    def _on_approve_one(agent_id):
+        flr_id = state.get("floorId")
+        if not flr_id: return
+        try:
+            snap = _backend_request(env, "POST", "/api/floors/{0}/agents/{1}/approve".format(flr_id, agent_id), {})
+            _apply_snap(snap); log_fn("Approved agent: " + str(agent_id))
+        except Exception as ex:
+            lbl_gate.Text = "Approve blocked: " + str(ex); log_fn("Approve error: " + str(ex))
+
+    def _on_run_plan(s, a):
+        flr_id = state.get("floorId")
+        if not flr_id:
+            lbl_gate.Text = "Select a floor in Manual or Auto Run first."; return
+        if not bool(chk_intake_ok.IsChecked):
+            lbl_gate.Text = "Check 'Intake page assignment confirmed' after confirming Drawing Register first."
+            log_fn("6-Agent Plan blocked: Intake assignment not confirmed."); return
+        try:
+            snap = _backend_request(env, "POST", "/api/floors/{0}/agents/plan".format(flr_id), {"intakeConfirmed": True}, timeout_sec=60)
+            _apply_snap(snap); log_fn("6-Agent parallel plan complete: planned={0}, validatorErrs={1}".format(snap.get("totalPlannedCount"), snap.get("validatorErrorCount")))
+        except Exception as ex:
+            lbl_gate.Text = "6-Agent plan failed: " + str(ex); log_fn("6-Agent plan error: " + str(ex))
+
+    def _on_approve_all(s, a):
+        flr_id = state.get("floorId")
+        if not flr_id: return
+        try:
+            snap = _backend_request(env, "POST", "/api/floors/{0}/agents/approve-all".format(flr_id), {})
+            _apply_snap(snap); log_fn("Approve All succeeded — serial Revit build unlocked.")
+        except Exception as ex:
+            lbl_gate.Text = "Approve All blocked: " + str(ex); log_fn("Approve All error: " + str(ex))
+
+    def _on_build_serial(s, a):
+        flr_id = state.get("floorId")
+        if not flr_id: return
+        if MessageBox.Show("Dispatch merged approved plan SERIALLY to Revit (1 transaction per phase, BF_ID dedup)?",
+                           "Confirm Serial Revit Build", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes:
+            return
+        try:
+            res = _backend_request(env, "POST", "/api/floors/{0}/agents/apply-serial".format(flr_id), {}, timeout_sec=240)
+            _apply_snap(res.get("run"))
+            log_fn("Serial build OK: planned={0}, verifiedPlaced={1}, new={2}, disconnected={3}".format(
+                res.get("plannedCount"), res.get("verifiedPlacedCount"), res.get("newElements"), res.get("disconnectedCount")))
+        except Exception as ex:
+            lbl_gate.Text = "Serial build failed: " + str(ex); log_fn("Serial build error: " + str(ex))
+
+    btn_run_plan.Click += _on_run_plan
+    btn_approve_all.Click += _on_approve_all
+    btn_build_serial.Click += _on_build_serial
+    _apply_snap(None)
+
+    return scroll, {
+        "apply_snapshot": _apply_snap,
+        "btn_approve_all": btn_approve_all,
+        "btn_build_serial": btn_build_serial,
+        "lbl_totals": lbl_totals,
+        "lbl_gate": lbl_gate,
+    }
+
+
 def _render_vg_live_rows(panel, elements, on_pick):
     panel.Children.Clear()
     if not elements:
@@ -1566,11 +1789,12 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
 
     btn_nav_auto = _nav_btn("Auto Run")
     btn_nav_manual = _nav_btn("Manual")
+    btn_nav_agents = _nav_btn("Agents")
     btn_nav_vg = _nav_btn("VG & Sync")
     btn_nav_csm = _nav_btn("CSM Library")
     btn_nav_settings = _nav_btn("Settings")
     btn_nav_exit = _nav_btn("Exit")
-    for nb in (btn_nav_auto, btn_nav_manual, btn_nav_vg, btn_nav_csm, btn_nav_settings, btn_nav_exit):
+    for nb in (btn_nav_auto, btn_nav_manual, btn_nav_agents, btn_nav_vg, btn_nav_csm, btn_nav_settings, btn_nav_exit):
         nav_sp.Children.Add(nb)
     nav_border.Child = nav_sp
     outer.Children.Add(nav_border)
@@ -1729,6 +1953,12 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     pages_host.Children.Add(pg_vg_scroll)
 
     # ============================================================
+    # PAGE 3c — AGENTS (6-Agent Parallel Mode, module-scope IPy 2.7 safe!)
+    # ============================================================
+    pg_ag_scroll, ag_handles = _build_agents_page(env, state, lambda m: _log(m), headless)
+    pages_host.Children.Add(pg_ag_scroll)
+
+    # ============================================================
     # PAGE 4 — SETTINGS (Plain Parameters, Providers, Learning, Advanced collapsed)
     # ============================================================
     pg_st_scroll = ScrollViewer(); pg_st_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; pg_st_scroll.Visibility = Visibility.Collapsed
@@ -1800,10 +2030,11 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         state["activePage"] = pk
         pg_ar_scroll.Visibility = Visibility.Visible if pk == "autorun" else Visibility.Collapsed
         pg_mr_scroll.Visibility = Visibility.Visible if pk == "manual" else Visibility.Collapsed
+        pg_ag_scroll.Visibility = Visibility.Visible if pk == "agents" else Visibility.Collapsed
         pg_vg_scroll.Visibility = Visibility.Visible if pk == "vg" else Visibility.Collapsed
         pg_csm.Visibility = Visibility.Visible if pk == "csm" else Visibility.Collapsed
         pg_st_scroll.Visibility = Visibility.Visible if pk == "settings" else Visibility.Collapsed
-        for k, b in (("autorun", btn_nav_auto), ("manual", btn_nav_manual), ("vg", btn_nav_vg), ("csm", btn_nav_csm), ("settings", btn_nav_settings)):
+        for k, b in (("autorun", btn_nav_auto), ("manual", btn_nav_manual), ("agents", btn_nav_agents), ("vg", btn_nav_vg), ("csm", btn_nav_csm), ("settings", btn_nav_settings)):
             b.FontWeight = FontWeights.Bold if k == pk else FontWeights.Normal
         if pk == "csm" and not headless:
             _refresh_csm("")
@@ -1816,7 +2047,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         built_done = bool(state["builtDone"])
         is_upper = float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or ""))
 
-        btn_nav_auto.IsEnabled = not busy; btn_nav_manual.IsEnabled = not busy; btn_nav_vg.IsEnabled = not busy
+        btn_nav_auto.IsEnabled = not busy; btn_nav_manual.IsEnabled = not busy; btn_nav_agents.IsEnabled = not busy; btn_nav_vg.IsEnabled = not busy
         btn_nav_csm.IsEnabled = not busy; btn_nav_settings.IsEnabled = not busy
         btn_ar_folder.IsEnabled = not busy; btn_ar_pdf.IsEnabled = not busy; btn_ar_files.IsEnabled = not busy
         btn_ar_save.IsEnabled = (not busy) and bool(state.get("autoRunId")) and bool(state.get("regRows"))
@@ -2021,6 +2252,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     # Navigation & Exit
     btn_nav_auto.Click += lambda s, a: _switch_page("autorun")
     btn_nav_manual.Click += lambda s, a: _switch_page("manual")
+    btn_nav_agents.Click += lambda s, a: _switch_page("agents")
     btn_nav_vg.Click += lambda s, a: _switch_page("vg")
     btn_nav_csm.Click += lambda s, a: _switch_page("csm")
     btn_nav_settings.Click += lambda s, a: _switch_page("settings")
@@ -2298,6 +2530,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "set_register_rows": lambda rows: (state.__setitem__("regRows", list(rows)), _refresh_reg_ui()),
         "set_csm_rows": lambda rows, sum_txt: (_render_csm_rows(csm_rows_panel, rows), setattr(lbl_csm_sum, "Text", sum_txt)),
         "vg": vg_handles,
+        "agents": ag_handles,
         "apply_autorun_snapshot": _apply_ar_snap, "lbl_top_proj": lbl_top_proj, "health_lbl": health_lbl, "lbl_team_line": lbl_team_line,
     }
     if return_handles: return win, handles
