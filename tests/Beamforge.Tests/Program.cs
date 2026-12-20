@@ -80,7 +80,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("28. Extend ONLY Exterior L1 Columns Upward (Skip Internal Pier/Canopy & Keep L2 Openings)", () => TestExtendExteriorColumnsRuleAsync(rootDir)),
     ("29. Online 3-Model AI Orchestrator: .env.local, Free Guardrail, Majority-3, Substitution, Cache & Laya Tie-Only", () => TestAiOrchestratorTeamAsync(rootDir)),
     ("30. Grid & Level Guidelines Spreadsheet Export (Rules-Only Template, Metric/Imperial & Upper Zero Footings)", () => TestGridLevelGuidelinesExportAsync(rootDir)),
-    ("31. Shared Parameter Read-Only Binder & BeamPipelineV2 Invariants B1-B7", () => TestSharedParamsAndBeamPipelineV2Async(rootDir))
+    ("31. Shared Parameter Read-Only Binder & BeamPipelineV2 Invariants B1-B7", () => TestSharedParamsAndBeamPipelineV2Async(rootDir)),
+    ("32. Rebuild Verdict Fixes 1-7: Installer Scripts, Flush Concrete/Gypsum, Stray Col Drop, Stair Tag Tx & Real Provider Health", () => TestRebuildVerdictFixesAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3343,6 +3344,84 @@ static Task TestSharedParamsAndBeamPipelineV2Async(string root)
 
     Console.WriteLine($"    [BeamV2] keptCols={res.KeptColumns.Count} droppedCols={res.DroppedColumnIds.Count} beams={res.Beams.Count} decisions={res.Decisions.Count} stack=({res.BeamTopOffsetFt}, {res.WallTopOffsetFt})");
     return Task.CompletedTask;
+}
+
+static async Task TestRebuildVerdictFixesAsync(string root)
+{
+    // Fix 1: Installer & build-release ship scripts/plan_pixels_ocr.ps1 + server helper
+    var buildPs1 = await File.ReadAllTextAsync(Path.Combine(root, "scripts", "build-release.ps1"));
+    var instCs = await File.ReadAllTextAsync(Path.Combine(root, "src", "Beamforge.Installer", "InstallerEngine.cs"));
+    var srvCs = await File.ReadAllTextAsync(Path.Combine(root, "src", "Beamforge.Backend", "BeamforgeServer.cs"));
+    Assert(buildPs1.Contains("\"scripts\""), "build-release.ps1 must copy scripts/ folder");
+    Assert(instCs.Contains("\"scripts\""), "InstallerEngine.cs must copy scripts/ folder (plan_pixels_ocr.ps1)");
+    Assert(srvCs.Contains("ResolvePixelHelperScript"), "BeamforgeServer.cs must resolve plan_pixels_ocr.ps1 across dev & installed dirs");
+    Assert(File.Exists(Path.Combine(root, "scripts", "plan_pixels_ocr.ps1")), "scripts/plan_pixels_ocr.ps1 missing");
+
+    // Fixes 2, 5, 6: parameters.structure.json locks plinth wall base, column stub trim, smooth concrete ext & gypsum int
+    var sp = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(root, "config", "parameters.structure.json")))!;
+    Assert(sp["walls"]!["wallBaseToPlinth"]!.GetValue<bool>() == true, "walls.wallBaseToPlinth must default true");
+    Assert(sp["walls"]!["exteriorMaterial"]!.GetValue<string>() == "concrete-smooth", "walls.exteriorMaterial must be concrete-smooth");
+    Assert(sp["walls"]!["interiorMaterial"]!.GetValue<string>() == "gypsum", "walls.interiorMaterial must be gypsum");
+    Assert(sp["walls"]!["allowBrick"]!.GetValue<bool>() == false, "walls.allowBrick must default false");
+    Assert(sp["columns"]!["trimTopFloorColumnsToBeamTop"]!.GetValue<bool>() == true, "columns.trimTopFloorColumnsToBeamTop must default true");
+    Assert(sp["slabs"]!["addRoofSlab"]!.GetValue<bool>() == false, "slabs.addRoofSlab must default false");
+
+    // Fixes 2, 3, 4, 5, 6: builder.py & panel_ui.py contain required fixes
+    var builderPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "builder.py"));
+    Assert(builderPy.Contains("def filter_stray_exterior_columns"), "builder.py missing filter_stray_exterior_columns");
+    Assert(builderPy.Contains("def find_disconnected_elements"), "builder.py missing find_disconnected_elements");
+    Assert(builderPy.Contains("def build_closed_slab_polygon"), "builder.py missing build_closed_slab_polygon");
+    Assert(builderPy.Contains("Beamforge Tag Stair:"), "builder.py must tag stairs inside an explicit Transaction AFTER scope.Commit()");
+    Assert(builderPy.Contains("trimTopFloorColumnsToBeamTop"), "builder.py must support trimming top-floor column stubs to beam top");
+    Assert(builderPy.Contains("_apply_clean_single_layer_wall"), "builder.py must apply clean smooth concrete / gypsum wall materials");
+
+    var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+    Assert(panelPy.Contains("disconnected={4}"), "panel_ui.py READ-BACK COMPARE must print disconnected count");
+    Assert(panelPy.Contains("healthStatus"), "panel_ui.py team chips must use real backend healthStatus, not static configured");
+
+    // Fix 7: Real provider health transitions (READY -> PASS -> DEGRADED -> DISABLED, never static configured->PASS)
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_hp_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        GEMINI_API_KEY=dummy-gem-key-for-health-test
+        ZAI_API_KEY=dummy-zai-key-for-health-test
+        GROQ_API_KEY=dummy-groq-key-for-health-test
+        OPENROUTER_API_KEY=dummy-or-key-for-health-test
+        """);
+    using var ctx = new BeamforgeAppContext(root, envPath);
+    var memServer = new InMemoryTestServer();
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+    await app.StartAsync();
+    try
+    {
+        using var client = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8794") };
+        var p0 = JsonNode.Parse(await (await client.GetAsync("/api/ai/providers")).Content.ReadAsStringAsync())!["providers"]!.AsArray();
+        var gem0 = p0.First(p => p!["name"]!.GetValue<string>() == "gemini")!;
+        Assert(gem0["healthStatus"]!.GetValue<string>() == "READY", $"Expected READY before any probe, got {gem0["healthStatus"]}");
+
+        ctx.Orchestrator.Usage.Record("gemini", ok: true, latencyMs: 420);
+        ctx.Orchestrator.Usage.Record("zai", ok: false, latencyMs: 900, is429: true, lastError: "1305 overloaded");
+        ctx.Orchestrator.Usage.Record("openrouter", ok: false, latencyMs: 600, isDisabled: true, lastError: "ZDR 404");
+
+        var p1 = JsonNode.Parse(await (await client.GetAsync("/api/ai/providers")).Content.ReadAsStringAsync())!["providers"]!.AsArray();
+        Assert(p1.First(p => p!["name"]!.GetValue<string>() == "gemini")!["healthStatus"]!.GetValue<string>() == "PASS", "gemini must show PASS after ok record");
+        Assert(p1.First(p => p!["name"]!.GetValue<string>() == "zai")!["healthStatus"]!.GetValue<string>() == "DEGRADED", "zai must show DEGRADED after 429 record");
+        Assert(p1.First(p => p!["name"]!.GetValue<string>() == "openrouter")!["healthStatus"]!.GetValue<string>() == "DISABLED", "openrouter must show DISABLED after ZDR record");
+        Assert(p1.First(p => p!["name"]!.GetValue<string>() == "groq")!["healthStatus"]!.GetValue<string>() == "READY", "unprobed configured groq must show READY, not fake PASS");
+        Assert(p1.First(p => p!["name"]!.GetValue<string>() == "cloudflare")!["healthStatus"]!.GetValue<string>() == "OFFLINE", "unconfigured cloudflare must show OFFLINE");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    Console.WriteLine("    [Fixes 1-7] scripts=OK materials=CONC/GYP strayCol+stairTx+stubTrim=OK realHealth=READY/PASS/DEGRADED/DISABLED/OFFLINE");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)
