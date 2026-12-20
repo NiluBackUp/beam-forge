@@ -276,7 +276,9 @@ public static class BeamforgeServer
                     return Results.BadRequest(new { error = "No plan file uploaded." });
 
                 fileName = file.FileName;
-                mimeType = string.IsNullOrWhiteSpace(file.ContentType) ? GuessMime(fileName) : file.ContentType;
+                mimeType = (string.IsNullOrWhiteSpace(file.ContentType) || file.ContentType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+                    ? GuessMime(fileName)
+                    : file.ContentType;
                 using var ms = new MemoryStream();
                 await file.CopyToAsync(ms, ct);
                 bytes = ms.ToArray();
@@ -505,11 +507,19 @@ public static class BeamforgeServer
                 });
             }
 
-            ctx.Progress.Advance(floor.Id, "Running Gemini 3-Pass AI Extraction & Verification...", 45);
-            var bundle = await ctx.Pipeline.RunThreePassVerificationAsync(plan, fileBytes, floor, project, ct);
-            ctx.Progress.Complete(floor.Id, $"3-pass verification complete ({bundle.Extraction.Walls.Count} walls, {bundle.Extraction.Columns.Count} columns, {bundle.Extraction.Openings.Count} openings).", bundle.HasBlockingErrors ? "warnings" : "ready");
-            var elements = ctx.Repo.ListElementsForFloor(floor.Id);
-            return Results.Ok(new { verification = bundle, elements });
+            try
+            {
+                ctx.Progress.Advance(floor.Id, "Running Gemini 3-Pass AI Extraction & Verification...", 45);
+                var bundle = await ctx.Pipeline.RunThreePassVerificationAsync(plan, fileBytes, floor, project, ct);
+                ctx.Progress.Complete(floor.Id, $"3-pass verification complete ({bundle.Extraction.Walls.Count} walls, {bundle.Extraction.Columns.Count} columns, {bundle.Extraction.Openings.Count} openings).", bundle.HasBlockingErrors ? "warnings" : "ready");
+                var elements = ctx.Repo.ListElementsForFloor(floor.Id);
+                return Results.Ok(new { verification = bundle, elements });
+            }
+            catch (Exception ex)
+            {
+                ctx.Progress.Complete(floor.Id, $"Extraction failed: {ex.Message}", "failed-with-reason");
+                return Results.Json(new { error = ex.Message }, statusCode: 502);
+            }
         });
 
         api.MapGet("/floors/{floorId}/extractions", (string floorId, BeamforgeAppContext ctx) =>
@@ -533,6 +543,44 @@ public static class BeamforgeServer
                 resolvedParameters = ctx.Parameters.ResolveForElement(ctx.Repo, proj, floor, el)
             });
             return Results.Ok(items);
+        });
+
+        api.MapPost("/floors/{floorId}/elements/replace", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+
+            var node = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var arr = node?["elements"] as JsonArray;
+            if (arr is null)
+                return Results.BadRequest(new { error = "Expected { elements: [...] } payload." });
+
+            var records = new List<ElementRecord>();
+            foreach (var item in arr)
+            {
+                if (item is not JsonObject obj) continue;
+                var id = obj["id"]?.GetValue<string>() ?? "";
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var geomNode = obj["geometry"];
+                var paramNode = obj["parameters"];
+                records.Add(new ElementRecord
+                {
+                    Id = id,
+                    ProjectId = floor.ProjectId,
+                    FloorId = floor.Id,
+                    BfCode = obj["bfCode"]?.GetValue<string>() ?? "",
+                    Category = (obj["category"]?.GetValue<string>() ?? "").ToLowerInvariant(),
+                    FamilyName = obj["familyName"]?.GetValue<string>() ?? "",
+                    TypeName = obj["typeName"]?.GetValue<string>() ?? "",
+                    GeometryJson = geomNode is null ? "{}" : geomNode.ToJsonString(JsonDefaults.Options),
+                    ParametersJson = paramNode is null ? "{}" : paramNode.ToJsonString(JsonDefaults.Options),
+                    Status = obj["status"]?.GetValue<string>() ?? "draft"
+                });
+            }
+            ctx.Repo.ReplaceFloorElementsFromDraft(floor.ProjectId, floor.Id, records);
+            return Results.Ok(new { floorId = floor.Id, count = records.Count });
         });
 
         api.MapPost("/floors/{floorId}/elements", async (string floorId, HttpRequest req, BeamforgeAppContext ctx) =>
@@ -1096,10 +1144,16 @@ public static class BeamforgeServer
             {
                 if (string.IsNullOrWhiteSpace(refImgPath) || string.IsNullOrWhiteSpace(tgtImgPath))
                 {
-                    var refPlan = ctx.Repo.ListPlanFilesForFloor(refFloor.Id)
-                        .LastOrDefault(p => p.MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase));
-                    var tgtPlan = ctx.Repo.ListPlanFilesForFloor(floor.Id)
-                        .LastOrDefault(p => p.MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase));
+                    static bool IsRasterPlan(PlanFileRecord p)
+                    {
+                        if (p.MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) &&
+                            !p.MimeType.Equals("image/vnd.dxf", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                        var ext = Path.GetExtension(p.OriginalName).ToLowerInvariant();
+                        return ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp";
+                    }
+                    var refPlan = ctx.Repo.ListPlanFilesForFloor(refFloor.Id).LastOrDefault(IsRasterPlan);
+                    var tgtPlan = ctx.Repo.ListPlanFilesForFloor(floor.Id).LastOrDefault(IsRasterPlan);
                     if (refPlan is null || tgtPlan is null)
                         return Results.BadRequest(new { error = "Upload raster floor-plan images for both Level 1 and this floor first before running Auto-Align." });
 
@@ -1284,6 +1338,28 @@ public static class BeamforgeServer
                 skippedLowerColumnIds = report.SkippedLowerColumnIds,
                 keptUpperInternalCount = report.KeptUpperInternalCount,
                 openingClearanceWarnings = report.OpeningClearanceWarnings,
+                extendedColumns = report.ExtendedColumns.Select(c => new
+                {
+                    id = c.BfId,
+                    bfCode = "C1",
+                    category = "column",
+                    familyName = "Concrete-Rectangular-Column",
+                    typeName = $"C1-{(int)Math.Round(c.WidthIn)}x{(int)Math.Round(c.DepthIn)}",
+                    geometry = new
+                    {
+                        centerFt = c.CenterFt,
+                        baseElevationFt = floor.LevelElevationFt,
+                        topElevationFt = floor.LevelElevationFt + floor.FloorHeightFt
+                    },
+                    parameters = new
+                    {
+                        widthIn = c.WidthIn,
+                        depthIn = c.DepthIn,
+                        heightFt = floor.FloorHeightFt,
+                        confidence = c.Confidence,
+                        evidence = c.Evidence
+                    }
+                }).ToList(),
                 note = "Only exterior perimeter columns were extended upward. Internal columns and all doors/windows remain strictly from this floor's own plan."
             });
         });
