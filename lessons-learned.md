@@ -436,3 +436,20 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - After fix: **`cols=24, deduped=1, strayDropped=0, ftgs=0+0, walls=29->42, beams=5+29, disc=0`** (no `14→1` collapse!).
   - Ambiguities dropped **`48 → 2` real unhosted CV openings** (`CV-DR-04`, `CV-WN-13`), **`missingParams` for thickness/width = `0`**, **`lowConf=0`**.
 - **Rule added:** Always normalize backend `ElementRecord` JSON strings (`geometryJson`, `parametersJson`) into dicts at **both** the UI boundary (`panel_ui.py`) and the geometry entry points (`builder.py`), and never allow missing coordinates to default silently to `(0.0, 0.0)` during deduplication.
+
+## 31. Self-Learning Loop Slice 1, Study Folder Ingest & Confirm-Gated `Auto-Run` (2026-12-20)
+- **Built (`migrations/0003_self_learning.sql`, `src/Beamforge.Core/AI/SelfLearningStore.cs`, `BeamforgeServer.cs`, `panel_ui.py`):**
+  1. **SQLite experience store tables (additive migration `0003`):** `sl_runs`, `sl_votes`, `sl_selector_labels`, `sl_readback`, `sl_lessons`, `sl_rule_registry`, `sl_study_folders`.
+  2. **Provider scoreboard (`GET /api/learning/scoreboard`):** Computes `accuracyVsFinal`, `avgLatencyMs`, `429`, `void`, `quotaUsed`, and bounded routing weight `[0.10..1.00]` from SQLite **plus** read-only ingestion of existing `vote-report-*.json` logs.
+  3. **Lesson memory (`GET /api/learning/lessons`):** Seeded with 6 verified root-cause lessons and retrievable by error signature, element type, and provider.
+  4. **Selector label capture (`POST /api/learning/selector-label`):** Captures user picks with `uncertainty × frequency` priority scoring (and mirrors `/selector-answer`).
+  5. **Replay evaluator & regression gate (`POST /api/learning/replay`, `/api/learning/registry/*`):** Evaluates GF/L2 fixtures offline (`composite=1.0, fixtures=2`), **blocks** any regressing candidate (`409 Conflict`, `regression_blocked=1, status='rejected'`), requires explicit `userApproved=true` to promote, and supports instant `rollback`. No weight training and no self-edits to production.
+  6. **Read-only study folder ingest (`POST /api/learning/ingest-folder` + `Learn Folder` button):** Uses `FolderBrowserDialog` to hash/index PDFs, images, DXF/DWG, and exported `.rfa`/`.rvt` into `%LOCALAPPDATA%\Beamforge\study-folders\` (zero personal paths committed, never trains commercial weights on client docs without consent).
+  7. **`Auto-Run` button in `panel_ui.py`:** Chains `Upload/Analyze → Align/Extend → single explicit YES/NO confirm modal → Approve & Think/Build` (preserves human approval gate before modifying Revit).
+- **Real scoreboard proof from 6 existing `vote-report-*.json` runs:**
+  - `gemini`: `runs=6, votes=218, acc=96.3%, avgLat=15,253 ms, 429=0, void=0, weight=0.963`
+  - `groq`: `runs=6, votes=172, acc=91.3%, avgLat=5,294 ms, 429=0, void=0, weight=0.913`
+  - `zai`: `runs=6, votes=37, acc=91.9%, avgLat=43,294 ms, 429=3, void=2, weight=0.669`
+  - `openrouter`: `runs=5, votes=0, avgLat=3,051 ms, weight=0.500` · `sambanova`: `runs=2, votes=0, avgLat=9,721 ms, weight=0.500` · `cloudflare`: `runs=2, votes=0, avgLat=25,003 ms, void=2, weight=0.400`
+- **Verification:** `Test 35` added — **`35 passed, 0 failed`**, `IPY_COMPILE=OK (2/2)`.
+- **Rule added:** Never hard-code personal study folder paths in repo code/docs, never promote a rule candidate that regresses offline replay, and always keep an explicit user confirmation gate inside `Auto-Run` before touching Revit.

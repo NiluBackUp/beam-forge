@@ -83,7 +83,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("31. Shared Parameter Read-Only Binder & BeamPipelineV2 Invariants B1-B7", () => TestSharedParamsAndBeamPipelineV2Async(rootDir)),
     ("32. Rebuild Verdict Fixes 1-7: Installer Scripts, Flush Concrete/Gypsum, Stray Col Drop, Stair Tag Tx & Real Provider Health", () => TestRebuildVerdictFixesAsync(rootDir)),
     ("33. Tie-Break Routing (Gemini+Groq First, Z.ai 45s Deadline Void), OpenRouter Resolver & CF/SambaNova Text-Features VoteType", () => TestTieBreakRoutingAndSubstitutesAsync(rootDir)),
-    ("34. Live ElementRecord JSON Normalization Guard (No 14->1 Column Collapse, No Fake Ambiguities)", () => TestLiveElementRecordNormalizationGuardAsync(rootDir))
+    ("34. Live ElementRecord JSON Normalization Guard (No 14->1 Column Collapse, No Fake Ambiguities)", () => TestLiveElementRecordNormalizationGuardAsync(rootDir)),
+    ("35. Self-Learning Loop Slice 1: Experience Store, Scoreboard, Lessons, Replay Gate, Rollback, Folder Ingest & Auto-Run", () => TestSelfLearningLoopSlice1Async(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3536,6 +3537,112 @@ static async Task TestLiveElementRecordNormalizationGuardAsync(string root)
     Assert(builderPy.Contains("missing_coord_cols"), "deduplicate_columns must never collapse columns with missing centerFt onto (0,0)");
     Assert(panelPy.Contains("builder.normalize_element_record"), "panel_ui.py _on_upload must normalize raw ElementRecord payloads");
     Console.WriteLine("    [LiveNormGuard] builder.py+panel_ui.py normalize geometryJson/parametersJson & protect missing centerFt=OK");
+}
+
+static async Task TestSelfLearningLoopSlice1Async(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_sl_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var studyDir = Path.Combine(tmp, "sample-study");
+    Directory.CreateDirectory(studyDir);
+    await File.WriteAllTextAsync(Path.Combine(studyDir, "plan.pdf"), "pdf-placeholder");
+    await File.WriteAllTextAsync(Path.Combine(studyDir, "gf.jpg"), "jpg-placeholder");
+    await File.WriteAllTextAsync(Path.Combine(studyDir, "door.rfa"), "rfa-placeholder");
+
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        """);
+
+    using var ctx = new BeamforgeAppContext(root, envPath);
+    var memServer = new InMemoryTestServer();
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+    await app.StartAsync();
+    try
+    {
+        using var client = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8796") };
+
+        // 1. Experience store run/vote/readback + lesson retrieval
+        var runId = ctx.Learning.RecordRun("flr_1", "Ground Floor", "abc123", new { ox = 14, oy = 164 }, new { w = 25, c = 17 }, 0.90, 4);
+        ctx.Learning.RecordVote(runId, "CV-WL-E01", "wall", "gemini", "gemini-3-flash-preview", "vision", "W1(external)", "W1(external)", 0.92, 6500);
+        ctx.Learning.RecordVote(runId, "CV-WL-E01", "wall", "groq", "qwen/qwen3.8-27b", "vision", "W1(external)", "W1(external)", 0.88, 7000);
+        ctx.Learning.RecordVote(runId, "CV-DR-01", "opening", "zai", "glm-4.6v-flash", "vision", "D2", "D1", 0.60, 45000, is429: false, isVoid: true);
+        ctx.Learning.RecordReadback(runId, "flr_1", "Ground Floor", true, 101, 101, 0, 0, 0, "pass");
+
+        var lessonNode = JsonNode.Parse(await (await client.GetAsync("/api/learning/lessons?signature=double_drop")).Content.ReadAsStringAsync())!;
+        Assert(lessonNode["count"]!.GetValue<int>() >= 1, "Lesson retrieval by error signature must match beam_double_drop_5in_gap");
+
+        // 2. Selector label capture test (uncertainty x frequency priority)
+        var lbl1 = JsonNode.Parse(await (await client.PostAsync("/api/learning/selector-label", JsonBody(new
+        {
+            runId, floorName = "Ground Floor", elementId = "CV-DR-01", field = "openingCode",
+            options = new[] { "D1", "D2" }, userChoice = "D1", probability = 0.55
+        }))).Content.ReadAsStringAsync())!;
+        var lbl2 = JsonNode.Parse(await (await client.PostAsync("/api/learning/selector-label", JsonBody(new
+        {
+            runId, floorName = "Ground Floor", elementId = "CV-DR-01", field = "openingCode",
+            options = new[] { "D1", "D2" }, userChoice = "D1", probability = 0.55
+        }))).Content.ReadAsStringAsync())!;
+        Assert(lbl2["priorityScore"]!.GetValue<double>() > lbl1["priorityScore"]!.GetValue<double>(),
+            "Repeated selector label must increase uncertainty x frequency priority");
+
+        // 3. Scoreboard from SQLite + optional real vote-report-*.json history check
+        var sbNode = JsonNode.Parse(await (await client.GetAsync("/api/learning/scoreboard")).Content.ReadAsStringAsync())!;
+        Assert(sbNode["count"]!.GetValue<int>() >= 3, "Scoreboard must summarize gemini, groq, zai");
+        var realLogs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Beamforge", "logs");
+        if (Directory.Exists(realLogs))
+        {
+            var realSb = ctx.Learning.BuildProviderScoreboard(realLogs, ctx.Orchestrator.Usage);
+            Console.WriteLine($"    [RealScoreboard] providers={realSb.Count}: " +
+                string.Join(" | ", realSb.Select(r => $"{r.Provider}(acc={r.AccuracyVsFinal:P0},votes={r.TotalVotes},lat={r.AvgLatencyMs:0}ms,429={r.Rate429Count},void={r.VoidCount},w={r.RoutingWeight:0.00})")));
+        }
+
+        // 4. Offline replay eval on GF & L2 fixtures
+        var repNode = JsonNode.Parse(await (await client.PostAsync("/api/learning/replay", JsonBody(new { }))).Content.ReadAsStringAsync())!;
+        Assert(repNode["passed"]!.GetValue<bool>() && repNode["compositeScore"]!.GetValue<double>() >= 0.99,
+            $"Replay eval failed: {repNode}");
+        Console.WriteLine($"    [ReplayEval] composite={repNode["compositeScore"]} fixtures={repNode["fixtures"]!.AsArray().Count}");
+
+        // 5. Regression gate BLOCKS bad candidate, allows approved good candidate, supports rollback
+        var badCand = JsonNode.Parse(await (await client.PostAsync("/api/learning/registry/candidate", JsonBody(new
+        {
+            scope = "cv_thresholds", description = "Bad overly-loose dedup", paramsJson = "{\"minDistFt\":6.0}",
+            baselineScore = 0.95, candidateScore = 0.80
+        }))).Content.ReadAsStringAsync())!["versionId"]!.GetValue<string>();
+        var badPromote = await client.PostAsync($"/api/learning/registry/{badCand}/promote", JsonBody(new { approvedBy = "ikio", userApproved = true }));
+        Assert(badPromote.StatusCode == HttpStatusCode.Conflict, "Regression gate MUST block bad candidate promotion with 409 Conflict");
+
+        var goodCand = JsonNode.Parse(await (await client.PostAsync("/api/learning/registry/candidate", JsonBody(new
+        {
+            scope = "cv_thresholds", description = "B1 corner-protected bump-out", paramsJson = "{\"cornerMinFt\":0.9}",
+            baselineScore = 0.95, candidateScore = 0.97
+        }))).Content.ReadAsStringAsync())!["versionId"]!.GetValue<string>();
+        var unapprovedPromote = await client.PostAsync($"/api/learning/registry/{goodCand}/promote", JsonBody(new { approvedBy = "ikio", userApproved = false }));
+        Assert(unapprovedPromote.StatusCode == HttpStatusCode.Conflict, "Good candidate must still require explicit user approval");
+        var okPromote = await client.PostAsync($"/api/learning/registry/{goodCand}/promote", JsonBody(new { approvedBy = "ikio", userApproved = true }));
+        okPromote.EnsureSuccessStatusCode();
+        var rbResp = await client.PostAsync($"/api/learning/registry/{goodCand}/rollback", JsonBody(new { }));
+        rbResp.EnsureSuccessStatusCode();
+
+        // 6. Read-only study folder ingestion test
+        var ingNode = JsonNode.Parse(await (await client.PostAsync("/api/learning/ingest-folder", JsonBody(new { folderPath = studyDir }))).Content.ReadAsStringAsync())!;
+        Assert(ingNode["totalFiles"]!.GetValue<int>() == 3, $"Expected 3 ingested study files, got {ingNode["totalFiles"]}");
+
+        // 7. Auto-Run & Learn Folder UI hooks present
+        var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+        Assert(panelPy.Contains("btn_auto_run") && panelPy.Contains("btn_learn_folder") && panelPy.Contains("Auto-Run — Confirm Approve & Build"),
+            "panel_ui.py must wire Auto-Run (with explicit confirmation gate) and Learn Folder");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    Console.WriteLine("    [SelfLearning] tables=OK lessons=OK selectorPrio=OK gateBlockedBad=OK rollback=OK folderIngest=OK autoRun=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)
