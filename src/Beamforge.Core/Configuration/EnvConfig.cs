@@ -47,6 +47,13 @@ public sealed class EnvConfig
             ParseEnvFile(EnvFilePath, overwriteExisting: true);
         }
 
+        // Layer .env.local on top of .env (machine/user overrides, always gitignored)
+        var localEnvPath = Path.Combine(Path.GetDirectoryName(EnvFilePath) ?? RootDirectory, ".env.local");
+        if (!string.Equals(localEnvPath, EnvFilePath, StringComparison.OrdinalIgnoreCase) && File.Exists(localEnvPath))
+        {
+            ParseEnvFile(localEnvPath, overwriteExisting: true);
+        }
+
         foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
         {
             if (entry.Key is string key && entry.Value is string val && !string.IsNullOrEmpty(val))
@@ -124,41 +131,105 @@ public sealed class EnvConfig
         Path.Combine(DataDir, "backups"));
 
     public string AiProvider => Get("AI_PROVIDER", "gemini").Trim().ToLowerInvariant();
+    public string AiSecondOpinion => Get("AI_SECOND_OPINION", "zai").Trim().ToLowerInvariant();
+    public string AiOrchestratorMode => Get("AI_ORCHESTRATOR_MODE", "majority3").Trim().ToLowerInvariant();
+    public bool AiAllowNonFreeProviders => GetBool("AI_ALLOW_NON_FREE_PROVIDERS", false);
+    public string AiPrivacyMode => Get("AI_PRIVACY_MODE", "standard").Trim().ToLowerInvariant();
+    public int AiClassifyMaxTokens => Math.Max(1024, GetInt("AI_CLASSIFY_MAX_TOKENS", 8000));
+    public bool AiClassifyCacheEnabled => GetBool("AI_CLASSIFY_CACHE_ENABLED", true);
+
+    public IReadOnlyList<string> AiVoteProviders => ParseList(Get("AI_VOTE_PROVIDERS", "gemini,zai,groq"));
+    public IReadOnlyList<string> AiSubstituteChain => ParseList(Get("AI_SUBSTITUTE_CHAIN", "openrouter,cloudflare,sambanova"));
     public IReadOnlyList<string> AiFallbackChain =>
-        Get("AI_FALLBACK_CHAIN", "gemini,groq,openrouter,zai,ollama")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(s => s.ToLowerInvariant())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        ParseList(Get("AI_FALLBACK_CHAIN", "gemini,zai,groq,openrouter,cloudflare,sambanova"));
 
     public string GeminiApiKey => Get("GEMINI_API_KEY");
-    public string GeminiModel => Get("GEMINI_MODEL", "gemini-2.5-flash");
+    public string GeminiModel => Get("GEMINI_MODEL", "gemini-3-flash-preview");
     public string GeminiApiBaseUrl => Get("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com").TrimEnd('/');
     public int GeminiTimeoutSeconds => GetInt("GEMINI_TIMEOUT_SECONDS", 120);
     public int GeminiMaxRetries => GetInt("GEMINI_MAX_RETRIES", 3);
+    public int GeminiMaxConcurrent => Math.Max(1, GetInt("GEMINI_MAX_CONCURRENT", 2));
     public int GeminiRunDeadlineSeconds => GetInt("GEMINI_RUN_DEADLINE_SECONDS", 300);
     public int GeminiHeartbeatSeconds => GetInt("GEMINI_HEARTBEAT_SECONDS", 2);
     public int GeminiWatchdogTimeoutSeconds => GetInt("GEMINI_WATCHDOG_TIMEOUT_SECONDS", 30);
 
     public string GroqApiKey => Get("GROQ_API_KEY");
     public string GroqApiBaseUrl => Get("GROQ_API_BASE_URL", "https://api.groq.com/openai/v1").TrimEnd('/');
-    public string GroqModel => Get("GROQ_MODEL", "qwen-2.5-vl-72b-instruct");
+    public string GroqModel => Get("GROQ_MODEL", "qwen/qwen3.8-27b");
+    public string GroqTextModel => Get("GROQ_TEXT_MODEL", "openai/gpt-oss-120b");
+    public int GroqMaxConcurrent => Math.Max(1, GetInt("GROQ_MAX_CONCURRENT", 1));
 
     public string OpenRouterApiKey => Get("OPENROUTER_API_KEY");
     public string OpenRouterApiBaseUrl => Get("OPENROUTER_API_BASE_URL", "https://openrouter.ai/api/v1").TrimEnd('/');
-    public string OpenRouterModel => Get("OPENROUTER_MODEL", "qwen/qwen2.5-vl-32b-instruct:free");
+    public string OpenRouterModel => Get("OPENROUTER_MODEL", "auto-free-vision-structured");
+    public IReadOnlyList<string> OpenRouterFallbackModels =>
+        ParseList(Get("OPENROUTER_FALLBACK_MODELS", "nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free"));
+    public int OpenRouterMaxConcurrent => Math.Max(1, GetInt("OPENROUTER_MAX_CONCURRENT", 1));
 
     public string ZaiApiKey => Get("ZAI_API_KEY");
     public string ZaiApiBaseUrl => Get("ZAI_API_BASE_URL", "https://api.z.ai/api/paas/v4").TrimEnd('/');
     public string ZaiModel => Get("ZAI_MODEL", "glm-4.6v-flash");
+    public string ZaiTextModel => Get("ZAI_TEXT_MODEL", "glm-4.7-flash");
+    public int ZaiMaxConcurrent => Math.Max(1, GetInt("ZAI_MAX_CONCURRENT", 1));
 
-    public string OllamaBaseUrl => Get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").TrimEnd('/');
-    public string OllamaModel => Get("OLLAMA_MODEL", "qwen2.5vl:7b");
+    public string CloudflareAccountId => Get("CLOUDFLARE_ACCOUNT_ID");
+    public string CloudflareApiToken => Get("CLOUDFLARE_API_TOKEN");
+    public string CloudflareApiBaseUrl =>
+        !string.IsNullOrWhiteSpace(Get("CLOUDFLARE_API_BASE_URL"))
+            ? Get("CLOUDFLARE_API_BASE_URL").TrimEnd('/')
+            : (!string.IsNullOrWhiteSpace(CloudflareAccountId)
+                ? $"https://api.cloudflare.com/client/v4/accounts/{CloudflareAccountId}/ai/v1"
+                : "");
+    public string CloudflareModel => Get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.2-11b-vision-instruct");
+    public int CloudflareMaxConcurrent => Math.Max(1, GetInt("CLOUDFLARE_MAX_CONCURRENT", 1));
+
+    public string SambaNovaApiKey => Get("SAMBANOVA_API_KEY");
+    public string SambaNovaApiBaseUrl => Get("SAMBANOVA_API_BASE_URL", "https://api.sambanova.ai/v1").TrimEnd('/');
+    public string SambaNovaModel => Get("SAMBANOVA_MODEL", "gemma-4-31B-it");
+    public int SambaNovaMaxConcurrent => Math.Max(1, GetInt("SAMBANOVA_MAX_CONCURRENT", 1));
+
+    public string OllamaBaseUrl => Get("OLLAMA_BASE_URL", "").TrimEnd('/');
+    public string OllamaModel => Get("OLLAMA_MODEL", "qwen3.5:9b");
+    public int OllamaMaxConcurrent => Math.Max(1, GetInt("OLLAMA_MAX_CONCURRENT", 1));
+    public string LmStudioBaseUrl => Get("LMSTUDIO_BASE_URL", "").TrimEnd('/');
+    public string LmStudioModel => Get("LMSTUDIO_MODEL", "qwen3.5:9b");
 
     public string LayaBaseUrl => Get("LAYA_BASE_URL", Get("LAYA_SERVE_URL", "http://127.0.0.1:8791")).TrimEnd('/');
-    public double LayaProbabilityThreshold => double.TryParse(Get("LAYA_PROBABILITY_THRESHOLD", "0.70"),
+    public bool LayaOnlyOnTie => GetBool("LAYA_ONLY_ON_TIE", true);
+    public double LayaProbabilityThreshold => double.TryParse(Get("LAYA_PROBABILITY_THRESHOLD", "0.75"),
         System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var th)
-        ? Math.Clamp(th, 0.05, 0.99) : 0.70;
+        ? Math.Clamp(th, 0.05, 0.99) : 0.75;
+
+    public int GetDailyBudget(string providerName) => (providerName ?? "").Trim().ToLowerInvariant() switch
+    {
+        "gemini" => Math.Max(1, GetInt("AI_DAILY_BUDGET_GEMINI", 20)),
+        "zai" => Math.Max(1, GetInt("AI_DAILY_BUDGET_ZAI", 1000)),
+        "groq" => Math.Max(1, GetInt("AI_DAILY_BUDGET_GROQ", 100)),
+        "openrouter" => Math.Max(1, GetInt("AI_DAILY_BUDGET_OPENROUTER", 50)),
+        "cloudflare" => Math.Max(1, GetInt("AI_DAILY_BUDGET_CLOUDFLARE", 130)),
+        "sambanova" => Math.Max(1, GetInt("AI_DAILY_BUDGET_SAMBANOVA", 20)),
+        "ollama" or "lmstudio" => int.MaxValue,
+        _ => 20
+    };
+
+    public int GetMaxConcurrent(string providerName) => (providerName ?? "").Trim().ToLowerInvariant() switch
+    {
+        "gemini" => GeminiMaxConcurrent,
+        "zai" => ZaiMaxConcurrent,
+        "groq" => GroqMaxConcurrent,
+        "openrouter" => OpenRouterMaxConcurrent,
+        "cloudflare" => CloudflareMaxConcurrent,
+        "sambanova" => SambaNovaMaxConcurrent,
+        "ollama" => OllamaMaxConcurrent,
+        _ => 1
+    };
+
+    private static IReadOnlyList<string> ParseList(string raw) =>
+        (raw ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => s.ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     public string ModelApiKey => Get("MODEL_API_KEY");
     public string MuseApiBaseUrl => Get("MUSE_API_BASE_URL", "https://api.meta.ai/v1").TrimEnd('/');
@@ -259,6 +330,17 @@ public sealed class EnvConfig
         ["hasGeminiApiKey"] = !string.IsNullOrWhiteSpace(GeminiApiKey),
         ["geminiKeyMasked"] = MaskSecret(GeminiApiKey),
         ["geminiModel"] = GeminiModel,
+        ["aiProvider"] = AiProvider,
+        ["aiSecondOpinion"] = AiSecondOpinion,
+        ["aiOrchestratorMode"] = AiOrchestratorMode,
+        ["aiVoteProviders"] = AiVoteProviders,
+        ["aiSubstituteChain"] = AiSubstituteChain,
+        ["layaOnlyOnTie"] = LayaOnlyOnTie,
+        ["hasZaiApiKey"] = !string.IsNullOrWhiteSpace(ZaiApiKey),
+        ["hasGroqApiKey"] = !string.IsNullOrWhiteSpace(GroqApiKey),
+        ["hasOpenRouterApiKey"] = !string.IsNullOrWhiteSpace(OpenRouterApiKey),
+        ["hasCloudflareToken"] = !string.IsNullOrWhiteSpace(CloudflareApiToken) && !string.IsNullOrWhiteSpace(CloudflareAccountId),
+        ["hasSambaNovaApiKey"] = !string.IsNullOrWhiteSpace(SambaNovaApiKey),
         ["geminiApiBaseUrl"] = GeminiApiBaseUrl,
         ["geminiTimeoutSeconds"] = GeminiTimeoutSeconds,
         ["geminiMaxRetries"] = GeminiMaxRetries,
