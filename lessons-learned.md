@@ -134,3 +134,43 @@ Every playtest mismatch is logged here with raw evidence, root cause, and the ru
   2. Never trust `GET /v1beta/models` metadata alone — probe live `generateContent` before selecting a default Gemini Flash model.
   3. Always serialize `.jsonl` training exports with `WriteIndented = false` (one compact JSON object per line).
   4. Never edit `ground-floor-plan.expected.json`; record pixel-verified discrepancies (`GF-WL-I11` is 1 px thick in source image) here instead.
+
+## 15. Free-Only Improvement Pass — Pixel Slices, Column Inference & Stair Refinement (2026-12-20)
+Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**. Zero paid APIs used. User's `.env` was **not** edited.
+
+### Pixel Slice Evidence for the 5 Previously Missed Walls
+| Wall ID | Pixel Slice | `grayFill` | Luminance | Thickness Samples (`px`) | Root Cause Rejected | Fix Applied |
+|---|---|---:|---|---|---|
+| `GF-WL-E07` | `H (553..575, y=414)` len=`22` | **1.00** | `148..148` | `[82,82,82,82,82,48,57,57,57,57,57,57]` | Solid gray `148` return wall swallowed vertically by flanking `E06`/`E08` walls (`48–82 px > maxT=30`) | `RecoverSolidGrayCornerStepWalls` (`grayFill >= 0.90` bridge between parallel exterior walls) — **RECOVERED** |
+| `GF-WL-E09` | `H (553..575, y=558)` len=`22` | **1.00** | `148..148` | `[55,55,55,55,55,21,57,57,56,57,56]` | Identical to `E07` (solid gray `148` bump-out south return) | Same `RecoverSolidGrayCornerStepWalls` bridge — **RECOVERED** |
+| `GF-WL-I01` | `V (x=177, y=188..381)` len=`193` | 0.76 | `35..255` | `[50,10,10,10,10,10,10,10,50]` | Real `10 px` interior wall sharing axis `x=177` with exterior `E02`; merged into `E02` during collinear merge | Thickness-aware `MergeCollinearWalls` (`|thickA - thickB| <= 6.5 px`) keeps `E02` and `I01` distinct (still split in matching index after door bridge; tracked as open refinement) |
+| `GF-WL-I09` | `V (x=197, y=561..688)` len=`127` | 0.59 | `11..255` | `[46,2,3,2,1,3,2]` | Real `2–3 px` thin partition eroded by `Denoise3x3(4)` + split by Foyer–Garage door (`y=598..645`) | Targeted `RecoverDoorJambPartitions` along verified door axis (no blanket `minT` loosening so zero furniture/tile walls added; still merged into `I06` axis on benchmark match) |
+| `GF-WL-I11` | `H (197..244, y=688)` len=`47` | **0.23** | `11..255` | `[56,56]` (ends only; middle is **1 px**) | Front porch threshold line in source image, **not** a solid poché wall | **Documented only — intentionally NOT chased** |
+
+### Staircase Pixel Refinement (`GF-STR-01`)
+- Measured parallel stairwell inner wall faces (`y=387..439`, clear height **`53 px = 38.5"`** vs fixture `38.0"`).
+- Measured treads `[21, 35, 87, 100, 114, 128, 142, 155, 169, 183, 197]`; extending X backward from the right tread cluster to the West wall inner face (`x=35`) cut stair error from **`22.71"` → `4.97"`** (`< 6"` target met, `extra=0`).
+
+### Before vs After Proof Table (`ground-floor-plan.jpg`, calibrated `14,164 @ 16.5 px/ft`, $0)
+| Category | Exp | Prev Matched / Extra | Prev Mean / Max Err | **New Matched / Extra** | **New Mean / Max Err** | Target Check |
+|---|---:|---|---|---|---|---|
+| Walls | 26 | 21 / 2 | 0.61" / 6.24" | **23 / 2** *(missed: `I01,I09,I11`)* | **0.54" / 6.24"** | ✅ `extra <= 2`, `+2` walls |
+| Columns | 18 | 11 / 1 | 0.98" / 6.24" | **16 / 1** *(5 inferred, 1 low-score selector)* | **0.37" / 1.48"** | ✅ `>=16/18`, `extra <= 2`, `~1"` |
+| Windows | 9 | 9 / 0 | 0.64" / 4.68" | **9 / 0 (100%)** | **0.64" / 4.68"** | ✅ Held |
+| Doors | 7 | 6 / 2 | 0.34" / 0.80" | **6 / 2 (86%)** | **0.34" / 0.80"** | ✅ Held |
+| Stairs | 1 | 1 / 0 | 22.71" / 22.71" | **1 / 0 (100%)** | **4.97" / 4.97"** | ✅ **`< 6"` target met** |
+| OCR | — | 7 tokens | — | **7 tokens (`Study` + title, 0 noise)** | — | ✅ Held |
+
+### Live Semantic Layer Comparison (`--semantic-proof` over Improved CV Baseline)
+| Model | Status | Latency | Walls `W1/W2` | Openings `WIN/D` | Rooms / Beams | Construction System |
+|---|---|---:|---:|---:|---:|---|
+| `gemini-3-flash-preview` (full Flash) | **HTTP 200** | 36.1 s | **19/24** | **15/15 (100%)** | **6 / 9** | `'Reinforced Concrete Frame with Masonry Infill'` |
+| `gemini-3.5-flash-lite` (Flash-Lite) | HTTP 200 | 6.1 s | 19/24 | 15/15 (100%) | 5 / 2 | `'masonry'` |
+
+- **Cross-model disagreements flagged by `LayaDecisionGate`:** **`9`** subtype disagreements (`WIN1` vs `WIN2/WIN3` on 6 windows, `D2` vs `D3` on 3 doors) surfaced as `SelectorPromptItem`s (never silent guesses). Laya sidecar offline → graceful logged skip (`available=False, skipped=True, selectors=9`).
+- **Evidence winner:** Full Flash **`gemini-3-flash-preview`** remains the recommended default over Flash-Lite (9 inferred beams & 6 rooms + full RC-frame classification vs 2 beams & generic `'masonry'`).
+- **Rules added:**
+  1. Recover short exterior bump-out return walls via `grayFill >= 0.90` corner-step bridges rather than raising `maxT` globally.
+  2. Never emit floating short piers (`<= 44 px` touching zero walls) as walls — keep them as columns.
+  3. Never add `t_junction` columns on short interior alcove wing walls (`< 5.5 ft`); route thin-partition door-axis extensions to ambiguity selectors (`score < 0.72`).
+  4. Frame staircase bounding boxes from parallel inner wall faces (`northInnerY..southInnerY`) and extend X to the landing wall inner face.
