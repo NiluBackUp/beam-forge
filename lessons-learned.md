@@ -174,3 +174,24 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   2. Never emit floating short piers (`<= 44 px` touching zero walls) as walls — keep them as columns.
   3. Never add `t_junction` columns on short interior alcove wing walls (`< 5.5 ft`); route thin-partition door-axis extensions to ambiguity selectors (`score < 0.72`).
   4. Frame staircase bounding boxes from parallel inner wall faces (`northInnerY..southInnerY`) and extend X to the landing wall inner face.
+
+## 16. Reference Guide, Synthetic Benchmark Harness & Active-Learning Queue (2026-12-20)
+- **Reference guide wired (`docs/references/`):** Added `REFERENCE-GUIDE.md` and `catalog.csv` (109-source catalog referenced). Binding licence boundaries recorded: `CubiCasa5K`, `FloorPlanCAD`, `ArchCAD-400K`, and `CVC-FP` are **non-commercial research only** (never ship or train commercial models); `Swiss Dwellings` (`CC BY 4.0`) and `MSD` (`CC BY-SA 4.0`) are commercial-safe; `RPLAN` has no redistribution; **Beamforge's own approved extractions are the primary training dataset**.
+- **Synthetic benchmark harness (`SyntheticPlanBenchmark.cs`, CLI `--bench`):** Renders normalized Beamforge `FloorExtraction` JSON directly across varied wall thicknesses, poché gray luminance, scales, and pixel noise with exact ground truth (no NC dataset shipping):
+
+| Variant | Image | Walls (exp/mat/extra, mean") | Columns | Windows | Doors | Result |
+|---|---|---:|---:|---:|---:|---|
+| `clean-standard` (15"/7.5", lum 148, noise 0) | 576×448 | 6/6/0, 0.00" | 7/7/0, 0.00" | 4/4/0, 0.00" | 2/2/0, 0.00" | **PASS** |
+| `thick-masonry-noisy` (18"/9", lum 138, noise ±6) | 576×448 | 6/6/0, 0.00" | 7/7/0, 0.00" | 4/4/0, 0.00" | 2/2/0, 0.00" | **PASS** |
+| `light-compact` (12"/6", lum 158, 14 px/ft, noise ±4) | 504×392 | 6/6/0, 0.00" | 7/7/0, 0.00" | 4/4/0, 0.00" | 2/2/0, 0.00" | **PASS** |
+
+- **Training loop hardening:**
+  - `LayaDecisionGate.EvaluateAndQueueAsync()` persists Laya low-confidence decisions and cross-provider disagreements to `<DataDir>/training/active-learning-queue.jsonl` (`GET /api/training/active-learning-queue` read-only).
+  - `LearningLoopExporter.ExportSelectorAnswer()` exports human selector choices automatically to both `selector-answers.jsonl` and `approved-decisions.jsonl` (`POST /api/floors/{floorId}/selector-answer`, bridge-token protected).
+- **Final verification gate:**
+  - `Beamforge.Tests.exe`: **25 passed, 0 failed** (0 Warnings, 0 Errors).
+  - IronPython 2.7.12 compile proof: **8/8 PASS** (`transform.py`, `detail_lines.py`, `builder.py`, `panel_ui.py`, `shared_params.py`, `family_loader.py`, `Open Beamforge.pushbutton/script.py`, `Build Category.pushbutton/script.py`).
+  - `ground-floor-plan.jpg` (`14,164 @ 16.5 px/ft`, fixture untouched): Walls **23/26** (`extra=2`, mean `0.54"`), Columns **16/18** (`extra=1`, mean `0.37"`), Windows **9/9** (`extra=0`), Doors **6/7** (`extra=2`), Stair **1/1** (`4.97"` < `6"`), Semantic Flash **19/24 walls**, **15/15 openings (100%)**.
+- **Rules added:**
+  1. Never ship or commercially train on NC-licensed floor-plan datasets (`CubiCasa5K`, `FloorPlanCAD`, `ArchCAD-400K`, `CVC-FP`, `RPLAN`); treat Beamforge's own approved pairs + synthetic benchmarks as the primary dataset.
+  2. Queue every Laya low-confidence or provider-disagreement case into `active-learning-queue.jsonl` and capture every user selector resolution into `selector-answers.jsonl` + `approved-decisions.jsonl`.
