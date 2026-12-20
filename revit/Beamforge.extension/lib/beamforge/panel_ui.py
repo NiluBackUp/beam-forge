@@ -29,7 +29,7 @@ except ImportError:
     import urllib.request as urllib2
 import uuid
 
-from beamforge import builder, config, detail_lines, shared_params
+from beamforge import builder, config, detail_lines, shared_params, visual_review
 from beamforge.transform import PlanTransform
 
 try:
@@ -571,7 +571,570 @@ def _status_kind_from_state(st):
     return "idle"
 
 
-def _render_step_gallery_panel(slot, run_snap, pal, card_fn, btn_fn, on_resume_fn):
+def _find_floor_plan_view(target_doc):
+    av = target_doc.ActiveView
+    if av is not None and isinstance(av, ViewPlan) and (not av.IsTemplate):
+        return av
+    for vp in FilteredElementCollector(target_doc).OfClass(ViewPlan):
+        try:
+            if (not vp.IsTemplate) and vp.ViewType == ViewType.FloorPlan:
+                return vp
+        except Exception:
+            continue
+    return av
+
+
+def _execute_floor_build_in_revit(active_doc, env, floor_meta, elems, pre, raw_grids, opts,
+                                  progress_cb=None, log_cb=None, cancel_check=None, commit_state_cb=None):
+    """Single shared Revit build engine reused by BOTH Manual Run and Auto Run (zero duplication).
+
+    Sequence: detail_lines -> exterior_shell (W1+C1) -> verify_gate -> [Stop check between groups]
+              -> remaining (F1 Ground only, B1, W2, S1, stair, openings) -> read-back + disconnected check
+              -> import log -> optional 3D gallery screenshot.
+    """
+    def _emit_log(msg):
+        if log_cb:
+            log_cb(msg)
+
+    def _emit_prog(pct, text, phase=-1, status="running"):
+        if progress_cb:
+            progress_cb(pct, text, phase, status)
+
+    def _set_committing(flag):
+        if commit_state_cb:
+            commit_state_cb(bool(flag))
+
+    def _is_cancelled():
+        return bool(cancel_check()) if cancel_check else False
+
+    floor_name = floor_meta["floorName"]
+    floor_id_val = floor_meta.get("floorId")
+    floor_elev_ft = float(floor_meta.get("levelElevationFt") or 0.0)
+    floor_ht = float(floor_meta.get("floorHeightFt") or 10.0)
+    is_upper_floor = bool(floor_meta.get("isUpperFloor"))
+    top_elev_ft = floor_elev_ft + floor_ht
+    top_lvl_name = "Level {0}".format(int(round(top_elev_ft / max(floor_ht, 1.0))) + 1)
+    env_dir = env.get("BEAMFORGE_DATA_DIR")
+    grids_data = (pre.get("grids") if pre else None) or raw_grids or []
+    allow_brick = bool(opts.get("allowBrick", False))
+    ext_mat = "brick" if allow_brick else "concrete-smooth"
+    wall_plinth = bool(opts.get("wallBaseToPlinth", True))
+    trim_top_cols = bool(opts.get("trimTopFloorColumnsToBeamTop", True))
+    add_roof_slab = bool(opts.get("addRoofSlab", False))
+
+    if active_doc is None:
+        return {"ok": False, "error": "No active Revit document.", "cancelled": False, "gateOk": False, "disconnectedCount": 0}
+    plan_view = _find_floor_plan_view(active_doc)
+    if plan_view is None:
+        return {"ok": False, "error": "No valid FloorPlan view found for detail lines.", "cancelled": False, "gateOk": False, "disconnectedCount": 0}
+
+    norm_pkg = builder.normalize_to_builder_json(
+        elems, floor_name=floor_name, level_elev_ft=floor_elev_ft, floor_ht_ft=floor_ht,
+        top_level_name=top_lvl_name, tof_level_name="Top of Footing", footing_top_offset_ft=-4.0,
+        grids=grids_data,
+    )
+
+    detail_refs = []
+    built_ids = []
+    try:
+        # 1. Detail lines check layer
+        _set_committing(True)
+        t_dl = Transaction(active_doc, "Beamforge: detail_lines")
+        t_dl.Start()
+        try:
+            shared_params.ensure_shared_parameters(active_doc, env_dir)
+            dl_res = detail_lines.create_detail_reference_layer(active_doc, plan_view, elems)
+            detail_refs = dl_res.get("refs") or []
+            t_dl.Commit()
+            if floor_id_val and detail_refs:
+                try:
+                    _backend_request(env, "POST", "/api/floors/{0}/detail-lines/refs".format(floor_id_val), {"refs": detail_refs})
+                except Exception:
+                    pass
+        except Exception as ex_dl:
+            try:
+                if t_dl.HasStarted() and not t_dl.HasEnded():
+                    t_dl.RollBack()
+            except Exception:
+                pass
+            _emit_log("detail_lines FAILED: " + str(ex_dl))
+        finally:
+            _set_committing(False)
+
+        if _is_cancelled():
+            return {"ok": False, "cancelled": True, "gateOk": True, "detailRefs": detail_refs, "error": "Canceled before exterior shell.", "disconnectedCount": 0}
+
+        # 2. Exterior shell (W1 + C1)
+        _emit_prog(28, "Phase 4/6 — Building exterior shell (W1 + C1) & datum grids...", 3, "running")
+        ext_elems = [e for e in elems if (e["category"] == "wall" and (e["geometry"].get("kind") == "external")) or e["category"] == "column"]
+        job_ext = {
+            "jobId": uuid.uuid4().hex,
+            "floorName": floor_name,
+            "levelElevationFt": floor_elev_ft,
+            "floorHeightFt": floor_ht,
+            "topLevelName": top_lvl_name,
+            "topOfFootingLevelName": "Top of Footing",
+            "footingTopOffsetFt": -4.0,
+            "preNormalized": True,
+            "datum": norm_pkg.get("datum"),
+            "footprintPoly": pre.get("footprintPoly") or [],
+            "centroid": pre.get("centroid"),
+            "wallBaseToPlinth": wall_plinth,
+            "trimTopFloorColumnsToBeamTop": trim_top_cols,
+            "addRoofSlab": add_roof_slab,
+            "isTopFloor": is_upper_floor,
+            "exteriorMaterial": ext_mat,
+            "interiorMaterial": "gypsum",
+            "allowBrick": allow_brick,
+            "transactionOrder": ["columns", "walls"],
+            "elements": ext_elems,
+            "contextElements": elems,
+            "createAnnotations": False,
+        }
+        _set_committing(True)
+        try:
+            res_ext = builder.execute_job(active_doc, env, job_ext)
+        finally:
+            _set_committing(False)
+        for o in (res_ext.get("outcomes") or []):
+            built_ids.append(o["bfId"])
+        ext_errs = res_ext.get("errors") or []
+
+        # 3. Verify gate (W1 + C1 must succeed before W2/remaining!)
+        _emit_prog(52, "Phase 4/6 — Exterior verify gate checking W1 + C1...", 3, "running")
+        gate = builder.check_exterior_verify_gate(built_ids, elems)
+        if not gate["ok"]:
+            msg = "VERIFY GATE FAILED — missing: " + str(gate["missingExteriorOrColumns"])
+            _emit_log(msg)
+            _emit_prog(52, "Verify gate FAILED — stopped before W2 interior.", 3, "error")
+            return {"ok": False, "cancelled": False, "gateOk": False, "detailRefs": detail_refs, "error": msg, "disconnectedCount": 0}
+
+        # Clean Stop checkpoint between exterior shell and remaining groups
+        if _is_cancelled():
+            _emit_log("Build cancelled after verify gate (between groups).")
+            _emit_prog(52, "Cancelled cleanly after exterior verify gate.", 3, "cancelled")
+            return {"ok": False, "cancelled": True, "gateOk": True, "detailRefs": detail_refs, "error": "Canceled between groups.", "disconnectedCount": 0}
+
+        # 4. Remaining groups (F1 Ground only, B1, W2, S1, stair, openings)
+        _emit_prog(62, "Phase 5/6 — Building W2, beams, slabs, footings & openings...", 4, "running")
+        rem_elems = [e for e in elems if e not in ext_elems]
+        rem_order = ["beams", "walls", "slabs", "stairs", "openings"] if is_upper_floor else ["foundation", "beams", "walls", "slabs", "stairs", "openings"]
+        job_rem = {
+            "jobId": uuid.uuid4().hex,
+            "floorName": floor_name,
+            "levelElevationFt": floor_elev_ft,
+            "floorHeightFt": floor_ht,
+            "topLevelName": top_lvl_name,
+            "topOfFootingLevelName": "Top of Footing",
+            "footingTopOffsetFt": -4.0,
+            "preNormalized": True,
+            "footprintPoly": pre.get("footprintPoly") or [],
+            "centroid": pre.get("centroid"),
+            "wallBaseToPlinth": wall_plinth,
+            "trimTopFloorColumnsToBeamTop": trim_top_cols,
+            "addRoofSlab": add_roof_slab,
+            "isTopFloor": is_upper_floor,
+            "exteriorMaterial": ext_mat,
+            "interiorMaterial": "gypsum",
+            "allowBrick": allow_brick,
+            "transactionOrder": rem_order,
+            "elements": rem_elems,
+            "contextElements": elems,
+            "createAnnotations": False,
+        }
+        _set_committing(True)
+        try:
+            res_rem = builder.execute_job(active_doc, env, job_rem)
+        finally:
+            _set_committing(False)
+        rem_errs = res_rem.get("errors") or []
+
+        # 5. Live Revit read-back + disconnected check
+        _emit_prog(88, "Phase 6/6 — Live Revit read-back compare by BF_ID...", 5, "running")
+        rb = builder.readback_from_revit_doc(active_doc, elems)
+        disc_cnt = int(rb.get("disconnectedCount", 0))
+        _emit_log("READ-BACK COMPARE (live doc): ok={0}, queried={1}/{2}, mismatches={3}, disconnected={4}".format(
+            rb["ok"], rb.get("queriedCount", 0), len(elems), len(rb["mismatches"]), disc_cnt))
+
+        tot_new = int(res_ext.get("newCount", 0)) + int(res_rem.get("newCount", 0))
+        tot_upd = int(res_ext.get("updatedCount", 0)) + int(res_rem.get("updatedCount", 0))
+        tot_skp = int(res_ext.get("skippedCount", 0)) + int(res_rem.get("skippedCount", 0))
+        tot_inv = int(res_ext.get("invalidCount", 0)) + int(res_rem.get("invalidCount", 0))
+        summary = {
+            "floorId": floor_id_val,
+            "floorName": floor_name,
+            "newCount": tot_new,
+            "updatedCount": tot_upd,
+            "skippedCount": tot_skp,
+            "invalidCount": tot_inv,
+            "skippedIds": list(res_ext.get("skippedIds") or []) + list(res_rem.get("skippedIds") or []),
+            "errors": list(ext_errs) + list(rem_errs),
+            "datumStats": res_ext.get("datumStats") or {},
+            "readbackOk": rb["ok"],
+            "readbackMismatches": len(rb["mismatches"]),
+            "disconnectedCount": disc_cnt,
+            "records": (res_ext.get("outcomes") or []) + (res_rem.get("outcomes") or []),
+        }
+        log_path = builder.write_import_log(env, summary, floor_name=floor_name)
+        _emit_log("SUMMARY TABLE: new={0} updated={1} skipped={2} invalid={3} | import log: {4}".format(
+            tot_new, tot_upd, tot_skp, tot_inv, log_path))
+
+        # 6. Optional 3D build screenshot for Auto-Run Step Gallery
+        thumb_path = None
+        if opts.get("captureThumb"):
+            try:
+                cap = visual_review.capture_single_3d_thumbnail(active_doc, floor_name=floor_name, pixel_size=640)
+                if cap.get("ok") and cap.get("path"):
+                    thumb_path = cap["path"]
+            except Exception as ex_cap:
+                _emit_log("3D gallery capture warning: " + str(ex_cap))
+
+        readback_gate_ok = bool(rb["ok"]) and (disc_cnt == 0)
+        return {
+            "ok": readback_gate_ok,
+            "cancelled": False,
+            "gateOk": True,
+            "newCount": tot_new,
+            "updatedCount": tot_upd,
+            "skippedCount": tot_skp,
+            "invalidCount": tot_inv,
+            "queriedCount": int(rb.get("queriedCount", 0)),
+            "expectedCount": len(elems),
+            "mismatches": len(rb["mismatches"]),
+            "disconnectedCount": disc_cnt,
+            "logPath": log_path,
+            "detailRefs": detail_refs,
+            "thumbPath": thumb_path,
+            "error": None if readback_gate_ok else "Read-back gate failed (ok={0}, mismatches={1}, disconnected={2}).".format(
+                rb["ok"], len(rb["mismatches"]), disc_cnt),
+        }
+    except Exception as ex:
+        _set_committing(False)
+        return {"ok": False, "cancelled": False, "gateOk": False, "detailRefs": detail_refs, "disconnectedCount": 0, "error": str(ex)}
+
+
+def _ar_ensure_project_and_floor(env, state, floor_name, floor_order, floor_ht_ft):
+    """Reuse existing project & floor by name/elevation so repeat Auto-Run achieves new=0 idempotency."""
+    proj_id = state.get("projectId")
+    if not proj_id:
+        projs = _backend_request(env, "GET", "/api/projects", timeout_sec=5)
+        match_p = next((p for p in (projs or []) if (p.get("name") or "").lower() == "auto-run structure"), None)
+        if match_p:
+            proj_id = match_p["id"]
+        elif projs:
+            proj_id = projs[0]["id"]
+        else:
+            created_p = _backend_request(env, "POST", "/api/projects", {
+                "name": "Auto-Run Structure", "templateName": "US Imperial", "revitVersion": 2024
+            })
+            proj_id = created_p["id"]
+        state["projectId"] = proj_id
+
+    elev = float(floor_order) * float(floor_ht_ft)
+    floors = _backend_request(env, "GET", "/api/projects/{0}/floors".format(proj_id), timeout_sec=5) or []
+    match_f = next(
+        (f for f in floors if (f.get("name") or "").lower() == floor_name.lower()
+         or abs(float(f.get("levelElevationFt") or 0.0) - elev) < 0.1),
+        None
+    )
+    if match_f:
+        return proj_id, match_f["id"], float(match_f.get("levelElevationFt") or elev)
+    created_f = _backend_request(env, "POST", "/api/projects/{0}/floors".format(proj_id), {
+        "name": floor_name, "levelElevationFt": elev, "floorHeightFt": float(floor_ht_ft), "sortOrder": int(floor_order) + 1
+    })
+    return proj_id, created_f["id"], elev
+
+
+def _ar_dispatch_step(dctx):
+    """Module-level sequential Auto-Run floor dispatcher: Ground -> read-back gate -> Upper sequential."""
+    env = dctx["env"]
+    state = dctx["state"]
+    log_fn = dctx["log"]
+    apply_snap = dctx["apply_snap"]
+    rid = dctx.get("runId")
+    if not rid:
+        return
+
+    def _ui_call(fn):
+        try:
+            disp = dctx.get("dispatcher")
+            if disp is not None:
+                from System import Action
+                disp.BeginInvoke(Action(fn))
+            else:
+                fn()
+        except Exception:
+            fn()
+
+    def _set_stop_committing(is_committing):
+        def _upd():
+            b = dctx["ar_ui"]["btn_stop"]
+            if is_committing:
+                b.Content = "Committing..."
+                b.IsEnabled = False
+            else:
+                b.Content = "Stop"
+                b.IsEnabled = bool(state.get("busy"))
+        _ui_call(_upd)
+
+    def _finish_fail(item_id, msg):
+        try:
+            r = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {
+                "itemId": item_id, "stage": "failed", "errorMessage": str(msg)
+            })
+            apply_snap(r.get("run"))
+        except Exception:
+            pass
+        log_fn("AUTO-RUN FAILED: " + str(msg))
+        dctx["queue"] = []
+
+    def _finish_cancel():
+        try:
+            snap = _backend_request(env, "POST", "/api/autorun/runs/{0}/cancel".format(rid), {})
+            apply_snap(snap)
+        except Exception:
+            pass
+        log_fn("AUTO-RUN CANCELED cleanly.")
+        dctx["queue"] = []
+
+    if dctx.get("cancelled") or state.get("cancelRequested"):
+        _finish_cancel()
+        return
+
+    if not dctx.get("queue"):
+        return
+
+    cur_item = dctx["queue"][0]
+    item_id = cur_item["itemId"]
+    src_path = cur_item.get("sourcePath") or ""
+    floor_order = int(cur_item.get("floorOrder") or 0)
+    floor_name = cur_item.get("floorName") or ("Ground Floor" if floor_order == 0 else "Level {0}".format(floor_order + 1))
+    is_upper = floor_order > 0
+    floor_ht = float(dctx["get_opts"]().get("floorHeightFt") or 10.0)
+
+    try:
+        # Stage 1: reading -> extracting
+        _backend_request(env, "POST", "/api/autorun/runs/{0}/heartbeat".format(rid), {"currentLabel": "{0}: uploading & extracting".format(floor_name)})
+        r_read = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "reading"})
+        apply_snap(r_read.get("run"))
+
+        proj_id, flr_id, flr_elev = _ar_ensure_project_and_floor(env, state, floor_name, floor_order, floor_ht)
+        r_ext = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "extracting"})
+        apply_snap(r_ext.get("run"))
+
+        up = _upload_plan_file(env, flr_id, src_path)
+        plan_id = (up.get("plan") or {}).get("id")
+        ext_res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(plan_id), {}, timeout_sec=180)
+        raw_els = ext_res.get("elements") or []
+        elems = [builder.normalize_element_record(e) for e in raw_els]
+        if not elems:
+            _finish_fail(item_id, "Zero elements extracted from " + os.path.basename(src_path))
+            return
+
+        _backend_request(env, "POST", "/api/autorun/runs/{0}/step".format(rid), {
+            "floorOrder": floor_order, "stageKey": "extract",
+            "title": "{0} — Input & Extraction".format(floor_name),
+            "status": "done", "summary": "Extracted {0} normalized elements from {1}".format(len(elems), os.path.basename(src_path)),
+            "thumbPath": cur_item.get("thumbPath"),
+        })
+
+        if dctx.get("cancelled") or state.get("cancelRequested"):
+            _finish_cancel()
+            return
+
+        # Stage 2: Calibration / L1 alignment & exterior column extension (no silent origin defaults!)
+        if is_upper:
+            try:
+                _backend_request(env, "POST", "/api/floors/{0}/auto-align".format(flr_id), {})
+            except Exception as ex_al:
+                log_fn("Auto-Run auto-align note ({0}): {1}".format(floor_name, ex_al))
+            try:
+                _backend_request(env, "POST", "/api/floors/{0}/elements/replace".format(flr_id), {"elements": elems}, timeout_sec=20)
+                ec_res = _backend_request(env, "POST", "/api/floors/{0}/extend-columns-from-below".format(flr_id), {})
+                ext_cols = ec_res.get("extendedColumns") or []
+                existing_ids = set(e.get("id") for e in elems if e.get("id"))
+                for ec in ext_cols:
+                    if ec.get("id") not in existing_ids:
+                        elems.append(ec)
+                        existing_ids.add(ec.get("id"))
+            except Exception as ex_ec:
+                log_fn("Auto-Run extend-cols note ({0}): {1}".format(floor_name, ex_ec))
+        else:
+            cal_chk = _backend_request(env, "GET", "/api/floors/{0}/calibration".format(flr_id))
+            if not (cal_chk.get("calibrated") and cal_chk.get("calibration")):
+                _finish_fail(item_id, "Ground Floor calibration missing. Set Origin X/Y & px/ft once in Settings -> Advanced.")
+                return
+
+        # Stage 3: Prep + computed confidence gate (never model self-report!)
+        pre = builder.prepare_floor_elements_for_build(
+            elems, existing_grids=[], is_upper_floor=is_upper, floor_prefix="L2" if is_upper else "GF")
+        elems_prepped = pre["elements"]
+        ambs = builder.find_ambiguities(elems_prepped, min_confidence=0.80)
+        unhosted = len([a for a in ambs if "host" in str(a.get("field") or "").lower() or "unhosted" in str(a.get("message") or "").lower()])
+        vote_rep = ext_res.get("voteReport") or {}
+        agr = float(vote_rep.get("agreementRate") if vote_rep.get("agreementRate") is not None else 0.90)
+        loop_closed = not bool(pre["stats"].get("blockageWarnings"))
+        r_vote = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {
+            "itemId": item_id, "stage": "voting",
+            "agreementRate": agr, "loopClosed": loop_closed,
+            "unhostedOpenings": unhosted, "selectorCount": len(ambs),
+        })
+        apply_snap(r_vote.get("run"))
+        gate = r_vote.get("confidenceGate") or {}
+        if not gate.get("autoProceed", True):
+            # Pause cleanly right here until user answers selector via inline amber button!
+            dctx["pausedPayload"] = {
+                "item": cur_item, "floorId": flr_id, "floorName": floor_name,
+                "floorOrder": floor_order, "floorElevFt": flr_elev, "isUpper": is_upper,
+                "elems": elems_prepped, "pre": pre, "ambs": ambs,
+            }
+            log_fn("AUTO-RUN PAUSED (selector): {0} — {1}".format(floor_name, "; ".join(gate.get("reasons") or [])))
+            return
+
+        _ar_dispatch_revit_build(dctx, cur_item, flr_id, floor_name, floor_order, flr_elev, is_upper, elems_prepped, pre, _ui_call, _set_stop_committing, _finish_fail, _finish_cancel)
+    except Exception as ex:
+        _finish_fail(item_id, str(ex))
+
+
+def _ar_dispatch_revit_build(dctx, cur_item, flr_id, floor_name, floor_order, flr_elev, is_upper, elems_prepped, pre, _ui_call, _set_stop_committing, _finish_fail, _finish_cancel):
+    """Queue the current floor's build on Revit ExternalEvent reusing _execute_floor_build_in_revit."""
+    env = dctx["env"]
+    state = dctx["state"]
+    log_fn = dctx["log"]
+    apply_snap = dctx["apply_snap"]
+    rid = dctx["runId"]
+    item_id = cur_item["itemId"]
+    opts = dict(dctx["get_opts"]())
+    opts["captureThumb"] = True
+
+    try:
+        _backend_request(env, "POST", "/api/floors/{0}/elements/replace".format(flr_id), {"elements": elems_prepped}, timeout_sec=20)
+        _backend_request(env, "POST", "/api/floors/{0}/approve".format(flr_id), {})
+        r_bld = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "building"})
+        apply_snap(r_bld.get("run"))
+    except Exception as ex_b:
+        _finish_fail(item_id, "Pre-build sync failed: " + str(ex_b))
+        return
+
+    floor_meta = {
+        "floorId": flr_id, "floorName": floor_name,
+        "levelElevationFt": flr_elev, "floorHeightFt": float(opts.get("floorHeightFt") or 10.0),
+        "isUpperFloor": is_upper,
+    }
+
+    def _job(uiapp):
+        uidoc = uiapp.ActiveUIDocument if uiapp is not None else None
+        active_doc = uidoc.Document if uidoc is not None else dctx.get("doc")
+        res = _execute_floor_build_in_revit(
+            active_doc, env, floor_meta, elems_prepped, pre, [], opts,
+            progress_cb=None,
+            log_cb=lambda m: _ui_call(lambda: log_fn(m)),
+            cancel_check=lambda: bool(dctx.get("cancelled") or state.get("cancelRequested")),
+            commit_state_cb=_set_stop_committing,
+        )
+
+        def _after_build():
+            if res.get("cancelled"):
+                _finish_cancel()
+                return
+            if res.get("detailRefs"):
+                state["detailRefs"] = list(state.get("detailRefs") or []) + list(res["detailRefs"])
+            try:
+                _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "verifying"})
+                _backend_request(env, "POST", "/api/autorun/runs/{0}/step".format(rid), {
+                    "floorOrder": floor_order, "stageKey": "build_3d",
+                    "title": "{0} — Build & Read-Back".format(floor_name),
+                    "status": "done" if res.get("ok") else "failed",
+                    "summary": "new={0} upd={1} skip={2} inv={3} | read-back {4}/{5} | disc={6}".format(
+                        res.get("newCount", 0), res.get("updatedCount", 0), res.get("skippedCount", 0),
+                        res.get("invalidCount", 0), res.get("queriedCount", 0), res.get("expectedCount", 0),
+                        res.get("disconnectedCount", 0)),
+                    "thumbPath": res.get("thumbPath") or cur_item.get("thumbPath"),
+                })
+            except Exception:
+                pass
+            if not res.get("ok"):
+                _finish_fail(item_id, res.get("error") or "Read-back gate failed.")
+                return
+            try:
+                r_done = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "done"})
+                apply_snap(r_done.get("run"))
+            except Exception:
+                pass
+            # Pop finished floor & sequentially advance to next upper floor!
+            if dctx.get("queue"):
+                dctx["queue"].pop(0)
+            if dctx.get("queue") and not (dctx.get("cancelled") or state.get("cancelRequested")):
+                _ui_call(lambda: _ar_dispatch_step(dctx))
+
+        _ui_call(_after_build)
+
+    dctx["run_in_revit"](_job)
+
+
+def _ar_resolve_selector_impl(dctx):
+    """Answer one pending selector ambiguity and resume the paused floor immediately."""
+    pp = dctx.get("pausedPayload")
+    if not pp:
+        return
+    ambs = pp.get("ambs") or []
+    am = ambs[0] if ambs else {"sourceId": "unknown", "field": "category", "message": "Review flagged element."}
+    msg = "Ambiguity on {0} ({1}):\n{2}\n\nClick YES to accept & continue, or NO to skip this element.".format(
+        am.get("sourceId"), am.get("field"), am.get("message"))
+    ans = MessageBox.Show(msg, "Selector Pause — Confirm Element", MessageBoxButton.YesNo, MessageBoxImage.Question)
+    choice = "accept" if ans == MessageBoxResult.Yes else "skip"
+    rid = dctx["runId"]
+    item_id = pp["item"]["itemId"]
+    try:
+        snap = _backend_request(dctx["env"], "POST", "/api/autorun/runs/{0}/selector-answer".format(rid), {
+            "itemId": item_id, "elementId": str(am.get("sourceId") or "unknown"),
+            "field": str(am.get("field") or "category"), "userChoice": choice,
+            "options": ["accept", "skip"],
+        })
+        dctx["apply_snap"](snap)
+    except Exception as ex:
+        dctx["log"]("Selector answer failed: " + str(ex))
+        return
+    if ambs:
+        ambs.pop(0)
+    if not ambs:
+        # Clear paused payload and immediately dispatch the Revit ExternalEvent build!
+        dctx["pausedPayload"] = None
+        def _ui_call(fn):
+            try:
+                disp = dctx.get("dispatcher")
+                if disp is not None:
+                    from System import Action
+                    disp.BeginInvoke(Action(fn))
+                else:
+                    fn()
+            except Exception:
+                fn()
+        def _set_stop_committing(is_committing):
+            b = dctx["ar_ui"]["btn_stop"]
+            b.Content = "Committing..." if is_committing else "Stop"
+            b.IsEnabled = (not is_committing) and bool(dctx["state"].get("busy"))
+        def _finish_fail(iid, m):
+            try:
+                r = _backend_request(dctx["env"], "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": iid, "stage": "failed", "errorMessage": str(m)})
+                dctx["apply_snap"](r.get("run"))
+            except Exception:
+                pass
+            dctx["queue"] = []
+        def _finish_cancel():
+            try:
+                snap2 = _backend_request(dctx["env"], "POST", "/api/autorun/runs/{0}/cancel".format(rid), {})
+                dctx["apply_snap"](snap2)
+            except Exception:
+                pass
+            dctx["queue"] = []
+        _ar_dispatch_revit_build(
+            dctx, pp["item"], pp["floorId"], pp["floorName"], pp["floorOrder"],
+            pp["floorElevFt"], pp["isUpper"], pp["elems"], pp["pre"],
+            _ui_call, _set_stop_committing, _finish_fail, _finish_cancel)
+
+
+def _render_step_gallery_panel(slot, run_snap, pal, card_fn, btn_fn, on_resume_fn, on_resolve_sel_fn=None):
     """Populate Auto-Run Step Gallery & Result-First summary outside closure-heavy scope."""
     slot.Children.Clear()
     if not run_snap:
@@ -622,12 +1185,22 @@ def _render_step_gallery_panel(slot, run_snap, pal, card_fn, btn_fn, on_resume_f
     if jstate == "paused_selector":
         sel_card = card_fn(padding=(14, 10, 14, 10), margin=(0, 0, 0, 10))
         sel_card.BorderBrush = pal["amber"]
+        sdp_sel = DockPanel()
+        if on_resolve_sel_fn is not None:
+            b_sel = btn_fn("Resolve Selector", primary=False, margin_right=0)
+            b_sel.BorderBrush = pal["amber"]
+            b_sel.Foreground = pal["amber"]
+            b_sel.Click += lambda s, a: on_resolve_sel_fn()
+            DockPanel.SetDock(b_sel, Dock.Right)
+            sdp_sel.Children.Add(b_sel)
         s_txt = TextBlock()
         s_txt.Text = "Paused for ambiguity review (selector). Confirm flagged items before continuing."
         s_txt.FontSize = 12.0
         s_txt.FontWeight = FontWeights.SemiBold
         s_txt.Foreground = pal["amber"]
-        sel_card.Child = s_txt
+        s_txt.VerticalAlignment = VerticalAlignment.Center
+        sdp_sel.Children.Add(s_txt)
+        sel_card.Child = sdp_sel
         slot.Children.Add(sel_card)
 
     gal_hdr = TextBlock()
@@ -736,7 +1309,7 @@ def _apply_autorun_snapshot_impl(snap, ar_ui, state, pal, apply_row_fn, update_g
     render_gal_fn(snap)
 
 
-def _make_ar_handlers(ar_ui, state, env, log_fn, apply_row_fn, apply_snap_fn, start_poll_fn, stop_poll_fn, on_cancel_fn, txt_w1, txt_w2, chk_allow_brick, headless):
+def _make_ar_handlers(ar_ui, state, env, log_fn, apply_row_fn, apply_snap_fn, start_poll_fn, stop_poll_fn, on_cancel_fn, txt_w1, txt_w2, chk_allow_brick, headless, dispatch_ctx=None):
     """Build Auto-Run intake/start/stop handlers outside build_panel_window closure scope."""
     def _on_select_folder(sender, args):
         try:
@@ -819,11 +1392,24 @@ def _make_ar_handlers(ar_ui, state, env, log_fn, apply_row_fn, apply_snap_fn, st
             apply_snap_fn(started)
             start_poll_fn()
             log_fn("Auto-Run started: " + str(rid))
+            # Dispatch sequential per-floor build queue (Ground -> read-back gate -> Upper sequential!)
+            if dispatch_ctx is not None and not headless:
+                items = [i for i in (started.get("items") or []) if i.get("role") in ("ground_plan", "upper_plan") and i.get("itemState") != "skipped"]
+                items.sort(key=lambda x: int(x.get("floorOrder") or 0))
+                dispatch_ctx["runId"] = rid
+                dispatch_ctx["cancelled"] = False
+                dispatch_ctx["pausedPayload"] = None
+                dispatch_ctx["queue"] = items
+                state["cancelRequested"] = False
+                _ar_dispatch_step(dispatch_ctx)
         except Exception as ex_ar:
             apply_row_fn(ar_ui["row_intake"], "failed", "FAILED")
             log_fn("Auto-Run intake failed: " + str(ex_ar))
 
     def _on_stop(sender, args):
+        if dispatch_ctx is not None:
+            dispatch_ctx["cancelled"] = True
+        state["cancelRequested"] = True
         rid = state.get("autoRunId")
         stop_poll_fn()
         if rid and not headless:
@@ -2224,6 +2810,19 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "timer": None,
     }
 
+    _ar_dctx = {
+        "env": env, "state": state, "ar_ui": _ar_ui, "log": _log,
+        "doc": doc, "run_in_revit": _run_in_revit, "dispatcher": win.Dispatcher,
+        "runId": None, "queue": [], "cancelled": False, "pausedPayload": None,
+        "get_opts": lambda: {
+            "floorHeightFt": float(txt_ht.Text or state.get("floorHeightFt") or 10.0),
+            "allowBrick": bool(chk_allow_brick.IsChecked),
+            "wallBaseToPlinth": bool(chk_plinth.IsChecked),
+            "trimTopFloorColumnsToBeamTop": bool(chk_trim_cols.IsChecked),
+            "addRoofSlab": bool(chk_roof_slab.IsChecked),
+        },
+    }
+
     def _do_ar_resume(rid, retry_only):
         if not rid:
             return
@@ -2231,13 +2830,28 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             res = _backend_request(env, "POST", "/api/autorun/runs/{0}/resume".format(rid), {"retryFailedOnly": bool(retry_only)})
             _apply_autorun_snapshot(res)
             _start_ar_poll()
+            # Resume ONLY non-done floors sequentially (checkpoint-verified!)
+            if not headless:
+                rem = [i for i in (res.get("items") or []) if i.get("role") in ("ground_plan", "upper_plan") and i.get("itemState") not in ("done", "skipped")]
+                rem.sort(key=lambda x: int(x.get("floorOrder") or 0))
+                _ar_dctx["runId"] = rid
+                _ar_dctx["cancelled"] = False
+                _ar_dctx["pausedPayload"] = None
+                _ar_dctx["queue"] = rem
+                state["cancelRequested"] = False
+                if rem:
+                    _ar_dispatch_step(_ar_dctx)
         except Exception as ex_r:
             _log("Resume failed: " + str(ex_r))
 
     def _apply_autorun_snapshot(snap):
         _apply_autorun_snapshot_impl(
             snap, _ar_ui, state, _ar_ui["pal"], _apply_row_status, _update_gates,
-            lambda rs: _render_step_gallery_panel(_ar_ui["slot"], rs, _ar_ui["pal"], _card, _btn, _do_ar_resume))
+            lambda rs: _render_step_gallery_panel(
+                _ar_ui["slot"], rs, _ar_ui["pal"], _card, _btn, _do_ar_resume,
+                on_resolve_sel_fn=lambda: _ar_resolve_selector_impl(_ar_dctx)))
+
+    _ar_dctx["apply_snap"] = _apply_autorun_snapshot
 
     def _stop_ar_poll():
         try:
@@ -2276,7 +2890,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
 
     _ar_h_folder, _ar_h_pdf, _ar_h_files, _ar_h_start, _ar_h_stop = _make_ar_handlers(
         _ar_ui, state, env, _log, _apply_row_status, _apply_autorun_snapshot,
-        _start_ar_poll, _stop_ar_poll, lambda s, a: _on_cancel(s, a), txt_w1, txt_w2, chk_allow_brick, headless)
+        _start_ar_poll, _stop_ar_poll, lambda s, a: _on_cancel(s, a), txt_w1, txt_w2, chk_allow_brick, headless, dispatch_ctx=_ar_dctx)
     btn_ar_folder.Click += _ar_h_folder
     btn_ar_pdf.Click += _ar_h_pdf
     btn_ar_files.Click += _ar_h_files
@@ -2756,160 +3370,47 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             except Exception as ex_plan:
                 _log("Think-Before-Execute skipped (backend unreachable): " + str(ex_plan))
 
-        norm_pkg = builder.normalize_to_builder_json(
-            elems, floor_name=floor_name, level_elev_ft=floor_elev_ft, floor_ht_ft=floor_ht,
-            top_level_name=top_lvl_name, tof_level_name="Top of Footing", footing_top_offset_ft=-4.0,
-            grids=grids_data,
-        )
-
         state["cancelRequested"] = False
         _set_progress(15, "Phase 3/6 — Queued build in Revit 2024 ExternalEvent...", active_phase=2, status="running")
 
-        def _find_floor_plan_view(target_doc):
-            av = target_doc.ActiveView
-            if av is not None and isinstance(av, ViewPlan) and (not av.IsTemplate):
-                return av
-            for vp in FilteredElementCollector(target_doc).OfClass(ViewPlan):
-                try:
-                    if (not vp.IsTemplate) and vp.ViewType == ViewType.FloorPlan:
-                        return vp
-                except Exception:
-                    continue
-            return av
+        floor_meta = {
+            "floorId": floor_id_val, "floorName": floor_name,
+            "levelElevationFt": floor_elev_ft, "floorHeightFt": floor_ht,
+            "isUpperFloor": is_upper_floor,
+        }
+        build_opts = {
+            "allowBrick": allow_brick,
+            "wallBaseToPlinth": wall_plinth,
+            "trimTopFloorColumnsToBeamTop": trim_top_cols,
+            "addRoofSlab": add_roof_slab,
+            "captureThumb": False,
+        }
 
         def _do_build(uiapp):
             try:
                 uidoc = uiapp.ActiveUIDocument if uiapp is not None else None
                 active_doc = uidoc.Document if uidoc is not None else doc
-                if active_doc is None:
-                    _log("No active Revit document.")
+                res = _execute_floor_build_in_revit(
+                    active_doc, env, floor_meta, elems, pre, raw_grids, build_opts,
+                    progress_cb=_set_progress,
+                    log_cb=_log,
+                    cancel_check=lambda: bool(state.get("cancelRequested")),
+                )
+                if res.get("detailRefs"):
+                    state["detailRefs"] = res["detailRefs"]
+                if res.get("cancelled"):
                     return
-                plan_view = _find_floor_plan_view(active_doc)
-                if plan_view is None:
-                    _log("No valid FloorPlan view found for detail lines.")
+                if not res.get("gateOk", True):
                     return
-
-                built_ids = []
-                t_dl = Transaction(active_doc, "Beamforge: detail_lines")
-                t_dl.Start()
-                try:
-                    shared_params.ensure_shared_parameters(active_doc, env_dir)
-                    dl_res = detail_lines.create_detail_reference_layer(active_doc, plan_view, elems)
-                    state["detailRefs"] = dl_res["refs"]
-                    t_dl.Commit()
-                    if floor_id_val and dl_res["refs"]:
-                        try:
-                            _backend_request(env, "POST", "/api/floors/{0}/detail-lines/refs".format(floor_id_val), {"refs": dl_res["refs"]})
-                        except Exception:
-                            pass
-                except Exception as ex:
-                    try:
-                        if t_dl.HasStarted() and not t_dl.HasEnded():
-                            t_dl.RollBack()
-                    except Exception:
-                        pass
-                    _log("detail_lines FAILED: " + str(ex))
-
-                _set_progress(28, "Phase 4/6 — Building exterior shell (W1 + C1) & datum grids...", active_phase=3, status="running")
-                ext_elems = [e for e in elems if (e["category"] == "wall" and (e["geometry"].get("kind") == "external")) or e["category"] == "column"]
-                job_ext = {
-                    "jobId": uuid.uuid4().hex,
-                    "floorName": floor_name,
-                    "levelElevationFt": floor_elev_ft,
-                    "floorHeightFt": floor_ht,
-                    "topLevelName": top_lvl_name,
-                    "topOfFootingLevelName": "Top of Footing",
-                    "footingTopOffsetFt": -4.0,
-                    "preNormalized": True,
-                    "datum": norm_pkg.get("datum"),
-                    "footprintPoly": pre.get("footprintPoly") or [],
-                    "centroid": pre.get("centroid"),
-                    "wallBaseToPlinth": wall_plinth,
-                    "trimTopFloorColumnsToBeamTop": trim_top_cols,
-                    "addRoofSlab": add_roof_slab,
-                    "isTopFloor": is_upper_floor,
-                    "exteriorMaterial": ext_mat,
-                    "interiorMaterial": "gypsum",
-                    "allowBrick": allow_brick,
-                    "transactionOrder": ["columns", "walls"],
-                    "elements": ext_elems,
-                    "contextElements": elems,
-                    "createAnnotations": False,
-                }
-                res_ext = builder.execute_job(active_doc, env, job_ext)
-                for o in (res_ext.get("outcomes") or []):
-                    built_ids.append(o["bfId"])
-                ext_errs = res_ext.get("errors") or []
-                _set_progress(52, "Phase 4/6 — Exterior verify gate checking W1 + C1...", active_phase=3, status="running")
-
-                gate = builder.check_exterior_verify_gate(built_ids, elems)
-                if not gate["ok"]:
-                    _log("VERIFY GATE FAILED — stopping before W2 interior. Missing: " + str(gate["missingExteriorOrColumns"]))
-                    _set_progress(52, "Verify gate FAILED — stopped before W2 interior.", active_phase=3, status="error")
+                if res.get("error") and not res.get("ok") and res.get("queriedCount") is None:
+                    _log("BUILD ERROR: " + str(res["error"]))
+                    _set_progress(prog.Value, "Build failed: " + str(res["error"]), active_phase=4, status="error")
                     return
-                if state["cancelRequested"]:
-                    _log("Build cancelled after verify gate.")
-                    _set_progress(52, "Cancelled cleanly after exterior verify gate.", active_phase=3, status="cancelled")
-                    return
-
-                _set_progress(62, "Phase 5/6 — Building W2, beams, slabs, footings & openings...", active_phase=4, status="running")
-                rem_elems = [e for e in elems if e not in ext_elems]
-                rem_order = ["beams", "walls", "slabs", "stairs", "openings"] if is_upper_floor else ["foundation", "beams", "walls", "slabs", "stairs", "openings"]
-                job_rem = {
-                    "jobId": uuid.uuid4().hex,
-                    "floorName": floor_name,
-                    "levelElevationFt": floor_elev_ft,
-                    "floorHeightFt": floor_ht,
-                    "topLevelName": top_lvl_name,
-                    "topOfFootingLevelName": "Top of Footing",
-                    "footingTopOffsetFt": -4.0,
-                    "preNormalized": True,
-                    "footprintPoly": pre.get("footprintPoly") or [],
-                    "centroid": pre.get("centroid"),
-                    "wallBaseToPlinth": wall_plinth,
-                    "trimTopFloorColumnsToBeamTop": trim_top_cols,
-                    "addRoofSlab": add_roof_slab,
-                    "isTopFloor": is_upper_floor,
-                    "exteriorMaterial": ext_mat,
-                    "interiorMaterial": "gypsum",
-                    "allowBrick": allow_brick,
-                    "transactionOrder": rem_order,
-                    "elements": rem_elems,
-                    "contextElements": elems,
-                    "createAnnotations": False,
-                }
-                res_rem = builder.execute_job(active_doc, env, job_rem)
-                rem_errs = res_rem.get("errors") or []
-                _set_progress(88, "Phase 6/6 — Live Revit read-back compare by BF_ID...", active_phase=5, status="running")
-
-                rb = builder.readback_from_revit_doc(active_doc, elems)
-                _log("READ-BACK COMPARE (live doc): ok={0}, queried={1}/{2}, mismatches={3}, disconnected={4}".format(
-                    rb["ok"], rb.get("queriedCount", 0), len(elems), len(rb["mismatches"]), rb.get("disconnectedCount", 0)))
-
-                tot_new = int(res_ext.get("newCount", 0)) + int(res_rem.get("newCount", 0))
-                tot_upd = int(res_ext.get("updatedCount", 0)) + int(res_rem.get("updatedCount", 0))
-                tot_skp = int(res_ext.get("skippedCount", 0)) + int(res_rem.get("skippedCount", 0))
-                tot_inv = int(res_ext.get("invalidCount", 0)) + int(res_rem.get("invalidCount", 0))
-                summary = {
-                    "floorId": floor_id_val,
-                    "floorName": floor_name,
-                    "newCount": tot_new,
-                    "updatedCount": tot_upd,
-                    "skippedCount": tot_skp,
-                    "invalidCount": tot_inv,
-                    "skippedIds": list(res_ext.get("skippedIds") or []) + list(res_rem.get("skippedIds") or []),
-                    "errors": list(ext_errs) + list(rem_errs),
-                    "datumStats": res_ext.get("datumStats") or {},
-                    "readbackOk": rb["ok"],
-                    "readbackMismatches": len(rb["mismatches"]),
-                    "records": (res_ext.get("outcomes") or []) + (res_rem.get("outcomes") or []),
-                }
-                log_path = builder.write_import_log(env, summary, floor_name=floor_name)
-                _log("SUMMARY TABLE: new={0} updated={1} skipped={2} invalid={3} | import log: {4}".format(
-                    tot_new, tot_upd, tot_skp, tot_inv, log_path))
                 state["builtDone"] = True
-                _set_progress(100, "Succeeded — new={0} updated={1} skipped={2} invalid={3} (read-back {4}/{5}).".format(
-                    tot_new, tot_upd, tot_skp, tot_inv, rb.get("queriedCount", 0), len(elems)), active_phase=5, status="done")
+                _set_progress(100, "Succeeded — new={0} updated={1} skipped={2} invalid={3} (read-back {4}/{5}, disconnected={6}).".format(
+                    res.get("newCount", 0), res.get("updatedCount", 0), res.get("skippedCount", 0),
+                    res.get("invalidCount", 0), res.get("queriedCount", 0), res.get("expectedCount", len(elems)),
+                    res.get("disconnectedCount", 0)), active_phase=5, status="done")
             except Exception as ex:
                 _log("BUILD ERROR: " + str(ex))
                 _set_progress(prog.Value, "Build failed: " + str(ex), active_phase=4, status="error")

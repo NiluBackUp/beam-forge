@@ -15,8 +15,11 @@ import os
 import time
 
 try:
+    from System.Collections.Generic import List as NetList
     from Autodesk.Revit.DB import (
+        ElementId,
         ExportImageOptions,
+        ExportRange,
         FilteredElementCollector,
         FitDirectionType,
         ImageExportOptions,
@@ -177,3 +180,55 @@ def capture_orbit_screenshots(doc, floor_name="model", pixel_size=1024):
             continue
 
     return {"ok": len(exported) > 0, "captureDir": out_dir, "files": sorted(exported)}
+
+
+def capture_single_3d_thumbnail(doc, floor_name="floor", pixel_size=640):
+    """Export one fast NE isometric PNG of Beamforge_Orbit_Check for the Auto-Run Step Gallery."""
+    if not HAS_REVIT or doc is None:
+        return {"ok": False, "error": "Revit API unavailable or no active document.", "path": None}
+    out_dir = get_capture_dir(floor_name)
+    center, dist = _compute_scene_center(doc)
+    tx = Transaction(doc, "Beamforge: Gallery 3D Snapshot")
+    tx.Start()
+    try:
+        view = _get_or_create_orbit_view(doc)
+        if view is None:
+            tx.RollBack()
+            return {"ok": False, "error": "No 3D ViewFamilyType found.", "path": None}
+        unit = XYZ(1.0, 1.0, 0.75).Normalize()
+        eye = XYZ(center.X + unit.X * dist, center.Y + unit.Y * dist, center.Z + unit.Z * dist)
+        fwd = XYZ(-unit.X, -unit.Y, -unit.Z).Normalize()
+        up_ref = XYZ(0.0, 0.0, 1.0)
+        right = fwd.CrossProduct(up_ref).Normalize()
+        up = right.CrossProduct(fwd).Normalize()
+        view.SetOrientation(ViewOrientation3D(eye, up, fwd))
+        tx.Commit()
+    except Exception as ex:
+        try:
+            if tx.HasStarted() and not tx.HasEnded():
+                tx.RollBack()
+        except Exception:
+            pass
+        return {"ok": False, "error": family_loader.to_text(ex), "path": None}
+
+    try:
+        label = "gallery-ne"
+        opts = ImageExportOptions()
+        opts.ExportRange = ExportRange.SetOfViews
+        view_ids = NetList[ElementId]()
+        view_ids.Add(view.Id)
+        opts.SetViewsAndSheets(view_ids)
+        opts.FilePath = os.path.join(out_dir, label)
+        opts.HLRandWFViewsFileType = ImageFileType.PNG
+        opts.ShadowViewsFileType = ImageFileType.PNG
+        opts.ImageResolution = ImageResolution.DPI_150
+        opts.ZoomType = ZoomFitType.FitToPage
+        opts.FitDirection = FitDirectionType.Horizontal
+        opts.PixelSize = int(pixel_size)
+        doc.ExportImage(opts)
+        for fn in sorted(os.listdir(out_dir)):
+            if fn.lower().startswith(label) and fn.lower().endswith(".png"):
+                return {"ok": True, "path": os.path.join(out_dir, fn), "captureDir": out_dir}
+        return {"ok": False, "error": "ExportImage produced no PNG.", "path": None}
+    except Exception as ex2:
+        return {"ok": False, "error": family_loader.to_text(ex2), "path": None}

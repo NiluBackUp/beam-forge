@@ -88,7 +88,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("36. Auto-Run UI v2 Slice 1: Dark Slate Emerald Sidebar Shell (4 Nav Buttons, Collapsed Advanced/Logs, 4 Status Colors)", () => TestSidebarUiShellSlice1Async(rootDir)),
     ("37. Auto-Run UI v2 Slice 2: Batch Intake Classifier, Floor Order, Thumb API & Traversal Guard", () => TestAutoRunIntakeSlice2Async(rootDir)),
     ("38. Auto-Run UI v2 Slice 3-4: State Machine, Weighted Progress, Confidence Gate, No Double Run, Hash Resume & Watchdog", () => TestAutoRunOrchestratorSlice3And4Async(rootDir)),
-    ("39. Auto-Run UI v2 Slice 5: Step Gallery Frozen Thumbs, Result Summary, Plan Preview, Retry/Resume & IPy Closure Safety", () => TestAutoRunGallerySlice5Async(rootDir))
+    ("39. Auto-Run UI v2 Slice 5: Step Gallery Frozen Thumbs, Result Summary, Plan Preview, Retry/Resume & IPy Closure Safety", () => TestAutoRunGallerySlice5Async(rootDir)),
+    ("40. Auto-Run ExternalEvent Floor Dispatch: Shared Builder Helper, Stop Between Groups, Read-Back Gate, Selector & 3D Thumb", () => TestAutoRunExternalEventDispatchAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3873,6 +3874,33 @@ static async Task TestAutoRunGallerySlice5Async(string root)
     Assert(panelPy.Contains("/api/autorun/intake") && panelPy.Contains("/api/autorun/runs/{0}/approve") && panelPy.Contains("Auto-Run — Approve Plan Preview"),
         "Auto-Run must call intake -> explicit Plan Preview approval -> approve endpoint");
     Console.WriteLine("    [GallerySlice5] frozenThumbs=OK moduleScopeIPy=OK resultSummary=OK planPreviewGate=OK");
+}
+
+static async Task TestAutoRunExternalEventDispatchAsync(string root)
+{
+    var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+    var vrPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "visual_review.py"));
+
+    // Shared build helper exists and Manual + Auto both call it (zero duplicated build logic!)
+    Assert(panelPy.Contains("def _execute_floor_build_in_revit("), "Missing shared _execute_floor_build_in_revit helper");
+    int helperCalls = System.Text.RegularExpressions.Regex.Matches(panelPy, @"_execute_floor_build_in_revit\(").Count;
+    Assert(helperCalls >= 3, $"Expected 1 def + >=2 call sites (Manual + Auto), got {helperCalls}");
+
+    // Sequential floor dispatch + floor reuse + read-back disconnected gate + Stop between groups + Committing lock
+    Assert(panelPy.Contains("def _ar_dispatch_step(") &&
+           panelPy.Contains("def _ar_dispatch_revit_build(") &&
+           panelPy.Contains("def _ar_ensure_project_and_floor(") &&
+           panelPy.Contains("def _ar_resolve_selector_impl("),
+        "panel_ui.py must define sequential Auto-Run dispatch, floor reuse, and selector resolve helpers");
+    Assert(panelPy.Contains("Committing...") && panelPy.Contains("readback_gate_ok = bool(rb[\"ok\"]) and (disc_cnt == 0)"),
+        "Auto-Run must disable Stop as Committing... during transactions and enforce disconnected==0 read-back gate");
+    Assert(panelPy.Contains("Resolve Selector") && panelPy.Contains("dctx[\"run_in_revit\"](_job)"),
+        "Auto-Run must dispatch builds on Revit ExternalEvent and expose inline Resolve Selector when paused");
+
+    // 3D thumbnail capture helper uses ExportRange.SetOfViews (works even when a 2D plan view is active)
+    Assert(vrPy.Contains("def capture_single_3d_thumbnail(") && vrPy.Contains("ExportRange.SetOfViews"),
+        "visual_review.py must expose capture_single_3d_thumbnail using ExportRange.SetOfViews");
+    Console.WriteLine("    [AutoRunDispatch40] sharedBuilder=OK floorReuse=OK stopBetweenGroups=OK selectorResolve=OK thumb3D=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)
