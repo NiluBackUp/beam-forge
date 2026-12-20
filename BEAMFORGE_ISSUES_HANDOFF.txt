@@ -1,0 +1,246 @@
+================================================================================
+BEAMFORGE — ISSUES, ROOT CAUSES & AI AGENT HANDOFF
+Date: 2026-12-20
+Purpose: Clean, factual brief so another AI agent can immediately understand
+         what went wrong, the fundamental problems in the codebase, what has
+         already been fixed locally, and what still needs fixing.
+================================================================================
+
+1. PROJECT OVERVIEW & LOCKED RULES
+--------------------------------------------------------------------------------
+- Repo: beam-forge (Revit 2024 + pyRevit IronPython 2.7 + .NET 8 C# backend)
+- Primary UI: pyRevit panel inside Revit 2024 (4 numbered steps only):
+    1. Upload & Analyze Plan
+    2. Align Origin / Extend L1 Ext Cols
+    3. Approve Overlay  (never merged with Analyze or Build)
+    4. Think & Build in Revit
+- Secondary UI: Localhost web app is ONLY for settings, projects, run history,
+  lessons learned, parameter defaults, and repair (no Build button on localhost).
+- Scope: Structure Phase 1 only (W1 ext wall, W2 int partition, C1 column,
+  B1 beam, S1 slab, F1 footing, straight stair, D1/D2/D3 doors, WIN1/WIN2/WIN3
+  windows). No curtain walls, furniture, fixtures, finishes, loads, or rebar.
+- Single transform: worldFt = (imagePx - originPx) / pixelsPerFoot (no
+  hardcoded origins or silent scale defaults).
+- IronPython 2.7 rules (Revit 2024):
+    * Never access bare .Name on Revit Element / ElementType; use
+      family_loader.get_element_name() / set_element_name().
+    * Use clr.Reference[Family]() / clr.Reference[FamilySymbol]() for LoadFamily.
+    * Do not pass daemon= kwarg to threading.Thread.__init__.
+    * Run StairsEditScope (from Autodesk.Revit.DB) outside Transaction blocks.
+- Security / hygiene: Never commit or print .env, GEMINI_API_KEY,
+  BEAMFORGE_BRIDGE_TOKEN, *.pfx, *.db, dist/, or personal absolute paths.
+  Never close Revit or run BeamforgeSetup.exe --repair without asking.
+
+
+2. EVERY ISSUE THE USER REPORTED
+--------------------------------------------------------------------------------
+[A] FLOOR-PLAN WALL & DOOR MISMATCH (Level 0 & Level 1)
+  - Built Revit walls did not match the uploaded floor-plan images.
+  - Some interior walls were shifted by 5"-12", doors were placed inside solid
+    walls or omitted completely, and closet/suite walls were missing.
+  - Concrete verified examples on Level 2 (tests/fixtures/level-2-plan.jpg):
+      * L2-WL-I07 (Bath2/Master) was 12.0" too high (31.73 vs 32.73 ft) and
+        missing the Bath2 ensuite door (L2-DR-07 at x=5.64).
+      * L2-WL-I05 (Bath1 east wall) shifted (9.85 vs 9.67 ft); Bath1 door
+        (L2-DR-04) was 17.4" too low inside a solid gray wall (23.00 vs 21.55).
+      * L2-WL-I09 (Study west) shifted 6.2" (13.91 vs 13.39 ft); L2-DR-06
+        shifted 10.3" (28.50 vs 29.36 ft).
+      * L2-WL-I10 (Study/Bed3) shifted 4.7" (22.45 vs 22.06 ft).
+      * L2-WL-I03 (Bed2/Hobbie closet) shifted 6.1" (22.45 vs 21.94 ft).
+      * 4 interior walls were missing entirely: L2-WL-I11 (Bed1/Bed2 jamb stub),
+        L2-WL-I12 (Master Suite entry wall + door L2-DR-05), L2-WL-I13 (Study
+        closet north wall), L2-WL-I14 (Study north wall).
+      * L2-WL-I08 cut straight across an open hallway above Study's closet.
+  - Ground Floor (ground-floor-plan.jpg):
+      * GF-WL-I03 traces a low kitchen breakfast-bar/counter return, NOT a
+        full-height wall (still retained in fixture for Test 14 parity).
+      * Core exterior & interior walls match source pixels tightly.
+  - User rule: Never assume wall positions. Every wall and opening must come
+    from the actual uploaded drawing pixels and match both Level 0 and Level 1.
+
+[B] BEAMS & SLAB OVERLAP / DISCONNECTED / OVERHANGING BEAMS
+  - Second-level floor slab (S1) overlapped the top band of B1 beams instead of
+    sitting cleanly on top of them.
+  - Beams were missing over Level 2 interior walls (leaving bare, topless walls).
+  - Beams extended/overhung past exterior walls into open air where no walls
+    exist (e.g., NE terrace overhang beams GF-BM-02 / GF-BM-03 and snapped
+    bump-out overhangs sticking 1.33 ft past the east wall at x=32.64).
+  - Beams did not cleanly connect wall-to-wall / column-to-column in places.
+
+[C] MULTI-FLOOR ALIGNMENT, FOOTINGS & COLUMN EXTENSION
+  - Level 2 origin was misaligned relative to Level 1 (shifted by dx=+40 px,
+    dy=-34.5 px between 709x1050 Ground Floor and 708x909 Level 2).
+  - Upper floors previously kept stale Level 1 overlay data, hardcoded
+    levelElevationFt=0.0, and attached/synthesized footings on Level 2+.
+  - Only exterior (W1-touching) columns should extend upward from lower floors
+    (never copy internal center piers, terrace/canopy posts, or lower-floor
+    doors/windows). Extended exterior columns must be checked for >= 0.90 ft
+    jamb clearance against upper-floor openings.
+
+[D] REVIT FAMILY LOADING, INSTALLER & IRONPYTHON 2.7 ERRORS
+  - Early errors: ImportError: No module named beamforge; IronPython TypeError
+    for threading.Thread(..., daemon=True); bare .Name errors on Revit
+    ElementType/WallType (156x wall failures); missing column families (135x);
+    cascade "Host wall not found" opening errors; "Can't cut instance" when two
+    window sizes shared one FamilySymbol name.
+  - Note: Old failed Build Runs persist in SQLite beamforge.db — always check
+    card timestamps against the latest BeamforgeSetup.exe / build time first.
+
+[E] UI, WORKFLOW & BACKEND INTEGRATION
+  - Too many confusing/dead buttons; workflow order was hard to follow and users
+    could click earlier buttons mid-run and crash state.
+  - Load Demo did not sync elements to SQLite, causing Think-Before-Execute and
+    Extend L1 Ext Cols to see empty/wrong floor data.
+  - Extend L1 Ext Cols previously replaced state["elements"] with wrapped
+    objects and disabled Approve Overlay.
+  - Live upload sent application/octet-stream MIME, breaking /auto-align.
+  - Gemini /extract returned opaque HTTP 500 on error; Start Backend raced with
+    127.0.0.1:8765 startup (Errno 10061).
+  - Binary DWG extraction timed out on the Revit 2024 bridge (30s).
+
+[F] AI DISCIPLINE ("EXECUTE FIRST, THINK LATER")
+  - The system rushed straight into Revit creation without verifying geometry,
+    origin alignment, column stacking, or wall/beam/slab clearances first.
+  - Live CV + LLM extraction still misses or drifts thin interior partitions,
+    closet double-walls, and exact doorway centers on complex residential plans.
+
+
+3. THE FUNDAMENTAL ROOT CAUSES (WHY THINGS KEEP BREAKING)
+--------------------------------------------------------------------------------
+1. UNSCOPED GLOBAL IDs ACROSS STOREYS (silent data corruption)
+   Synthesized beams/footings used global IDs ("AUTO-BM-01..22"). When Level 2
+   built inside the same Revit document as Ground Floor, existing_by_bf_id
+   reused Ground Floor's 374xxx beams: 9 SKIPPED + 3 UPDATED = 12 of 17 Level 2
+   beams never got created on Level 2 (verified in
+   %LOCALAPPDATA%\Beamforge\logs\import-next-floor--1-20261220-065144.json,
+   readbackMismatches=12). That caused topless Level 2 walls.
+
+2. ASSUMED / UNVERIFIED COORDINATES INSTEAD OF PIXEL-LOCKED GEOMETRY
+   Wall/door coordinates were partially guessed or snapped to coarse grid axes
+   instead of measuring actual poché/double-line centerlines and doorway gaps on
+   the source image and inspecting a gridded overlay PNG before building.
+
+3. REVIT DEFAULTS & MISSING VERTICAL STACK MATH
+   B1 beams were placed at topLevel with 0/0 offsets while S1 slabs also sat
+   flush to topLevel downward — guaranteed overlap. Slab creation blindly picked
+   floor_types[0] instead of matching/duplicating a FloorType with exact
+   thicknessIn (e.g., 5.0"). Wall tops, beam tops/bottoms, and slab bottoms
+   were not tied to one shared slab thickness value.
+
+4. CONFLICTING GEOMETRY POST-PROCESSORS (hidden side effects)
+   Separate heuristics fought each other in builder.py:
+   - connect_all_abrupt_beam_ends() had a second loop passing columns=[] that
+     shot cantilevered beams past corner columns into open air.
+   - snap_and_extend_intersecting_beams() used snap_tol_ft=2.0, jumping wall
+     beams (x=32.64) 1.33 ft across open air to terrace beams (x=33.97).
+   - min_beam_spacing_ft=2.0 skipped real beams on 1.33 ft bump-out walls.
+   - _trim_beam_around_parallel_conflicts() deleted whole collinear wall beams
+     (e.g., 7.64 ft GF-WL-I09) when they only overlapped a neighbor by 1.79 ft.
+   - deduplicate_columns(min_dist_ft=2.8) collapses close bump-out corners
+     (e.g., x=32.64 vs x=33.97), shifting structural lines on stepped facades.
+
+5. SPLIT-BRAIN STATE (pyRevit memory vs backend SQLite)
+   The pyRevit panel held elements in memory while backend endpoints
+   (/plan-before-build, /extend-columns-from-below, /auto-align) read SQLite.
+   Any action that mutated one without syncing the other caused stale checks,
+   disappearing elements, or broken buttons.
+
+6. LIVE EXTRACTION ACCURACY GAP ON REAL ARCHITECTURAL DRAWINGS
+   Deterministic CV is strong on clean/synthetic plans (32/32 synthetic variants
+   pass) and solid exterior gray poché, but struggles on thin dark-line interior
+   partitions, double-wall closets, furniture-heavy kitchens, door arcs, and
+   scanned/non-uniform PDFs/images. The LLM semantic layer helps classify
+   rooms/openings but cannot be trusted for exact inch-level wall coordinates.
+
+7. NO END-TO-END HEADLESS REVIT GEOMETRY TEST
+   Unit tests check .NET APIs, IronPython syntax, and pure-Python pre-build
+   functions, NOT actual Revit 2024 3D geometry (exact BoundingBox intersections,
+   cut planes, door swing hand/facing, slab vs beam clash detection). So visual
+   3D clashes only surface when the user manually builds inside Revit.
+
+
+4. CURRENT STATUS (AS OF 2026-12-20, UNCOMMITTED LOCAL CHANGES)
+--------------------------------------------------------------------------------
+ALREADY FIXED LOCALLY (verified via IronPython 2.7 compile 9/9 +
+Beamforge.Tests.exe 27 passed / 1 blocked by open Revit PID 5708):
+  - revit/Beamforge.extension/lib/beamforge/builder.py
+      * Floor-scoped AUTO IDs: GF-AUTO-BM-*, L2-AUTO-BM-*, GF-AUTO-FTG-*.
+      * Exact FloorType resolution (_resolve_floor_type) synced in t_init;
+        beams seated at -actual_slab_thk_ft (-0.4167 ft for 5" slab); wall tops
+        at -(slabIn + beamDepthIn)/12 (-1.4167 ft). Zero beam/slab overlap.
+      * Removed rogue columns=[] loop; tightened snap_tol_ft 2.0 -> 0.85;
+        added footprint_poly guard; added filter_unsupported_open_air_beams().
+      * Lowered min_beam_spacing_ft 2.0 -> 0.9; added _trim_collinear_overlap().
+      * Synced normalize_to_builder_json() beam/wall offsets.
+  - revit/Beamforge.extension/lib/beamforge/panel_ui.py
+      * Guided 4-step wizard with busy lock, forward-only lock after Approve,
+        6-phase progress card, backend startup retry, SQLite element sync, safe
+        Extend L1 Ext Cols merge, floor_prefix passed to builder, readback logs.
+  - src/Beamforge.Backend/BeamforgeServer.cs
+      * MIME fallback on upload, /auto-align extension match,
+        POST /api/floors/{floorId}/elements/replace, JSON 502 wrapper on
+        /extract errors, flat extendedColumns[] response.
+  - tests/fixtures/level-2-plan.expected.json & tests/Beamforge.Tests/Program.cs
+      * Pixel-verified all Level 2 walls & doors against level-2-plan.jpg
+        (added L2-WL-I11..I14, L2-DR-07; fixed I03/I05/I07/I08/I09/I10 & DR-04).
+      * Updated Test 28 door assertion 6 -> 7.
+  - guide.md & lessons-learned.md (§19, §20) created/updated.
+
+NOT YET DEPLOYED INTO REVIT 2024:
+  - Revit 2024 was still running, so these fixes have NOT yet been rebuilt into
+    BeamforgeSetup.exe or installed via --repair --silent.
+  - Once Revit is closed:
+      powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+      .\dist\beamforge-win-x64\BeamforgeSetup.exe --repair --silent
+  - Delete old unscoped AUTO-BM-* beams in the active Revit model before
+    rebuilding Ground Floor -> Level 2 for a clean test.
+
+
+5. WHAT STILL NEEDS PROPER ENGINEERING FIXES (PRIORITY ORDER)
+--------------------------------------------------------------------------------
+1. LIVE EXTRACTION ACCURACY (the #1 product gap):
+   Fix CV + vision extraction so ANY user-uploaded plan (not just curated
+   fixtures) detects thin interior partitions, closet double-walls, suite entry
+   walls, and exact doorway gaps without hallucinating or missing walls.
+   Measure against a larger set of real, diverse plans (pixel-level IoU and
+   door-center error, not just counts).
+2. STAIR-TO-UPPER-FLOOR & OPENING-TO-WALL CHECKS:
+   Add real 3D read-back clash checks in Revit (beam vs slab BoundingBox Z
+   overlap, beam overhang outside wall footprint, door/window head vs dropped
+   wall top, door swing direction matching drawing arc, jamb clearance).
+3. SHORT STUB WALL BEAM POLICY:
+   Decide cleanly how short non-load-bearing stubs (e.g., Ground Floor
+   GF-WL-I03 kitchen counter; Level 2 L2-WL-I11 closet jamb stub where
+   L2-AUTO-BM-22 currently extends up to y=0.58 across Bed2) should be framed
+   so interior rooms do not get unnecessary tie beams across open ceilings.
+4. GROUND FLOOR COUNTER PARTITION (GF-WL-I03):
+   Reclassify GF-WL-I03 as a low-height counter / exclude from full-height W2
+   (currently retained in ground-floor-plan.expected.json only for Test 14).
+5. BUMP-OUT COLUMN DEDUP RULE:
+   Review deduplicate_columns(min_dist_ft=2.8) on stepped exterior facades
+   (x=32.64 vs x=33.97 = 1.33 ft apart) — dropping the inner corner column
+   leaves GF-WL-E06 / E10 / L2-WL-E06 / E10 without a corner pilaster.
+6. DWG/DXF BRIDGE RELIABILITY:
+   Investigate and fix the 30s HttpClient timeout on binary DWG extraction via
+   the Revit 2024 RealDWG bridge, and ensure exact CAD layer/width fidelity.
+7. CLEAN SINGLE-SOURCE STATE:
+   Eliminate dual state between pyRevit memory and backend SQLite so every
+   edit/extend/approve step reads and writes one canonical floor record.
+
+
+6. KEY FILES & VERIFICATION COMMANDS
+--------------------------------------------------------------------------------
+- Core rules:            GEMINI.md, guide.md, lessons-learned.md
+- Revit builder:         revit/Beamforge.extension/lib/beamforge/builder.py
+- pyRevit 4-step UI:     revit/Beamforge.extension/lib/beamforge/panel_ui.py
+- Family loader:         revit/Beamforge.extension/lib/beamforge/family_loader.py
+- Backend API:           src/Beamforge.Backend/BeamforgeServer.cs
+- CV detector:           src/Beamforge.Core/Vision/DeterministicPlanDetector.cs
+- Alignment/stacking:    src/Beamforge.Core/Geometry/PlanOriginAligner.cs
+- Fixtures:              tests/fixtures/ground-floor-plan.{jpg,expected.json}
+                         tests/fixtures/level-2-plan.{jpg,expected.json}
+- Automated tests:       tests/Beamforge.Tests/Program.cs (28 tests)
+- Latest import logs:    %LOCALAPPDATA%\Beamforge\logs\import-*.json
+- Test 07 (Installer) is expected to be BLOCKED (not failed) whenever
+  Revit.exe is running. Never kill Revit without explicit user permission.
+================================================================================

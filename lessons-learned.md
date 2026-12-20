@@ -236,3 +236,40 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   1. Never leave previous-floor elements, extractions, or image dimensions active when switching floors; upper floors (`levelElevationFt > 0.1`) must NEVER synthesize or attach columns to `Top of Footing`.
   2. Always run **Think-Before-Execute** (`plan-before-build` + origin alignment + vertical load-path check) BEFORE executing any Revit transaction.
   3. **Upper-floor column extension rule:** Extend **ONLY** exterior perimeter columns (`W1`-touching) upward from the floor below; **never** auto-copy internal center piers (`GF-COL-07`), outdoor canopy posts (`GF-COL-04`), or lower-floor doors/windows — internal columns and all openings always come from the upper floor's own plan, and extended exterior columns are checked for `>= 0.90 ft` jamb clearance against the upper floor's own openings (e.g., `GF-COL-12` vs `L2-WN-08` Study south window = `0.36 ft` flagged!).
+
+## 19. Beam/Slab Overlap, Cross-Floor `AUTO-BM` Collision & Open-Air Overhang Fix (2026-12-20)
+- **Root causes caught from live Revit 2024 3D/wireframe screenshots + `import-next-floor--1-20261220-065144.json`:**
+  1. **Cross-floor `AUTO-BM-*` `BF_ID` collision (12/17 Level 2 beams skipped or reused from Ground Floor!):** `synthesize_column_intersection_beams()` and `synthesize_full_beam_system()` generated unscoped IDs (`AUTO-BM-01..22`). When Level 2 ran in the same Revit doc, `existing_by_bf_id` matched **9 skipped + 3 updated = 12 Ground Floor `374xxx` beams**, leaving Level 2's interior walls topless with `readbackMismatches=12`.
+  2. **Beam/slab overlap:** `B1` beams were placed at `topLevel` with `0/0` offsets (top = `10'-0"`), while `S1` slab was placed at `topLevel` with top = `10'-0"` and bottom = `9'-7"`. Also, `cat == "slab"` grabbed `floor_types[0]` blindly instead of matching `thicknessIn` (`5.0"`), so a `6"`–`12"` template floor overlapped beams even further.
+  3. **Cantilevered/overhanging beams outside walls:**
+     - A rogue second loop inside `connect_all_abrupt_beam_ends()` passed `columns=[]` to `_beam_endpoint_connected()`, force-extending beam ends past corner columns into open air.
+     - `snap_and_extend_intersecting_beams()` used `snap_tol_ft=2.0`, jumping `GF-BM-05` & `AUTO-BM-06` (`x=32.64`) `1.33 ft` past the east wall to hit NE terrace overhang beams (`x=33.97`).
+     - Open-air overhang beams (`GF-BM-02`/`GF-BM-03`) had zero walls underneath and sat outside `footprintPoly`.
+  4. **Missing beams directly over walls (`GF-WL-E06`, `GF-WL-E10`, `GF-WL-I09`, `L2-WL-E08`):** `min_beam_spacing_ft=2.0` suppressed real wall beams `1.33 ft` away on architectural bump-outs, and `_trim_beam_around_parallel_conflicts()` deleted the entire `7.64 ft` collinear wall beam `GF-WL-I09` because it overlapped `GF-WL-I06` by `1.79 ft`.
+- **Fixes shipped in `builder.py` & `panel_ui.py`:**
+  - Added `_derive_floor_id_prefix()` & `id_prefix` (`GF-AUTO-BM-*`, `L2-AUTO-BM-*`, `GF-AUTO-FTG-*`) — **0 cross-floor collisions**.
+  - Dropped `B1` beams by `beam_drop = -slab_thk_ft` (`-0.4167 ft`), wall tops by `-(slab_in + depth_in)/12` (`-1.4167 ft`), and added `_resolve_floor_type()` (duplicates/adjusts `FloorType` `S1-5IN` and syncs `geom_ctx["slabThicknessIn"]` inside `t_init` before walls/beams are created) so slab sits **right on top of beams with 0.00" overlap**.
+  - Updated `normalize_to_builder_json()` so exported offsets match live placement.
+  - Removed rogue `columns=[]` loop, tightened `snap_tol_ft` `2.0 → 0.85`, added `footprint_poly` boundary guard, and added `filter_unsupported_open_air_beams()` (`beamsOpenAirDropped=4` on Ground Floor, `0` on Level 2).
+  - Lowered `min_beam_spacing_ft` `2.0 → 0.9` and added `_trim_collinear_overlap()` so overlapping collinear wall beams trim cleanly instead of being deleted.
+- **Verification (IronPython 2.7.9):**
+  - `9/9` modules compile cleanly under IronPython 2.7.
+  - Ground Floor: `24/24` beams connected & inside wall envelope (`0` `DISC`, `0` `OUT`, `4` open-air terrace beams dropped, `27/28` walls covered — only `3.73 ft` free-standing kitchen counter stub `GF-WL-I03` uncovered).
+  - Level 2: `0` footings, `23/23` beams unique & `OK` (`0` `DISC`, `0` `OUT`, `0` `NO_WALL_UNDER`), **`26/26` (100%) walls covered**.
+- **Rules added:**
+  1. Always floor-scope every synthesized element `BF_ID` (`{floorPrefix}-AUTO-BM-XX`, `{floorPrefix}-AUTO-FTG-XX`) so multi-storey builds never collide in `existing_by_bf_id`.
+  2. Always seat `B1` beams at `-actual_slab_thk_ft` using a thickness-verified `FloorType` (`_resolve_floor_type()`), and drop wall tops to `-(slab_thk_ft + beam_depth_ft)` so walls, beams, and slabs stack flush with zero overlap.
+  3. Never extend a beam endpoint past `footprint_poly` or snap across architectural bump-outs (`snap_tol_ft <= 0.85`), and trim collinear wall-beam overlaps instead of deleting whole wall beams.
+
+## 20. Level 2 Pixel-Verified Interior Walls, Missing Doors & `guide.md` (2026-12-20)
+- **Root causes caught from side-by-side Revit vs source-plan comparison:**
+  - `L2-WL-I07` (`Bath2`/`Master` wall) was `1.00 ft` (`12"`) too high (`31.73` vs pixel `32.73 ft`) and **missing `L2-DR-07`** (Bath2 ensuite door at `x=5.64 ft`).
+  - `L2-WL-I05` (`Bath1` east wall) was shifted (`9.85` vs `9.67 ft`), placing `L2-DR-04` (`Bath1` door) **`1.45 ft` too low** inside solid gray wall (`23.00` vs `21.55 ft`).
+  - `L2-WL-I09` (`Study` west) was `0.52 ft` off (`13.91` vs `13.39 ft`, `L2-DR-06` at `29.36` vs `28.50 ft`); `L2-WL-I10` (`Study`/`Bed3`) was `0.39 ft` off (`22.45` vs `22.06 ft`); `L2-WL-I03` (`Bed2`/`Hobbie` closet) was `0.51 ft` off (`22.45` vs `21.94 ft`).
+  - **4 real interior walls missing:** `L2-WL-I11` (`Bed1`/`Bed2` jamb wall `x=13.45`), `L2-WL-I12` (`Master Suite` entry wall `y=25.97` hosting `L2-DR-05` at `x=11.45`), `L2-WL-I13` (`Study` closet north wall `y=21.18`), and `L2-WL-I14` (`Study` north wall `y=24.76`), while `L2-WL-I08` previously sealed the open hallway above `Study`'s closet.
+- **Fixes shipped:**
+  - Updated `tests/fixtures/level-2-plan.expected.json` from direct pixel probes of `level-2-plan.jpg` (`708×909`, `origin=(54, 129.5) @ 16.5 px/ft`) and visually confirmed every wall and door against `l2_overlay_fixed.png` (**pixel-locked**).
+  - Updated Test 28 (`tests/Beamforge.Tests/Program.cs`) from `6` → `7` doors (accounting for pixel-verified `L2-DR-07`).
+  - Created repo-root `guide.md` documenting exact Level 0 / Level 1 calibrated specs, beam/slab stacking math, 4-step pyRevit workflow, and overlay verification checklist.
+  - Kept `tests/fixtures/ground-floor-plan.expected.json` untouched (`GF-WL-I03` noted honestly in `guide.md` as low kitchen counter return retained for Test 14 parity).
+- **Rule added:** Always render and visually inspect a coordinate-gridded overlay PNG against the source image before approving or updating wall/door coordinates — never eyeball or assume room partitions.
