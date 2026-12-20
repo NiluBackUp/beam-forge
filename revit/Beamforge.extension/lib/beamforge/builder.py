@@ -84,10 +84,20 @@ GROUP_CATEGORY_MAP = {
 if HAS_REVIT:
     class _SuppressWarningsPreprocessor(IFailuresPreprocessor):
         def PreprocessFailures(self, failuresAccessor):
+            has_error = False
             try:
                 for f in list(failuresAccessor.GetFailureMessages()):
-                    if f.GetSeverity() == FailureSeverity.Warning:
+                    sev = f.GetSeverity()
+                    if sev == FailureSeverity.Warning:
                         failuresAccessor.DeleteWarning(f)
+                    elif sev == FailureSeverity.Error:
+                        has_error = True
+                        try:
+                            failuresAccessor.ResolveFailure(f)
+                        except Exception:
+                            pass
+                if has_error:
+                    return FailureProcessingResult.ProceedWithRollBack
             except Exception:
                 pass
             return FailureProcessingResult.Continue
@@ -2171,25 +2181,46 @@ def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
     z = float(base_level.Elevation)
     p1 = XYZ(float(s.get("x", 0.0)), float(s.get("y", 0.0)), z)
     p2 = XYZ(float(e.get("x", 0.0)), float(e.get("y", 0.0)), z)
-    if p1.DistanceTo(p2) < 1.0:
+    span_ft = p1.DistanceTo(p2)
+    if span_ft < 1.0:
         return None, "Stair run length is shorter than 1.0 ft."
+
+    # Guarantee enough horizontal tread length to reach top_level without StairsEditScope modal failures
+    rise_ft = max(1.0, float(top_level.Elevation) - z)
+    min_run_ft = rise_ft * 1.25
+    if span_ft < min_run_ft:
+        dir_v = (p2 - p1).Normalize()
+        p2 = XYZ(p1.X + dir_v.X * min_run_ft, p1.Y + dir_v.Y * min_run_ft, z)
+
+    # Keep run width >= stair type minimum (default 3.0 ft = 36 in) to avoid Minimum Run Width warnings
+    req_width_ft = max(3.0, float(parms.get("widthIn") or 36.0) / 12.0)
 
     scope = StairsEditScope(doc, "Beamforge: " + (el.get("id") or "stair"))
     try:
         stairs_id = scope.Start(base_level.Id, top_level.Id)
+        st_type_obj = doc.GetElement(doc.GetElement(stairs_id).GetTypeId()) if doc.GetElement(stairs_id) is not None else None
+        if st_type_obj is not None:
+            try:
+                p_min_w = st_type_obj.get_Parameter(BuiltInParameter.STAIRS_TYPE_MIN_RUN_WIDTH)
+                if p_min_w is not None and p_min_w.HasValue:
+                    req_width_ft = max(req_width_ft, float(p_min_w.AsDouble()) + 0.05)
+            except Exception:
+                pass
         tx = Transaction(doc, "Beamforge Stair Run")
         tx.Start()
+        _attach_warning_suppressor(tx, clear_after_rollback=True)
         try:
             run = StairsRun.CreateStraightRun(doc, stairs_id, Line.CreateBound(p1, p2), StairsRunJustification.Center)
-            if run is not None and parms.get("widthIn"):
+            if run is not None:
                 try:
-                    run.ActualRunWidth = float(parms["widthIn"]) / 12.0
+                    run.ActualRunWidth = float(req_width_ft)
                 except Exception:
                     pass
             tx.Commit()
         except Exception as rex:
             _safe_rollback(tx)
-            scope.Cancel()
+            if scope.IsActive:
+                scope.Cancel()
             return None, family_loader.to_text(rex)
         scope.Commit(_SuppressWarningsPreprocessor())
         st_el = doc.GetElement(stairs_id)
@@ -2197,6 +2228,7 @@ def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
             # Tag BF_ID/BF_Code/BF_Floor inside an explicit Transaction AFTER scope.Commit()!
             tx_tag = Transaction(doc, "Beamforge Tag Stair: " + (el.get("id") or "stair"))
             tx_tag.Start()
+            _attach_warning_suppressor(tx_tag, clear_after_rollback=True)
             try:
                 shared_params.tag_element(st_el, el.get("id") or "", el.get("bfCode") or "STR", floor_name)
                 tx_tag.Commit()
@@ -2440,6 +2472,14 @@ def execute_job(doc, env, job):
 
         # Stairs require StairsEditScope OUTSIDE a normal Transaction!
         if group_name == "stairs":
+            # Only create stairs where stairs ascend to an existing upper floor (or on Ground Floor; upper top-landing depictions stay cutaways)
+            if level_elev > 0.1 and not bool(job.get("buildUpperStairs", False)):
+                for el in group_elems:
+                    bf_id = el.get("id")
+                    skipped_count += 1
+                    if bf_id:
+                        skipped_ids.append(bf_id)
+                continue
             for el in group_elems:
                 bf_id = el.get("id")
                 bf_code = el.get("bfCode", "STR")

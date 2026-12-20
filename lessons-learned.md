@@ -644,6 +644,14 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - **Run 2 (idempotent rerun):** `ok=True`, `verified=67`, `new=0`, `disconnected=0`.
 - **Rule added:** Always align upper-floor calibrated origins onto the Ground Floor exterior `W1` envelope during multi-page PDF intake, and pair OCR/marker window detection with column-jamb clearance bounds on color-filled thin-line sheets.
 
+## 50. Live Staircase Modal Fix, Full Multi-Angle 3D Audit & Stairwell East Wall Recovery (2026-12-21)
+- **Root causes fixed:**
+  1. `CV-STR-01` (`Ground Floor` `Hall 105`) triggered Revit's `Actual Run Width < Minimum Run Width` (`34 in < 36 in`) and short-run height modal inside `StairsEditScope`, leaving Revit stuck in `Modify | Create Stair`. Fixed `builder.py` `_create_stair_outside_tx` (`req_width_ft >= 3.0` + `STAIRS_TYPE_MIN_RUN_WIDTH`, `min_run_ft = 1.25 * rise_ft`, warning suppressor on stair run tx, skip redundant upper-floor stairwell duplicate, `ProceedWithRollBack` on errors inside `_SuppressWarningsPreprocessor`).
+  2. Restricted thin-line door-gap bridging (`BridgeThinLineDoorGapsAndEmitDoors`) to interior `W2` partitions and replaced axis-aligned bbox filtering on window tags with L-shape scanline interior exclusion (`DetectThinLineOpenings`).
+  3. Widened stairwell closing-wall alignment (`110 px` across uncolored stair openings when both top & bottom perpendicular walls align within `22 px`) so `Level 2`'s East `Grid 7` wall closes cleanly above `Ground Floor`.
+- **Rule added:** Always attach `_SuppressWarningsPreprocessor` to `StairsEditScope` child `Transaction` blocks as well as `scope.Commit(...)`, enforce `ActualRunWidth >= STAIRS_TYPE_MIN_RUN_WIDTH` and `runSpan >= 1.25 * rise`, and validate multi-floor alignment visually across orbited 3D Revit screenshots.
+
+
 
 
 
