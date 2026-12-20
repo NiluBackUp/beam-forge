@@ -549,6 +549,41 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     hdr.Children.Add(left_hdr)
     root.Children.Add(hdr)
 
+    # Compact 5-Agent Team Status Row (Gemini, Z.ai, Groq, OpenRouter, Laya — PASS / OFFLINE / DISABLED)
+    team_row = StackPanel()
+    team_row.Orientation = Orientation.Horizontal
+    team_row.Margin = Thickness(0, 0, 0, 6)
+    team_title = TextBlock()
+    team_title.Text = "5-Agent Team:"
+    team_title.FontSize = 11.0
+    team_title.FontWeight = FontWeights.SemiBold
+    team_title.VerticalAlignment = VerticalAlignment.Center
+    team_title.Margin = Thickness(0, 0, 6, 0)
+    team_row.Children.Add(team_title)
+    agent_chips = {}
+    for ag_key, ag_label in (("gemini", "Gemini"), ("zai", "Z.ai"), ("groq", "Groq"), ("openrouter", "OpenRouter"), ("laya", "Laya")):
+        cb = Border()
+        cb.CornerRadius = CornerRadius(3)
+        cb.BorderThickness = Thickness(1)
+        cb.BorderBrush = Brushes.LightGray
+        cb.Background = Brushes.WhiteSmoke
+        cb.Padding = Thickness(6, 2, 6, 2)
+        cb.Margin = Thickness(0, 0, 4, 0)
+        ct = TextBlock()
+        ct.Text = ag_label + ": ..."
+        ct.FontSize = 10.5
+        ct.FontWeight = FontWeights.SemiBold
+        cb.Child = ct
+        team_row.Children.Add(cb)
+        agent_chips[ag_key] = (cb, ct, ag_label)
+    adv_note = TextBlock()
+    adv_note.Text = "  (Visual review: advisory only)"
+    adv_note.FontSize = 10.0
+    adv_note.Foreground = Brushes.DimGray
+    adv_note.VerticalAlignment = VerticalAlignment.Center
+    team_row.Children.Add(adv_note)
+    root.Children.Add(team_row)
+
     # Visual 4-Step Progress Stepper Bar
     stepper_bar = Grid()
     stepper_bar.Margin = Thickness(0, 0, 0, 6)
@@ -1021,6 +1056,52 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         except Exception as ex:
             _log("Failed loading floors: " + str(ex))
 
+    def _set_agent_chip(ag_key, status_txt):
+        tup = agent_chips.get(ag_key)
+        if not tup:
+            return
+        cb, ct, ag_label = tup
+        ct.Text = "{0}: {1}".format(ag_label, status_txt)
+        if status_txt == "PASS":
+            cb.Background = Brushes.Honeydew
+            cb.BorderBrush = Brushes.SeaGreen
+            ct.Foreground = Brushes.DarkGreen
+        elif status_txt == "DISABLED":
+            cb.Background = Brushes.MistyRose
+            cb.BorderBrush = Brushes.IndianRed
+            ct.Foreground = Brushes.Firebrick
+        else:
+            cb.Background = Brushes.WhiteSmoke
+            cb.BorderBrush = Brushes.Silver
+            ct.Foreground = Brushes.DimGray
+
+    def _refresh_team_status():
+        try:
+            info = _backend_request(env, "GET", "/api/ai/providers", timeout_sec=4)
+            by_name = dict((p.get("name", "").lower(), p) for p in (info.get("providers") or []))
+            blocked = set(x.lower() for x in (info.get("blockedProviders") or []))
+            for ag_key in ("gemini", "zai", "groq", "openrouter"):
+                p = by_name.get(ag_key)
+                if ag_key in blocked:
+                    _set_agent_chip(ag_key, "DISABLED")
+                elif p and p.get("disabledThisSession"):
+                    _set_agent_chip(ag_key, "DISABLED")
+                elif p and p.get("configured"):
+                    _set_agent_chip(ag_key, "PASS")
+                else:
+                    _set_agent_chip(ag_key, "OFFLINE")
+            # Laya sidecar probe (quick, non-blocking fallback)
+            laya_url = (info.get("layaBaseUrl") or "http://127.0.0.1:8791").rstrip("/")
+            try:
+                _resp_laya = urllib2.urlopen(laya_url + "/health", timeout=1.5)
+                _resp_laya.read()
+                _set_agent_chip("laya", "PASS")
+            except Exception:
+                _set_agent_chip("laya", "OFFLINE")
+        except Exception:
+            for ag_key in ("gemini", "zai", "groq", "openrouter", "laya"):
+                _set_agent_chip(ag_key, "OFFLINE")
+
     def _check_health_and_load():
         try:
             # Call /api/projects directly (never /api/health!) to avoid self-deadlock:
@@ -1036,9 +1117,12 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 cmb_proj.SelectedIndex = 0
             else:
                 _log("No projects yet — click '+ Project' to create one.")
+            _refresh_team_status()
         except Exception as ex:
             health_lbl.Text = "Backend OFFLINE"
             health_lbl.Foreground = Brushes.Firebrick
+            for ag_key in ("gemini", "zai", "groq", "openrouter", "laya"):
+                _set_agent_chip(ag_key, "OFFLINE")
             _log("Backend offline (" + str(ex) + "). Click 'Start Backend'.")
 
     def _on_proj_changed(sender, args):
