@@ -418,9 +418,26 @@ def rehost_and_reposition_openings(openings, sliced_walls, margin_ft=0.90):
     return repositioned, adjusted_count
 
 
-def synthesize_missing_column_footings(columns, existing_footings, default_len_in=60.0, default_wid_in=60.0, default_dep_in=18.0):
+def _derive_floor_id_prefix(elements=None, floor_name=None):
+    """Return a short unique uppercase floor prefix (e.g. 'GF', 'L2') so synthesized AUTO-* BF_IDs
+    never collide across storeys inside the same Revit document."""
+    counts = {}
+    for el in (elements or []):
+        eid = str(el.get("id") or el.get("bfId") or "")
+        if "-" in eid and not eid.startswith("AUTO-"):
+            head = eid.split("-", 1)[0].strip().upper()
+            if head and len(head) <= 8:
+                counts[head] = counts.get(head, 0) + 1
+    if counts:
+        return max(counts, key=counts.get)
+    raw = "".join(ch for ch in str(floor_name or "FLR").upper() if ch.isalnum())
+    return (raw[:8] or "FLR")
+
+
+def synthesize_missing_column_footings(columns, existing_footings, default_len_in=60.0, default_wid_in=60.0, default_dep_in=18.0, id_prefix=""):
     """Ensure EVERY column has an isolated F1 footing beneath it (never leave a column floating without foundation)."""
     existing = list(existing_footings or [])
+    prefix = "{0}-".format(id_prefix.strip("-")) if id_prefix else ""
     synth = []
     idx = 1
     for col in (columns or []):
@@ -429,7 +446,7 @@ def synthesize_missing_column_footings(columns, existing_footings, default_len_i
         col_id = col.get("id") or col.get("bfId") or "COL-{0}".format(idx)
         c = (col.get("geometry") or col).get("centerFt") or {}
         synth.append({
-            "id": "AUTO-FTG-{0:02d}".format(idx),
+            "id": "{0}AUTO-FTG-{1:02d}".format(prefix, idx),
             "bfCode": "F1",
             "category": "footing",
             "ownerCategory": "foundation",
@@ -450,7 +467,7 @@ def synthesize_missing_column_footings(columns, existing_footings, default_len_i
     return synth
 
 
-def _is_parallel_close_beam(a, b, min_spacing_ft=2.0, min_overlap_ft=0.75):
+def _is_parallel_close_beam(a, b, min_spacing_ft=0.9, min_overlap_ft=0.75):
     """Return True when two parallel beams overlap lengthwise and sit closer than min_spacing_ft."""
     ap1, ap2 = _seg_pts(a.get("geometry") or a)
     bp1, bp2 = _seg_pts(b.get("geometry") or b)
@@ -467,9 +484,72 @@ def _is_parallel_close_beam(a, b, min_spacing_ft=2.0, min_overlap_ft=0.75):
     return gap < float(min_spacing_ft) and ov > float(min_overlap_ft)
 
 
-def _trim_beam_around_parallel_conflicts(beam_list, min_spacing_ft=2.0):
-    """Drop redundant synthesized side-by-side beams closer than min_spacing_ft to a main column/wall beam."""
-    # Prefer existing primary beams over synthesized beams, and longer main wall lines over bump-out slivers
+def _trim_collinear_overlap(beam, keeper, axis_tol_ft=0.35, min_len_ft=0.75):
+    """If synthesized beam runs collinearly along keeper and partially overlaps it (like GF-WL-I09 overlapping
+    GF-WL-I06 from 24.09..25.88), trim ONLY the overlapping stub instead of deleting the entire beam."""
+    bg = beam.get("geometry") or beam
+    kg = keeper.get("geometry") or keeper
+    p1, p2 = _seg_pts(bg)
+    q1, q2 = _seg_pts(kg)
+    bh = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+    kh = abs(q2[1] - q1[1]) <= abs(q2[0] - q1[0])
+    if bh != kh:
+        return beam, False
+    if bh:
+        if abs(0.5 * (p1[1] + p2[1]) - 0.5 * (q1[1] + q2[1])) > axis_tol_ft:
+            return beam, False
+        y = 0.5 * (p1[1] + p2[1])
+        a0, a1 = min(p1[0], p2[0]), max(p1[0], p2[0])
+        b0, b1 = min(q1[0], q2[0]), max(q1[0], q2[0])
+        if a1 <= b0 + 0.05 or a0 >= b1 - 0.05:
+            return beam, False
+        # Completely covered
+        if a0 >= b0 - 0.1 and a1 <= b1 + 0.1:
+            return None, True
+        # Trim the overlapping end, keeping the longer remaining segment
+        segs = []
+        if a0 < b0:
+            segs.append((a0, b0))
+        if a1 > b1:
+            segs.append((b1, a1))
+        if not segs:
+            return None, True
+        s0, s1 = max(segs, key=lambda pair: pair[1] - pair[0])
+        if (s1 - s0) < min_len_ft:
+            return None, True
+        nb = dict(beam, geometry=dict(bg))
+        nb["geometry"]["startFt"] = {"x": round(s0, 4), "y": round(y, 4)}
+        nb["geometry"]["endFt"] = {"x": round(s1, 4), "y": round(y, 4)}
+        return nb, True
+    else:
+        if abs(0.5 * (p1[0] + p2[0]) - 0.5 * (q1[0] + q2[0])) > axis_tol_ft:
+            return beam, False
+        x = 0.5 * (p1[0] + p2[0])
+        a0, a1 = min(p1[1], p2[1]), max(p1[1], p2[1])
+        b0, b1 = min(q1[1], q2[1]), max(q1[1], q2[1])
+        if a1 <= b0 + 0.05 or a0 >= b1 - 0.05:
+            return beam, False
+        if a0 >= b0 - 0.1 and a1 <= b1 + 0.1:
+            return None, True
+        segs = []
+        if a0 < b0:
+            segs.append((a0, b0))
+        if a1 > b1:
+            segs.append((b1, a1))
+        if not segs:
+            return None, True
+        s0, s1 = max(segs, key=lambda pair: pair[1] - pair[0])
+        if (s1 - s0) < min_len_ft:
+            return None, True
+        nb = dict(beam, geometry=dict(bg))
+        nb["geometry"]["startFt"] = {"x": round(x, 4), "y": round(s0, 4)}
+        nb["geometry"]["endFt"] = {"x": round(x, 4), "y": round(s1, 4)}
+        return nb, True
+
+
+def _trim_beam_around_parallel_conflicts(beam_list, min_spacing_ft=0.9):
+    """Drop redundant synthesized side-by-side beams closer than min_spacing_ft to a main column/wall beam,
+    while trimming partial collinear wall-beam overlaps instead of deleting whole wall beams."""
     def _rank(b):
         bg = b.get("geometry") or b
         is_synth = 1 if bg.get("synthesized") else 0
@@ -482,25 +562,42 @@ def _trim_beam_around_parallel_conflicts(beam_list, min_spacing_ft=2.0):
     dropped_ids = set()
     for b in ordered:
         bg = b.get("geometry") or b
-        conflict = False
+        cur = b
+        dropped = False
         for k in kept:
-            if _is_parallel_close_beam(b, k, min_spacing_ft=min_spacing_ft):
-                conflict = True
+            if cur is None:
+                dropped = True
                 break
-        if conflict and bg.get("synthesized"):
+            if not _is_parallel_close_beam(cur, k, min_spacing_ft=min_spacing_ft):
+                continue
+            if not (cur.get("geometry") or cur).get("synthesized"):
+                continue
+            trimmed, did_trim = _trim_collinear_overlap(cur, k)
+            if did_trim:
+                cur = trimmed
+                if cur is None:
+                    dropped = True
+                    break
+                continue
+            # Side-by-side duplicate closer than min_spacing_ft
+            dropped = True
+            break
+        if dropped or cur is None:
             dropped_ids.add(b.get("id"))
             continue
-        kept.append(b)
+        kept.append(cur)
     return kept, dropped_ids
 
 
-def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in=9.0, default_depth_in=12.0, axis_tol_ft=0.5, dup_tol_ft=1.25, min_beam_spacing_ft=2.0):
+def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in=9.0, default_depth_in=12.0, axis_tol_ft=0.5, dup_tol_ft=1.25, min_beam_spacing_ft=0.9, id_prefix=""):
     """Build a continuous interconnecting B1 beam grid linking ALL columns AND running above ALL W1/W2 walls,
-    rejecting redundant side-by-side beams closer than min_beam_spacing_ft."""
+    rejecting redundant side-by-side slivers closer than min_beam_spacing_ft (0.9 ft) while preserving
+    real wall beams on 1.33 ft architectural bump-outs and using floor-scoped AUTO-BM IDs."""
+    prefix = "{0}-".format(id_prefix.strip("-")) if id_prefix else ""
     existing = list(existing_beams or [])
     col_beams = synthesize_column_intersection_beams(
         columns, existing, default_width_in=default_width_in, default_depth_in=default_depth_in,
-        axis_tol_ft=axis_tol_ft, dup_tol_ft=dup_tol_ft,
+        axis_tol_ft=axis_tol_ft, dup_tol_ft=dup_tol_ft, id_prefix=id_prefix,
     )
     pool = existing + col_beams
     wall_beams = []
@@ -533,7 +630,7 @@ def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in
         if covered:
             continue
         beam_el = {
-            "id": "AUTO-BM-{0:02d}".format(idx),
+            "id": "{0}AUTO-BM-{1:02d}".format(prefix, idx),
             "bfCode": "B1",
             "category": "beam",
             "ownerCategory": "beams",
@@ -554,7 +651,7 @@ def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in
         pool.append(beam_el)
         idx += 1
 
-    # Drop any synthesized side-by-side sliver beams closer than min_beam_spacing_ft
+    # Drop any synthesized side-by-side sliver beams closer than min_beam_spacing_ft (trimming partial collinear overlaps)
     existing_ids = set(b.get("id") for b in existing)
     kept, _ = _trim_beam_around_parallel_conflicts(existing + col_beams + wall_beams, min_spacing_ft=min_beam_spacing_ft)
     return [b for b in kept if b.get("id") not in existing_ids]
@@ -656,9 +753,72 @@ def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None):
     return kept, len(dropped_ids), dropped_ids
 
 
-def snap_and_extend_intersecting_beams(beams, snap_tol_ft=2.0):
-    """Extend beam endpoints that sit within snap_tol_ft of a perpendicular intersecting beam
-    so every T-junction and L-corner beam connects cleanly centerline-to-centerline."""
+def _point_inside_or_on_footprint(pt, poly, tol=0.65):
+    """Return True if pt is inside poly or within tol ft of any exterior wall polygon edge."""
+    if not poly or len(poly) < 3:
+        return True
+    if point_in_polygon(pt, poly):
+        return True
+    n = len(poly)
+    for i in range(n):
+        a = poly[i]
+        b = poly[(i + 1) % n]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(dx, dy)
+        if L < 1e-6:
+            continue
+        u = max(0.0, min(1.0, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / (L * L)))
+        if math.hypot(pt[0] - (a[0] + u * dx), pt[1] - (a[1] + u * dy)) <= float(tol):
+            return True
+    return False
+
+
+def _beam_has_wall_underneath(beam, walls, tol_ft=0.75):
+    """Return True if any wall segment runs collinearly underneath beam with > 0.25 ft overlap."""
+    p1, p2 = _seg_pts(beam.get("geometry") or beam)
+    bh = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+    for w in (walls or []):
+        if (w.get("category") or "").lower() != "wall":
+            continue
+        wp1, wp2 = _seg_pts(w.get("geometry") or {})
+        wh = abs(wp2[1] - wp1[1]) <= abs(wp2[0] - wp1[0])
+        if bh != wh:
+            continue
+        if bh and abs(0.5 * (p1[1] + p2[1]) - 0.5 * (wp1[1] + wp2[1])) <= tol_ft:
+            ov = min(max(p1[0], p2[0]), max(wp1[0], wp2[0])) - max(min(p1[0], p2[0]), min(wp1[0], wp2[0]))
+            if ov > 0.25:
+                return True
+        elif (not bh) and abs(0.5 * (p1[0] + p2[0]) - 0.5 * (wp1[0] + wp2[0])) <= tol_ft:
+            ov = min(max(p1[1], p2[1]), max(wp1[1], wp2[1])) - max(min(p1[1], p2[1]), min(wp1[1], wp2[1]))
+            if ov > 0.25:
+                return True
+    return False
+
+
+def filter_unsupported_open_air_beams(beams, walls, footprint_poly, tol_ft=0.65):
+    """Drop open-air overhang beams that sit outside the exterior wall footprint with NO wall underneath
+    (e.g. unenclosed NE terrace roof-overhang beams)."""
+    if not footprint_poly or len(footprint_poly) < 3:
+        return list(beams or []), 0
+    kept = []
+    dropped = 0
+    for b in (beams or []):
+        p1, p2 = _seg_pts(b.get("geometry") or b)
+        mid = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]))
+        mid_in = _point_inside_or_on_footprint(mid, footprint_poly, tol_ft)
+        p1_in = _point_inside_or_on_footprint(p1, footprint_poly, tol_ft)
+        p2_in = _point_inside_or_on_footprint(p2, footprint_poly, tol_ft)
+        if (not mid_in or (not p1_in and not p2_in)) and not _beam_has_wall_underneath(b, walls, tol_ft=0.75):
+            dropped += 1
+            continue
+        kept.append(b)
+    return kept, dropped
+
+
+def snap_and_extend_intersecting_beams(beams, snap_tol_ft=0.85, footprint_poly=None):
+    """Extend beam endpoints that sit within snap_tol_ft (0.85 ft) of a perpendicular intersecting beam
+    so every T-junction and L-corner beam connects cleanly centerline-to-centerline without jumping across
+    bump-outs or overhanging outside the exterior wall footprint."""
     blist = [dict(b, geometry=dict(b.get("geometry") or {})) for b in (beams or [])]
     snapped = 0
     for i in range(len(blist)):
@@ -666,6 +826,7 @@ def snap_and_extend_intersecting_beams(beams, snap_tol_ft=2.0):
         p1, p2 = _seg_pts(bg)
         horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
         for end_key, pt, other_pt in (("startFt", p1, p2), ("endFt", p2, p1)):
+            pt_was_in = _point_inside_or_on_footprint(pt, footprint_poly, 0.65)
             best_pos = None
             best_gap = None
             for j in range(len(blist)):
@@ -681,6 +842,9 @@ def snap_and_extend_intersecting_beams(beams, snap_tol_ft=2.0):
                     qlo, qhi = min(q1[1], q2[1]) - snap_tol_ft, max(q1[1], q2[1]) + snap_tol_ft
                     gap = abs(pt[0] - qx)
                     if qlo <= pt[1] <= qhi and 0.02 < gap <= snap_tol_ft:
+                        cand_xy = (qx, pt[1])
+                        if pt_was_in and not _point_inside_or_on_footprint(cand_xy, footprint_poly, 0.65):
+                            continue
                         # Do not reverse beam direction
                         if (pt[0] <= other_pt[0] and qx < other_pt[0]) or (pt[0] >= other_pt[0] and qx > other_pt[0]):
                             if best_gap is None or gap < best_gap:
@@ -691,6 +855,9 @@ def snap_and_extend_intersecting_beams(beams, snap_tol_ft=2.0):
                     qlo, qhi = min(q1[0], q2[0]) - snap_tol_ft, max(q1[0], q2[0]) + snap_tol_ft
                     gap = abs(pt[1] - qy)
                     if qlo <= pt[0] <= qhi and 0.02 < gap <= snap_tol_ft:
+                        cand_xy = (pt[0], qy)
+                        if pt_was_in and not _point_inside_or_on_footprint(cand_xy, footprint_poly, 0.65):
+                            continue
                         if (pt[1] <= other_pt[1] and qy < other_pt[1]) or (pt[1] >= other_pt[1] and qy > other_pt[1]):
                             if best_gap is None or gap < best_gap:
                                 best_gap = gap
@@ -854,9 +1021,10 @@ def _beam_endpoint_connected(pt, idx, beams, columns, tol_ft=0.35):
     return False
 
 
-def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0):
-    """Guarantee ZERO abrupt/floating beam ends:
+def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0, footprint_poly=None):
+    """Guarantee ZERO abrupt/floating beam ends AND zero cantilevered overhangs past the exterior wall footprint:
     1. Extend every free endpoint straight along its axis to hit the nearest perpendicular beam or column
+       without ever exiting footprint_poly
     2. Drop any synthesized stub beam whose free end still cannot reach a support."""
     blist = [dict(b, geometry=dict(b.get("geometry") or {})) for b in (beams or [])]
     cols = list(columns or [])
@@ -872,6 +1040,7 @@ def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0):
             for end_key, pt, other_pt in (("startFt", p1, p2), ("endFt", p2, p1)):
                 if _beam_endpoint_connected(pt, i, blist, cols):
                     continue
+                pt_was_in = _point_inside_or_on_footprint(pt, footprint_poly, 0.65)
                 best_pos = None
                 best_gap = None
                 dir_sign = 1.0 if (pt[0] >= other_pt[0] if horiz else pt[1] >= other_pt[1]) else -1.0
@@ -887,6 +1056,8 @@ def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0):
                         qlo, qhi = min(q1[1], q2[1]) - 0.5, max(q1[1], q2[1]) + 0.5
                         step = (qx - pt[0]) * dir_sign
                         if qlo <= pt[1] <= qhi and -0.1 <= step <= max_extend_ft:
+                            if pt_was_in and not _point_inside_or_on_footprint((qx, pt[1]), footprint_poly, 0.65):
+                                continue
                             if best_gap is None or abs(step) < best_gap:
                                 best_gap = abs(step)
                                 best_pos = {"x": round(qx, 4), "y": round(pt[1], 4)}
@@ -895,6 +1066,8 @@ def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0):
                         qlo, qhi = min(q1[0], q2[0]) - 0.5, max(q1[0], q2[0]) + 0.5
                         step = (qy - pt[1]) * dir_sign
                         if qlo <= pt[0] <= qhi and -0.1 <= step <= max_extend_ft:
+                            if pt_was_in and not _point_inside_or_on_footprint((pt[0], qy), footprint_poly, 0.65):
+                                continue
                             if best_gap is None or abs(step) < best_gap:
                                 best_gap = abs(step)
                                 best_pos = {"x": round(pt[0], 4), "y": round(qy, 4)}
@@ -918,41 +1091,8 @@ def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0):
         blist = next_list
         if not changed:
             break
-    # Connect any beam endpoint that has ZERO intersecting perpendicular beams (even if resting on a column,
-    # e.g., East bump-out AUTO-BM-07 at x=33.97 vs GF-BM-06 ending at x=32.64!)
-    for i in range(len(blist)):
-        bg = blist[i]["geometry"]
-        p1, p2 = _seg_pts(bg)
-        horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
-        for end_key, pt, other_pt in (("startFt", p1, p2), ("endFt", p2, p1)):
-            if _beam_endpoint_connected(pt, i, blist, [], tol_ft=0.25):
-                continue
-            dir_sign = 1.0 if (pt[0] >= other_pt[0] if horiz else pt[1] >= other_pt[1]) else -1.0
-            for j in range(len(blist)):
-                if i == j:
-                    continue
-                qg = blist[j]["geometry"]
-                q1, q2 = _seg_pts(qg)
-                q_horiz = abs(q2[1] - q1[1]) <= abs(q2[0] - q1[0])
-                if horiz == q_horiz:
-                    continue
-                if not horiz:
-                    qy = 0.5 * (q1[1] + q2[1])
-                    step = (qy - pt[1]) * dir_sign
-                    qlo, qhi = min(q1[0], q2[0]), max(q1[0], q2[0])
-                    if 0.0 <= step <= max_extend_ft and abs(pt[0] - qhi) <= 2.0:
-                        bg[end_key] = {"x": round(pt[0], 4), "y": round(qy, 4)}
-                        end_q = "startFt" if q1[0] >= q2[0] else "endFt"
-                        qg[end_q] = {"x": round(pt[0], 4), "y": round(qy, 4)}
-                        extended += 2
-                        break
-                    elif 0.0 <= step <= max_extend_ft and abs(pt[0] - qlo) <= 2.0:
-                        bg[end_key] = {"x": round(pt[0], 4), "y": round(qy, 4)}
-                        end_q = "startFt" if q1[0] <= q2[0] else "endFt"
-                        qg[end_q] = {"x": round(pt[0], 4), "y": round(qy, 4)}
-                        extended += 2
-                        break
-
+    # Note: Do NOT force-extend beam ends that already rest cleanly on a column (columns=[])
+    # — that previously shot cantilevered beams past corner columns into empty air where no wall exists!
     return blist, extended, dropped
 
 
@@ -1044,19 +1184,21 @@ def derive_and_snap_grids_to_columns(columns, existing_grids=None, snap_tol_ft=0
     return snapped_cols, new_grids, col_grid_map
 
 
-def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_floor=False):
+def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_floor=False, floor_prefix=None, drop_open_air_beams=True):
     """Apply pure-Python pre-build geometry normalization:
     0. Capture closed un-sliced exterior footprint polygon BEFORE slicing walls!
     1. Deduplicate any overlapping/close columns (< 2.8 ft), keeping the exterior one
     2. Unify all columns to a single uniform square size matching exterior wall width
-    3. Synthesize missing footings so 100% of columns have a foundation
+    3. Synthesize missing footings so 100% of columns have a foundation (ground floor only)
     4. Slice ALL walls (W1 + W2) around ALL column faces (start, middle, end)
     5. Re-host and nudge doors/windows clear of column faces / wall ends
-    6. Synthesize full interconnecting beam grid across columns AND above all W1/W2 walls
-    7. Match EVERY beam width to its supporting column width & snap intersecting beam ends
-    8. Detect potential blocking/duplicate walls (returned separately for user confirmation)
+    6. Drop open-air overhang beams with no wall underneath (when drop_open_air_beams=True)
+    7. Synthesize full interconnecting beam grid across columns AND above all W1/W2 walls (floor-scoped AUTO-BM IDs)
+    8. Match EVERY beam width to its supporting column width & snap intersecting beam ends inside footprint
+    9. Detect potential blocking/duplicate walls (returned separately for user confirmation)
     """
     raw = list(elements or [])
+    id_prefix = floor_prefix if floor_prefix is not None else _derive_floor_id_prefix(raw)
     raw_footprint_poly = build_exterior_footprint_polygon(raw)
     raw_centroid = footprint_centroid(raw)
     walls = [e for e in raw if (e.get("category") or "").lower() == "wall"]
@@ -1084,7 +1226,7 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
         synth_ftgs = []
         all_ftgs = []
     else:
-        synth_ftgs = synthesize_missing_column_footings(cols, ftgs)
+        synth_ftgs = synthesize_missing_column_footings(cols, ftgs, id_prefix=id_prefix)
         all_ftgs = ftgs + synth_ftgs
 
     sliced_walls = []
@@ -1099,10 +1241,20 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
     doors_only = [e for e in rehosted_ops if (e.get("category") or "").lower() == "door"]
     kept_slabs, outdoor_slabs_removed = filter_unenclosed_outdoor_slabs(slabs_raw, doors=doors_only)
     others = kept_slabs + non_slab_others
-    synth_beams = synthesize_full_beam_system(cols, walls, beams)
+
+    # Filter out open-air overhang beams outside the wall envelope with no wall underneath BEFORE synthesizing/snapping
+    beams_open_air_dropped = 0
+    if drop_open_air_beams and raw_footprint_poly:
+        beams, beams_open_air_dropped = filter_unsupported_open_air_beams(beams, walls, raw_footprint_poly)
+
+    synth_beams = synthesize_full_beam_system(cols, walls, beams, id_prefix=id_prefix)
+    # Re-filter synthesized column beams that span across open terrace air (e.g. to an isolated terrace post)
+    if drop_open_air_beams and raw_footprint_poly:
+        synth_beams, oa_synth = filter_unsupported_open_air_beams(synth_beams, walls, raw_footprint_poly)
+        beams_open_air_dropped += oa_synth
     matched_beams, beams_width_matched = match_beam_widths_to_columns(beams + synth_beams, cols)
-    snapped_beams, beams_snapped = snap_and_extend_intersecting_beams(matched_beams)
-    all_beams, beams_ext, beams_stub_dropped = connect_all_abrupt_beam_ends(snapped_beams, cols)
+    snapped_beams, beams_snapped = snap_and_extend_intersecting_beams(matched_beams, footprint_poly=raw_footprint_poly)
+    all_beams, beams_ext, beams_stub_dropped = connect_all_abrupt_beam_ends(snapped_beams, cols, footprint_poly=raw_footprint_poly)
     blockages = detect_room_blockages(sliced_walls, rehosted_ops)
 
     return {
@@ -1126,6 +1278,7 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
             "beamsWidthMatched": beams_width_matched,
             "beamsSnapped": beams_snapped + beams_ext,
             "beamsStubsDropped": beams_stub_dropped,
+            "beamsOpenAirDropped": beams_open_air_dropped,
             "stairWindowsRemoved": stair_win_removed,
             "outdoorSlabsRemoved": outdoor_slabs_removed,
             "openingsAdjusted": adjusted_ops,
@@ -1199,11 +1352,12 @@ def _beam_covers_pair(beam, p1, p2, tol_ft=1.5):
     return min(d_fwd, d_rev) <= float(tol_ft) * 2.0
 
 
-def synthesize_column_intersection_beams(columns, existing_beams, default_width_in=9.0, default_depth_in=12.0, axis_tol_ft=0.25, dup_tol_ft=1.5):
+def synthesize_column_intersection_beams(columns, existing_beams, default_width_in=9.0, default_depth_in=12.0, axis_tol_ft=0.25, dup_tol_ft=1.5, id_prefix=""):
     """Add orthogonal B1 beams between nearest adjacent aligned columns wherever no beam already spans them."""
     cols = list(columns or [])
     if len(cols) < 2:
         return []
+    prefix = "{0}-".format(id_prefix.strip("-")) if id_prefix else ""
     existing = list(existing_beams or [])
     existing_pairs = set()
     for b in existing:
@@ -1279,7 +1433,7 @@ def synthesize_column_intersection_beams(columns, existing_beams, default_width_
 
             seen_pairs.add(pair)
             synth.append({
-                "id": "AUTO-BM-{0:02d}".format(idx_counter),
+                "id": "{0}AUTO-BM-{1:02d}".format(prefix, idx_counter),
                 "bfCode": "B1",
                 "category": "beam",
                 "ownerCategory": "beams",
@@ -1327,10 +1481,11 @@ def find_matching_footing(column_el, footing_elements, max_dist_ft=1.0):
     return best
 
 
-def compute_interior_wall_top_offset_ft(wall_el, beam_elements, default_beam_depth_in=12.0, overlap_tol_ft=1.0):
-    """Return negative top offset (ft) from Level 2 so interior walls attach cleanly to bottom of beams."""
+def compute_interior_wall_top_offset_ft(wall_el, beam_elements, default_beam_depth_in=12.0, overlap_tol_ft=1.0, slab_thickness_in=5.0):
+    """Return negative top offset (ft) from upper level so walls attach flush to bottom of beams beneath slab."""
+    slab_in = max(0.0, float(slab_thickness_in or 0.0))
     if not beam_elements:
-        return 0.0
+        return -round(slab_in / 12.0, 4) if slab_in > 0 else 0.0
     wg = wall_el.get("geometry") or wall_el
     p1, p2 = _seg_pts(wg)
     w_horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
@@ -1349,7 +1504,7 @@ def compute_interior_wall_top_offset_ft(wall_el, beam_elements, default_beam_dep
                 matched_depth_in = float(bp.get("depthIn") or default_beam_depth_in)
                 break
     depth_in = matched_depth_in if matched_depth_in is not None else float(default_beam_depth_in)
-    return -round(depth_in / 12.0, 4)
+    return -round((slab_in + depth_in) / 12.0, 4)
 
 
 def _detect_brick_side(doc, wall_type):
@@ -1593,6 +1748,8 @@ def normalize_to_builder_json(elements, floor_name="Ground Floor", level_elev_ft
     owned = enforce_category_ownership(elements)
     records = []
     has_ftg = any((e.get("category") or "").lower() == "footing" for e in owned)
+    slab_thk_in = max([float((e.get("parameters") or {}).get("thicknessIn") or 5.0) for e in owned if (e.get("category") or "").lower() == "slab"] or [5.0])
+    slab_thk_ft = round(slab_thk_in / 12.0, 4)
     for el in owned:
         cat = (el.get("category") or "").lower()
         geom = el.get("geometry") or {}
@@ -1612,11 +1769,11 @@ def normalize_to_builder_json(elements, floor_name="Ground Floor", level_elev_ft
         elif cat == "beam":
             base_lvl = top_level_name
             top_lvl = top_level_name
-            base_off_ft = 0.0
-            top_off_ft = 0.0
+            base_off_ft = -slab_thk_ft
+            top_off_ft = -slab_thk_ft
         elif cat == "wall":
             top_lvl = top_level_name
-            top_off_ft = -1.0  # attach to bottom of 12" beams
+            top_off_ft = -round((slab_thk_in + 12.0) / 12.0, 4)  # attach flush to beam soffit beneath slab
 
         params_ft = {}
         for k, v in parms.items():
@@ -1884,16 +2041,17 @@ def execute_job(doc, env, job):
     tof_level_name = job.get("topOfFootingLevelName", "Top of Footing")
 
     # Auto-add missing footings & full interconnecting beam grid only when not already pre-normalized
+    id_prefix = _derive_floor_id_prefix(context_elements, floor_name=floor_name)
     if not job.get("preNormalized", False):
         if "foundation" in order and len(ctx_columns) > 0:
-            s_ftgs = synthesize_missing_column_footings(ctx_columns, ctx_footings)
+            s_ftgs = synthesize_missing_column_footings(ctx_columns, ctx_footings, id_prefix=id_prefix)
             if s_ftgs:
                 elements = list(elements) + s_ftgs
                 ctx_footings = list(ctx_footings) + s_ftgs
         if "beams" in order and job.get("synthesizeColumnBeams", True) and len(ctx_columns) >= 2:
             existing_beam_pool = list(ctx_beams)
             ctx_walls = [e for e in context_elements if (e.get("category") or "").lower() == "wall"]
-            synth_beams = synthesize_full_beam_system(ctx_columns, ctx_walls, existing_beam_pool)
+            synth_beams = synthesize_full_beam_system(ctx_columns, ctx_walls, existing_beam_pool, id_prefix=id_prefix)
             if synth_beams:
                 elements = list(elements) + synth_beams
                 ctx_beams = existing_beam_pool + synth_beams
@@ -1911,6 +2069,9 @@ def execute_job(doc, env, job):
         "hasFootings": has_footings,
         "footingTopElev": level_elev + footing_depth_offset_ft,
         "extWallIds": ext_wall_ids,
+        "slabThicknessIn": max(
+            [float((s.get("parameters") or {}).get("thicknessIn") or 5.0) for s in context_elements if (s.get("category") or "").lower() == "slab"] or [5.0]
+        ),
         "topLevel": None,
         "tofLevel": None,
     }
@@ -1947,6 +2108,10 @@ def execute_job(doc, env, job):
             geom_ctx["tofLevel"] = tof_level
         if job.get("datum"):
             datum_stats = ensure_datum_levels_and_grids(doc, job.get("datum"), floor_name=floor_name)
+        # Ensure exact S1 FloorType exists & sync slabThicknessIn BEFORE walls/beams are placed!
+        _ft, _actual_slab_ft = _resolve_floor_type(doc, "S1", geom_ctx.get("slabThicknessIn", 5.0))
+        if _ft is not None and _actual_slab_ft > 0.0:
+            geom_ctx["slabThicknessIn"] = round(_actual_slab_ft * 12.0, 3)
         t_init.Commit()
     except Exception as ex:
         _safe_rollback(t_init)
@@ -2126,10 +2291,11 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         )
         if is_ext:
             gctx["extWallsFlipped"] = int(gctx.get("extWallsFlipped", 0)) + (1 if flipped_w else 0)
-        # Rule 5b: Attach ALL wall tops (both W1 exterior & W2 interior) to bottom of overhead beams
+        # Rule 5b: Attach ALL wall tops (both W1 exterior & W2 interior) flush to bottom of overhead beams beneath slab
         top_level = gctx.get("topLevel")
         if top_level is not None and (gctx.get("beams") or []):
-            top_off_ft = compute_interior_wall_top_offset_ft(el, gctx.get("beams") or [])
+            top_off_ft = compute_interior_wall_top_offset_ft(
+                el, gctx.get("beams") or [], slab_thickness_in=gctx.get("slabThicknessIn", 5.0))
             try:
                 p_top_lvl = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
                 if p_top_lvl is not None and not p_top_lvl.IsReadOnly:
@@ -2297,7 +2463,8 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
     if cat == "beam":
         s = geom.get("startFt", {})
         e = geom.get("endFt", {})
-        # Rule 3: Place ground-floor beams directly on Level 2 with ZERO start/end offset
+        # Seat beams flush directly BENEATH the floor slab (beam TOP = topLevel - slab_thk_ft; ZERO overlap with slab!)
+        slab_thk_ft = max(0.0, float(gctx.get("slabThicknessIn", 5.0)) / 12.0)
         beam_level = gctx.get("topLevel") or ensure_level(doc, "Level 2", z + floor_ht)
         beam_z = float(beam_level.Elevation)
         p1 = XYZ(float(s.get("x", 0)), float(s.get("y", 0)), beam_z)
@@ -2314,15 +2481,16 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         if sym is None:
             return None
         beam_inst = doc.Create.NewFamilyInstance(Line.CreateBound(p1, p2), sym, beam_level, StructuralType.Beam)
-        for bip_zero in (
+        beam_drop = -round(slab_thk_ft, 4)
+        for bip_off in (
             BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION,
             BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION,
             BuiltInParameter.Z_OFFSET_VALUE,
         ):
             try:
-                pz = beam_inst.get_Parameter(bip_zero)
+                pz = beam_inst.get_Parameter(bip_off)
                 if pz is not None and not pz.IsReadOnly:
-                    pz.Set(0.0)
+                    pz.Set(beam_drop)
             except Exception:
                 pass
         return beam_inst
@@ -2362,11 +2530,11 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         if edge_count < 3:
             diag.append("Slab polygon has fewer than 3 valid edges.")
             return None
-        floor_types = list(FilteredElementCollector(doc).OfClass(FloorType))
-        if not floor_types:
+        target_slab_in = float(parms.get("thicknessIn") or gctx.get("slabThicknessIn", 5.0))
+        ft, actual_ft = _resolve_floor_type(doc, typ_name or bf_code or "S1", target_slab_in)
+        if ft is None:
             diag.append("No FloorType found in active Revit document.")
             return None
-        ft = floor_types[0]
         loops = List[CurveLoop]()
         loops.Add(loop)
         return Floor.Create(doc, loops, ft.Id, level.Id)
@@ -2531,6 +2699,75 @@ def _resolve_wall_type(doc, target_name, thickness_in=None):
                     return base_wt
 
     return pool[0]
+
+
+def _get_floor_type_thickness_ft(floor_type):
+    try:
+        cs = floor_type.GetCompoundStructure()
+        if cs is not None and cs.LayerCount >= 1:
+            return float(cs.GetWidth())
+    except Exception:
+        pass
+    try:
+        p = floor_type.get_Parameter(BuiltInParameter.FLOOR_ATTR_DEFAULT_THICKNESS_PARAM)
+        if p is not None and p.HasValue:
+            return float(p.AsDouble())
+    except Exception:
+        pass
+    return 0.0
+
+
+def _resolve_floor_type(doc, target_name, thickness_in=5.0):
+    """Find or duplicate a FloorType matching exact thickness_in (so S1 slab never overlaps B1 beams!).
+    Returns (floor_type, actual_thickness_ft)."""
+    pool = list(FilteredElementCollector(doc).OfClass(FloorType))
+    if not pool:
+        return None, float(thickness_in or 5.0) / 12.0
+    thick_val = float(thickness_in or 5.0)
+    if thick_val <= 0.0:
+        thick_val = 5.0
+    target_ft = thick_val / 12.0
+    tol_ft = 0.05 / 12.0
+
+    # Check exact thickness match on any existing FloorType first
+    sized_label = "{0}-{1}IN".format(family_loader.sanitize_revit_name(target_name or "S1"), _format_thickness_label(thick_val))
+    sized_low = sized_label.lower()
+    for ft in pool:
+        if _get_element_name(ft).lower() == sized_low:
+            actual = _get_floor_type_thickness_ft(ft)
+            if abs(actual - target_ft) <= tol_ft:
+                return ft, actual
+            if _apply_wall_thickness(ft, target_ft):
+                return ft, _get_floor_type_thickness_ft(ft) or target_ft
+            return ft, actual or target_ft
+
+    best_ft = None
+    best_diff = None
+    base_cs_ft = None
+    for ft in pool:
+        try:
+            w = _get_floor_type_thickness_ft(ft)
+            diff = abs(w - target_ft)
+            if w > 1e-4 and (best_diff is None or diff < best_diff):
+                best_diff = diff
+                best_ft = ft
+            cs = ft.GetCompoundStructure()
+            if cs is not None and cs.LayerCount >= 1 and base_cs_ft is None:
+                base_cs_ft = ft
+        except Exception:
+            pass
+
+    if best_ft is not None and best_diff is not None and best_diff <= tol_ft:
+        return best_ft, _get_floor_type_thickness_ft(best_ft)
+
+    base = base_cs_ft if base_cs_ft is not None else (best_ft if best_ft is not None else pool[0])
+    try:
+        new_ft = base.Duplicate(sized_label)
+        if _apply_wall_thickness(new_ft, target_ft):
+            return new_ft, _get_floor_type_thickness_ft(new_ft) or target_ft
+        return new_ft, _get_floor_type_thickness_ft(new_ft) or target_ft
+    except Exception:
+        return base, _get_floor_type_thickness_ft(base) or target_ft
 
 
 def _tag_anchor_point(elem):
