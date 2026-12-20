@@ -190,8 +190,202 @@ def _seg_pts(geom):
     return (float(s.get("x", 0.0)), float(s.get("y", 0.0))), (float(e.get("x", 0.0)), float(e.get("y", 0.0)))
 
 
+def _build_rectilinear_envelope_polygon(segs, bridge_gap_ft=12.0, axis_tol_ft=0.95):
+    """Build a closed orthogonal perimeter polygon from axis-aligned exterior walls even when
+    wide doorway/window/stairwell gaps (> join_tol_ft) break strict endpoint-to-endpoint chaining."""
+    h_runs = []
+    v_runs = []
+    for p1, p2 in segs:
+        dx = abs(p2[0] - p1[0])
+        dy = abs(p2[1] - p1[1])
+        if dy <= dx:
+            h_runs.append((0.5 * (p1[1] + p2[1]), min(p1[0], p2[0]), max(p1[0], p2[0])))
+        else:
+            v_runs.append((0.5 * (p1[0] + p2[0]), min(p1[1], p2[1]), max(p1[1], p2[1])))
+    if not h_runs or not v_runs:
+        return []
+
+    def _cluster_coords(vals, tol):
+        clusters = []
+        for v in sorted(vals):
+            if clusters and abs(v - clusters[-1][-1]) <= tol:
+                clusters[-1].append(v)
+            else:
+                clusters.append([v])
+        return [round(sum(c) / float(len(c)), 4) for c in clusters]
+
+    def _snap(val, anchors):
+        best = min(anchors, key=lambda a: abs(a - val))
+        return best if abs(best - val) <= axis_tol_ft else round(val, 4)
+
+    def _merge_runs(runs, perp_anchors, gap_limit):
+        grouped = {}
+        for perp, lo, hi in runs:
+            ap = _snap(perp, perp_anchors)
+            grouped.setdefault(ap, []).append((lo, hi))
+        out = []
+        for ap, spans in grouped.items():
+            spans.sort()
+            cur_lo, cur_hi = spans[0]
+            for s_lo, s_hi in spans[1:]:
+                if s_lo <= cur_hi + gap_limit:
+                    cur_hi = max(cur_hi, s_hi)
+                else:
+                    out.append((ap, cur_lo, cur_hi))
+                    cur_lo, cur_hi = s_lo, s_hi
+            out.append((ap, cur_lo, cur_hi))
+        return out
+
+    y_anchors = _cluster_coords([r[0] for r in h_runs], axis_tol_ft)
+    x_anchors = _cluster_coords([r[0] for r in v_runs], axis_tol_ft)
+    mh = _merge_runs(h_runs, y_anchors, bridge_gap_ft)
+    mv = _merge_runs(v_runs, x_anchors, bridge_gap_ft)
+
+    # Extend dangling wall endpoints up to corner_gap_ft onto crossing/approaching orthogonal wall lines
+    corner_gap = min(float(bridge_gap_ft), 8.5)
+    mh_ext = []
+    for y, lo, hi in mh:
+        for vx, vlo, vhi in mv:
+            if vlo - corner_gap <= y <= vhi + corner_gap:
+                if abs(vx - lo) <= corner_gap:
+                    lo = min(lo, vx)
+                if abs(vx - hi) <= corner_gap:
+                    hi = max(hi, vx)
+        mh_ext.append((y, _snap(lo, x_anchors), _snap(hi, x_anchors)))
+
+    mv_ext = []
+    for x, lo, hi in mv:
+        for hy, hlo, hhi in mh_ext:
+            if hlo - corner_gap <= x <= hhi + corner_gap:
+                if abs(hy - lo) <= corner_gap:
+                    lo = min(lo, hy)
+                if abs(hy - hi) <= corner_gap:
+                    hi = max(hi, hy)
+        mv_ext.append((x, _snap(lo, y_anchors), _snap(hi, y_anchors)))
+
+    xs = sorted(set(x_anchors))
+    ys = sorted(set(y_anchors))
+    if len(xs) < 2 or len(ys) < 2:
+        return []
+
+    nx = len(xs) - 1
+    ny = len(ys) - 1
+    # Map wall coverage on grid edges (h_wall[j][i] = segment along ys[j] from xs[i]..xs[i+1])
+    h_wall = [[False] * nx for _ in range(ny + 1)]
+    v_wall = [[False] * (nx + 1) for _ in range(ny)]
+    x_idx = dict((v, idx) for idx, v in enumerate(xs))
+    y_idx = dict((v, idx) for idx, v in enumerate(ys))
+
+    for y, lo, hi in mh_ext:
+        j = y_idx.get(y)
+        if j is None:
+            continue
+        for i in range(nx):
+            mid = 0.5 * (xs[i] + xs[i + 1])
+            if lo - 0.1 <= mid <= hi + 0.1:
+                h_wall[j][i] = True
+    for x, lo, hi in mv_ext:
+        i = x_idx.get(x)
+        if i is None:
+            continue
+        for j in range(ny):
+            mid = 0.5 * (ys[j] + ys[j + 1])
+            if lo - 0.1 <= mid <= hi + 0.1:
+                v_wall[j][i] = True
+
+    # Flood-fill outside cells on padded grid (-1..nx, -1..ny)
+    outside = set()
+    q = [(-1, -1)]
+    outside.add((-1, -1))
+    qi = 0
+    while qi < len(q):
+        ci, cj = q[qi]
+        qi += 1
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            ni, nj = ci + di, cj + dj
+            if ni < -1 or ni > nx or nj < -1 or nj > ny:
+                continue
+            if (ni, nj) in outside:
+                continue
+            # Check crossing wall edge between (ci, cj) and (ni, nj)
+            blocked = False
+            if di == 1 and 0 <= ci + 1 <= nx and 0 <= cj < ny:
+                blocked = v_wall[cj][ci + 1]
+            elif di == -1 and 0 <= ci <= nx and 0 <= cj < ny:
+                blocked = v_wall[cj][ci]
+            elif dj == 1 and 0 <= ci < nx and 0 <= cj + 1 <= ny:
+                blocked = h_wall[cj + 1][ci]
+            elif dj == -1 and 0 <= ci < nx and 0 <= cj <= ny:
+                blocked = h_wall[cj][ci]
+            if not blocked:
+                outside.add((ni, nj))
+                q.append((ni, nj))
+
+    inside = set((i, j) for i in range(nx) for j in range(ny) if (i, j) not in outside)
+    if not inside:
+        # Fallback to outer envelope rectangle when flood-fill could not isolate interior
+        return [(xs[0], ys[0]), (xs[-1], ys[0]), (xs[-1], ys[-1]), (xs[0], ys[-1])]
+
+    # Trace directed boundary edges keeping inside on the left (CCW)
+    directed = {}
+    for (i, j) in inside:
+        if (i, j - 1) not in inside:
+            directed.setdefault((i, j), []).append((i + 1, j))
+        if (i + 1, j) not in inside:
+            directed.setdefault((i + 1, j), []).append((i + 1, j + 1))
+        if (i, j + 1) not in inside:
+            directed.setdefault((i + 1, j + 1), []).append((i, j + 1))
+        if (i - 1, j) not in inside:
+            directed.setdefault((i, j + 1), []).append((i, j))
+
+    loops = []
+    used_edges = set()
+    for start_v, nexts in list(directed.items()):
+        for nxt in nexts:
+            if (start_v, nxt) in used_edges:
+                continue
+            loop = [start_v]
+            cur_v = start_v
+            cur_nxt = nxt
+            while True:
+                used_edges.add((cur_v, cur_nxt))
+                if cur_nxt == start_v:
+                    break
+                loop.append(cur_nxt)
+                cands = [cand for cand in directed.get(cur_nxt, []) if (cur_nxt, cand) not in used_edges]
+                if not cands:
+                    break
+                cur_v = cur_nxt
+                cur_nxt = cands[0]
+            if len(loop) >= 4:
+                loops.append(loop)
+
+    if not loops:
+        return [(xs[0], ys[0]), (xs[-1], ys[0]), (xs[-1], ys[-1]), (xs[0], ys[-1])]
+
+    best_loop = max(loops, key=lambda lp: abs(sum(
+        xs[lp[k][0]] * ys[lp[(k + 1) % len(lp)][1]] - xs[lp[(k + 1) % len(lp)][0]] * ys[lp[k][1]]
+        for k in range(len(lp))
+    )))
+    pts = [(xs[vi], ys[vj]) for (vi, vj) in best_loop]
+    # Remove collinear intermediate grid vertices
+    simplified = []
+    m = len(pts)
+    for k in range(m):
+        p_prev = pts[(k - 1) % m]
+        p_cur = pts[k]
+        p_next = pts[(k + 1) % m]
+        dx1, dy1 = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+        dx2, dy2 = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+        if abs(dx1 * dy2 - dy1 * dx2) < 1e-6 and (dx1 * dx2 + dy1 * dy2) > 0:
+            continue
+        simplified.append(p_cur)
+    return simplified if len(simplified) >= 3 else pts
+
+
 def build_exterior_footprint_polygon(elements, join_tol_ft=0.75):
-    """Chain exterior wall segments into an ordered polygon [(x, y), ...] for inside/outside tests."""
+    """Chain exterior wall segments into an ordered closed polygon [(x, y), ...] for inside/outside tests.
+    Falls back to rectilinear orthogonal envelope tracing when door/stair openings split exterior runs."""
     segs = []
     for el in (elements or []):
         if (el.get("category") or "").lower() != "wall":
@@ -208,6 +402,7 @@ def build_exterior_footprint_polygon(elements, join_tol_ft=0.75):
     used = [False] * len(segs)
     used[0] = True
     poly = [segs[0][0], segs[0][1]]
+    chain_broken = False
     for _ in range(len(segs) - 1):
         cur = poly[-1]
         best_idx = -1
@@ -230,12 +425,19 @@ def build_exterior_footprint_polygon(elements, join_tol_ft=0.75):
                     best_idx = i
                     best_next = a
         if best_idx < 0 or best_dist is None or best_dist > join_tol_ft:
+            chain_broken = True
             break
         used[best_idx] = True
         poly.append(best_next)
 
-    if len(poly) >= 4 and math.hypot(poly[-1][0] - poly[0][0], poly[-1][1] - poly[0][1]) <= join_tol_ft:
+    closed = (not chain_broken) and len(poly) >= 4 and math.hypot(poly[-1][0] - poly[0][0], poly[-1][1] - poly[0][1]) <= join_tol_ft
+    if closed:
         poly.pop()
+        if len(poly) >= 3:
+            return poly
+    rect_poly = _build_rectilinear_envelope_polygon(segs)
+    if len(rect_poly) >= 3:
+        return rect_poly
     return poly if len(poly) >= 3 else []
 
 
@@ -1494,26 +1696,59 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
     doors_only = [e for e in rehosted_ops if (e.get("category") or "").lower() == "door"]
     kept_slabs, outdoor_slabs_removed = filter_unenclosed_outdoor_slabs(slabs_raw, doors=doors_only)
     # Close the main floor slab band flush to the exterior wall outer face (eliminates L1/L2 daylight slit!)
-    if raw_footprint_poly and uniform_col_in:
-        closed_poly = build_closed_slab_polygon(raw_footprint_poly, uniform_col_in)
+    if raw_footprint_poly:
+        eff_ext_in = uniform_col_in if (uniform_col_in and uniform_col_in > 0) else 12.0
+        closed_poly = build_closed_slab_polygon(raw_footprint_poly, eff_ext_in)
         poly_pts = [{"x": p[0], "y": p[1]} for p in closed_poly]
+        stair_holes = []
+        if is_upper_floor and stairs:
+            for st_el in stairs:
+                sg = st_el.get("geometry") or {}
+                sp1 = sg.get("startFt") or {}
+                sp2 = sg.get("endFt") or {}
+                sx1, sy1 = float(sp1.get("x", 0.0)), float(sp1.get("y", 0.0))
+                sx2, sy2 = float(sp2.get("x", 0.0)), float(sp2.get("y", 0.0))
+                hw = max(1.25, float((st_el.get("parameters") or {}).get("widthIn") or 36.0) / 24.0 - 0.15)
+                if math.hypot(sx2 - sx1, sy2 - sy1) < 2.0:
+                    continue
+                is_v = abs(sy2 - sy1) >= abs(sx2 - sx1)
+                if is_v:
+                    hx0, hx1 = sx1 - hw, sx1 + hw
+                    hy0, hy1 = min(sy1, sy2) + 0.35, max(sy1, sy2) - 0.35
+                else:
+                    hx0, hx1 = min(sx1, sx2) + 0.35, max(sx1, sx2) - 0.35
+                    hy0, hy1 = sy1 - hw, sy1 + hw
+                # Clamp hole safely inside outer slab polygon so Floor.Create never fails on boundary touch
+                corners = [(hx0, hy0), (hx1, hy0), (hx1, hy1), (hx0, hy1)]
+                if all(point_in_polygon(pt, closed_poly) for pt in corners) and (hx1 - hx0) >= 1.8 and (hy1 - hy0) >= 2.5:
+                    stair_holes.append([
+                        {"x": round(hx0, 3), "y": round(hy0, 3)},
+                        {"x": round(hx1, 3), "y": round(hy0, 3)},
+                        {"x": round(hx1, 3), "y": round(hy1, 3)},
+                        {"x": round(hx0, 3), "y": round(hy1, 3)},
+                    ])
         if kept_slabs:
             updated_slabs = []
             for idx_s, s_el in enumerate(kept_slabs):
                 if idx_s == 0:
                     sg = dict(s_el.get("geometry") or {})
                     sg["polygonFt"] = poly_pts
+                    if stair_holes:
+                        sg["stairOpeningsFt"] = stair_holes
                     s_el = dict(s_el, geometry=sg)
                 updated_slabs.append(s_el)
             kept_slabs = updated_slabs
         else:
+            slab_geom = {"polygonFt": poly_pts}
+            if stair_holes:
+                slab_geom["stairOpeningsFt"] = stair_holes
             kept_slabs = [{
                 "id": "{0}-AUTO-SLB-01".format(id_prefix),
                 "bfCode": "S1",
                 "category": "slab",
                 "familyName": "Floor",
                 "typeName": "S1",
-                "geometry": {"polygonFt": poly_pts},
+                "geometry": slab_geom,
                 "parameters": {"thicknessIn": 5.0},
             }]
     others = kept_slabs + non_slab_others
@@ -2921,9 +3156,44 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         if ft is None:
             diag.append("No FloorType found in active Revit document.")
             return None
-        loops = List[CurveLoop]()
-        loops.Add(loop)
-        return Floor.Create(doc, loops, ft.Id, level.Id)
+        loops_outer = List[CurveLoop]()
+        loops_outer.Add(loop)
+        holes = geom.get("stairOpeningsFt") or []
+        if holes:
+            try:
+                loops_with_holes = List[CurveLoop]()
+                loops_with_holes.Add(loop)
+                # Revit expects opposite orientation for inner CurveLoop openings vs outer loop
+                outer_area2 = 0.0
+                for i in range(len(xyz_pts)):
+                    pa = xyz_pts[i]
+                    pb = xyz_pts[(i + 1) % len(xyz_pts)]
+                    outer_area2 += pa.X * pb.Y - pb.X * pa.Y
+                for hpoly in holes:
+                    if len(hpoly) < 3:
+                        continue
+                    hpts = [XYZ(float(p["x"]), float(p["y"]), z) for p in hpoly]
+                    h_area2 = 0.0
+                    for i in range(len(hpts)):
+                        pa = hpts[i]
+                        pb = hpts[(i + 1) % len(hpts)]
+                        h_area2 += pa.X * pb.Y - pb.X * pa.Y
+                    if (outer_area2 >= 0.0 and h_area2 > 0.0) or (outer_area2 < 0.0 and h_area2 < 0.0):
+                        hpts.reverse()
+                    hloop = CurveLoop()
+                    h_edges = 0
+                    for i in range(len(hpts)):
+                        pa = hpts[i]
+                        pb = hpts[(i + 1) % len(hpts)]
+                        if pa.DistanceTo(pb) >= min_len:
+                            hloop.Append(Line.CreateBound(pa, pb))
+                            h_edges += 1
+                    if h_edges >= 3:
+                        loops_with_holes.Add(hloop)
+                return Floor.Create(doc, loops_with_holes, ft.Id, level.Id)
+            except Exception:
+                pass
+        return Floor.Create(doc, loops_outer, ft.Id, level.Id)
 
     if cat == "room":
         c = geom.get("centerFt", {})
