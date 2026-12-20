@@ -100,7 +100,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("47. Brand-New-Device Autonomous Guide Loader, Generalized Phase 3 Validator & Zero-PDF-Knowledge Check", () => TestBrandNewDeviceAutonomousGuideAsync(rootDir)),
     ("48. Six-Agent Parallel Planner: Intake Guard, MEP No-Input, Validator Locks, Separate Counters & Doc Preview", () => TestSixAgentParallelPlannerAsync(rootDir)),
     ("49. Six-Agent Backend API: Doc Setup Lock, Unconfirmed Intake 409, Validator 409, Serial Build & 0-New Rerun", () => TestSixAgentBackendApiAsync(rootDir)),
-    ("50. AutoGridCalibrator: OCR Bay Dimension + Repeating Gridlines Scale Proof & No-Guess Fallback", () => TestAutoGridCalibratorAsync())
+    ("50. AutoGridCalibrator: OCR Bay Dimension + Repeating Gridlines Scale Proof & No-Guess Fallback", () => TestAutoGridCalibratorAsync()),
+    ("51. Full Auto-Run Multi-Floor Build API: Requires Confirm, Stops on Validator Error, 0-New Rerun & Disconnected 0", () => TestFullAutoRunBuildDetectedFloorsAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4674,6 +4675,72 @@ static Task TestAutoGridCalibratorAsync()
 
     Console.WriteLine($"    [AutoCal50] metricPpf={ok.PixelsPerFoot:0.00} bays={ok.MatchedBays} origin=({ok.OriginXPx},{ok.OriginYPx}) noOcrRefused=OK impPpf={imp.PixelsPerFoot:0.00}");
     return Task.CompletedTask;
+}
+
+static async Task TestFullAutoRunBuildDetectedFloorsAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_full_ar_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=far-tok
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("far-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o, JsonDefaults.Options), Encoding.UTF8, "application/json");
+
+        var proj = ctx.Repo.CreateProject("Full Auto-Run Proj", 2024);
+        var gf = ctx.Repo.CreateFloor(proj.Id, "Ground Floor", 0.0, 10.0);
+        var l2 = ctx.Repo.CreateFloor(proj.Id, "Level 2", 10.0, 10.0);
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "GF-C1", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "C1", Category = "column", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{\"widthIn\":10}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "GF-W1", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":true}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "L2-W1", ProjectId = proj.Id, FloorId = l2.Id, BfCode = "W1", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":true}" });
+
+        // Plan both floors (as pdf-auto-detect does)
+        (await http.PostAsync($"/api/floors/{gf.Id}/agents/plan", J(new { intakeConfirmed = true }))).EnsureSuccessStatusCode();
+        (await http.PostAsync($"/api/floors/{l2.Id}/agents/plan", J(new { intakeConfirmed = true }))).EnsureSuccessStatusCode();
+
+        // 1. Without confirmed=true -> 400 BadRequest
+        var unconf = await http.PostAsync("/api/autorun/build-detected-floors", J(new { confirmed = false, floorIds = new[] { gf.Id, l2.Id } }));
+        Assert(unconf.StatusCode == HttpStatusCode.BadRequest, "Unconfirmed build-detected-floors must return 400");
+
+        // 2. One-confirm builds GF + L2 sequentially (verified=3, new=3, disconnected=0)
+        var run1 = JsonNode.Parse(await (await http.PostAsync("/api/autorun/build-detected-floors", J(new { confirmed = true, floorIds = new[] { gf.Id, l2.Id } }))).Content.ReadAsStringAsync())!;
+        Assert(run1["ok"]!.GetValue<bool>() && run1["totalVerifiedPlacedCount"]!.GetValue<int>() == 3 &&
+               run1["totalNewElements"]!.GetValue<int>() == 3 && run1["totalDisconnectedCount"]!.GetValue<int>() == 0,
+            $"Run 1 expected ok=true verified=3 new=3 disc=0, got {run1}");
+
+        // 3. Second run -> new=0, disconnected=0 (idempotent BF_ID dedup!)
+        var run2 = JsonNode.Parse(await (await http.PostAsync("/api/autorun/build-detected-floors", J(new { confirmed = true, floorIds = new[] { gf.Id, l2.Id } }))).Content.ReadAsStringAsync())!;
+        Assert(run2["ok"]!.GetValue<bool>() && run2["totalNewElements"]!.GetValue<int>() == 0 && run2["totalDisconnectedCount"]!.GetValue<int>() == 0,
+            $"Run 2 expected new=0 disc=0, got {run2}");
+
+        // 4. Upper floor footing validator error -> stops cleanly before building!
+        var badL2 = ctx.Repo.CreateFloor(proj.Id, "Bad Level 3", 20.0, 10.0);
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "L3-F1", ProjectId = proj.Id, FloorId = badL2.Id, BfCode = "F1", Category = "footing", GeometryJson = "{}", ParametersJson = "{}" });
+        (await http.PostAsync($"/api/floors/{badL2.Id}/agents/plan", J(new { intakeConfirmed = true }))).EnsureSuccessStatusCode();
+        var stopRes = JsonNode.Parse(await (await http.PostAsync("/api/autorun/build-detected-floors", J(new { confirmed = true, floorIds = new[] { gf.Id, badL2.Id } }))).Content.ReadAsStringAsync())!;
+        Assert(!stopRes["ok"]!.GetValue<bool>() && stopRes["stopReason"]!.GetValue<string>().Contains("Validator blocked"),
+            $"Validator error must stop multi-floor auto-run, got {stopRes}");
+
+        Console.WriteLine("    [FullAuto51] unconf400=OK run1Verified=3/3 run2New=0 disc=0 valStop=OK");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
 }
 
 static byte[] BuildMinimalValidPdfBytes(string text)

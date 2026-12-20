@@ -1543,6 +1543,147 @@ public static class BeamforgeServer
         });
 
         // --- Auto-Run UI v2 Slice 2: Batch Intake & Drawing Register ---
+        // --- One-Click Full Auto-Run: approves & serially builds all 0-error calibrated floors from a 6-agent run ---
+        api.MapPost("/autorun/build-detected-floors", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            bool confirmed = body?["confirmed"] is JsonValue cv && cv.TryGetValue<bool>(out var cb) && cb;
+            if (!confirmed)
+                return Results.BadRequest(new { ok = false, error = "Explicit confirmation (confirmed=true) is required before building detected floors in Revit." });
+
+            var floorIds = body?["floorIds"]?.AsArray()?
+                .Select(x => x?.GetValue<string>() ?? "")
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .ToList() ?? [];
+            if (floorIds.Count == 0)
+                return Results.BadRequest(new { ok = false, error = "Provide at least one floorId returned by /api/autorun/pdf-auto-detect." });
+
+            var results = new List<object>();
+            int totalNew = 0, totalVerified = 0, totalDisconnected = 0;
+            bool allOk = true;
+            string? stopReason = null;
+
+            foreach (var fid in floorIds)
+            {
+                var floor = ctx.Repo.GetFloor(fid);
+                if (floor is null)
+                {
+                    allOk = false; stopReason = $"Floor '{fid}' not found.";
+                    results.Add(new { floorId = fid, ok = false, error = stopReason });
+                    break;
+                }
+                var project = ctx.Repo.GetProject(floor.ProjectId)!;
+                var snap = ctx.SixAgentStore.GetLatestForFloor(fid);
+                if (snap is null)
+                {
+                    allOk = false; stopReason = $"No 6-agent plan found for '{floor.Name}'. Run pdf-auto-detect first.";
+                    results.Add(new { floorId = fid, floorName = floor.Name, ok = false, error = stopReason });
+                    break;
+                }
+                SixAgentPlanner.RecomputeGatesAndTotals(snap);
+                if (snap.ValidatorErrorCount > 0)
+                {
+                    allOk = false; stopReason = $"Validator blocked '{floor.Name}' with {snap.ValidatorErrorCount} error(s).";
+                    results.Add(new { floorId = fid, floorName = floor.Name, ok = false, error = stopReason, run = snap });
+                    break;
+                }
+
+                // Single confirmed approval grants Structure + Architecture + Intake on clean 0-error floors
+                var now = DateTimeOffset.UtcNow.ToString("O");
+                foreach (var a in snap.Agents.Where(x => x.AgentId is SixAgentIds.Intake or SixAgentIds.Structure or SixAgentIds.Architecture))
+                {
+                    a.Approved = true;
+                    a.ApprovedAtUtc = now;
+                }
+                SixAgentPlanner.RecomputeGatesAndTotals(snap);
+                ctx.SixAgentStore.SaveRun(snap);
+
+                var allElems = ctx.Repo.ListElementsForFloor(fid);
+                var alreadyBuilt = allElems.Where(e => !string.IsNullOrWhiteSpace(e.RevitUniqueId))
+                    .Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var job = BuildJobFromElements("build_floor", floor, allElems, project.TemplateName, ctx, project);
+                job.TransactionOrder = [.. SixAgentIds.LockedBuildPhaseOrder];
+                var buildRes = await ctx.Bridge.SendJobAsync(job, ct);
+                if (!buildRes.Ok)
+                {
+                    allOk = false; stopReason = buildRes.Errors.FirstOrDefault()?.Message ?? $"Revit build failed on '{floor.Name}'.";
+                    results.Add(new { floorId = fid, floorName = floor.Name, ok = false, error = stopReason, run = snap });
+                    break;
+                }
+
+                int newCnt = 0;
+                var verifiedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var oc in buildRes.Outcomes)
+                {
+                    var st = (oc.Status ?? "").ToLowerInvariant();
+                    if (st is "built" or "created" or "updated" or "skipped" or "existing")
+                    {
+                        if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId) && !alreadyBuilt.Contains(oc.BfId) && st is "built" or "created")
+                            newCnt++;
+                        if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId))
+                            verifiedIds.Add(oc.BfId);
+                        var exEl = allElems.FirstOrDefault(e => e.Id.Equals(oc.BfId, StringComparison.OrdinalIgnoreCase));
+                        if (exEl is not null)
+                        {
+                            exEl.RevitUniqueId = oc.RevitUniqueId ?? exEl.RevitUniqueId;
+                            exEl.RevitElementId = oc.RevitElementId ?? exEl.RevitElementId;
+                            exEl.Status = "built";
+                            ctx.Repo.UpsertElement(exEl);
+                        }
+                    }
+                }
+
+                var refreshed = ctx.Repo.ListElementsForFloor(fid);
+                foreach (var a in snap.Agents)
+                {
+                    if (a.AgentId == SixAgentIds.Structure)
+                        a.VerifiedPlacedCount = refreshed.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "column" or "footing" or "foundation" or "beam" or "framing" or "slab" or "floor" or "grid" or "level"));
+                    else if (a.AgentId == SixAgentIds.Architecture)
+                        a.VerifiedPlacedCount = refreshed.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room"));
+                    else if (a.AgentId == SixAgentIds.Mep)
+                        a.VerifiedPlacedCount = refreshed.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "mep" or "fire" or "lighting" or "plumbing" or "electrical"));
+                }
+
+                int disc = 0;
+                var syncRes = await ctx.Bridge.SyncFloorAsync(fid, buildRes.Outcomes.Where(o => !string.IsNullOrWhiteSpace(o.RevitUniqueId)).Select(o => o.RevitUniqueId!), ct);
+                if (syncRes.Ok) disc = syncRes.MissingUniqueIds.Count;
+                snap.NewElementsLastBuild = newCnt;
+                snap.DisconnectedCount = disc;
+                SixAgentPlanner.RecomputeGatesAndTotals(snap);
+                ctx.SixAgentStore.SaveRun(snap);
+
+                totalNew += newCnt;
+                totalVerified += snap.TotalVerifiedPlacedCount;
+                totalDisconnected += disc;
+                results.Add(new
+                {
+                    floorId = fid,
+                    floorName = floor.Name,
+                    ok = true,
+                    plannedCount = snap.TotalPlannedCount,
+                    verifiedPlacedCount = snap.TotalVerifiedPlacedCount,
+                    newElements = newCnt,
+                    disconnectedCount = disc,
+                    run = snap
+                });
+            }
+
+            return Results.Ok(new
+            {
+                ok = allOk,
+                stopReason,
+                floorsAttempted = results.Count,
+                totalNewElements = totalNew,
+                totalVerifiedPlacedCount = totalVerified,
+                totalDisconnectedCount = totalDisconnected,
+                floors = results
+            });
+        });
+
         // --- One-Click Autonomous PDF Detect: render -> OCR -> classify -> auto-calibrate -> CV -> 6-agent parallel plan ---
         api.MapPost("/autorun/pdf-auto-detect", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
         {

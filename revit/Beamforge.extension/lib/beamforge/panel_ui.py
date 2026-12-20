@@ -1819,8 +1819,11 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     btn_ar_save.IsEnabled = False
     btn_ar_start = _btn("Start Auto Run")
     btn_ar_start.FontWeight = FontWeights.SemiBold; btn_ar_start.IsEnabled = False
-    btn_ar_stop = _btn("Stop", mr=0); btn_ar_stop.IsEnabled = False
-    for b in (btn_ar_folder, btn_ar_pdf, btn_ar_autodetect, btn_ar_files, btn_ar_save, btn_ar_start, btn_ar_stop):
+    btn_ar_stop = _btn("Stop", mr=6); btn_ar_stop.IsEnabled = False
+    chk_ar_full = CheckBox(); chk_ar_full.Content = "Auto-Run After Upload (1 confirm)"
+    chk_ar_full.IsChecked = True; chk_ar_full.VerticalAlignment = VerticalAlignment.Center
+    chk_ar_full.FontSize = 10.5; chk_ar_full.Margin = Thickness(2, 0, 0, 4)
+    for b in (btn_ar_folder, btn_ar_pdf, btn_ar_autodetect, btn_ar_files, btn_ar_save, btn_ar_start, btn_ar_stop, chk_ar_full):
         ar_bar.Children.Add(b)
     pg_ar.Children.Add(ar_bar)
 
@@ -2285,6 +2288,51 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
                             ag_handles["apply_snapshot"](first_f["sixAgentRun"])
                         _switch_page("agents")
                     _update_gates()
+
+                    # If 'Auto-Run After Upload' is checked, offer ONE single confirmation to approve & build ALL 0-error calibrated floors
+                    if bool(chk_ar_full.IsChecked) and flrs and not headless:
+                        ready_flrs = [f for f in flrs if f.get("calibrated") and f.get("sixAgentRun") and int((f.get("sixAgentRun") or {}).get("validatorErrorCount") or 0) == 0]
+                        blocked_flrs = [f for f in flrs if f not in ready_flrs]
+                        lines = []
+                        for f in ready_flrs:
+                            lines.append("- {0} (p{1}): {2}W / {3}C / {4}O @ {5:.2f} px/ft — 0 errors".format(
+                                f.get("floorName"), f.get("pageNumber"), f.get("walls"), f.get("columns"), f.get("openings"), float(f.get("pixelsPerFoot") or 0)))
+                        for f in blocked_flrs:
+                            lines.append("- SKIPPED {0} (p{1}): calibrated={2}, errs={3}".format(
+                                f.get("floorName"), f.get("pageNumber"), f.get("calibrated"), int((f.get("sixAgentRun") or {}).get("validatorErrorCount") or 0)))
+                        if ready_flrs:
+                            msg = "PDF Auto-Detect complete!\n\nReady to approve & build serially in Revit:\n" + "\n".join(lines) + "\n\nProceed with one-approve build?"
+                            if MessageBox.Show(msg, "Confirm Full Auto-Run Build", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes:
+                                def _bg_build():
+                                    try:
+                                        bres = _backend_request(env, "POST", "/api/autorun/build-detected-floors", {
+                                            "confirmed": True,
+                                            "floorIds": [f["floorId"] for f in ready_flrs],
+                                        }, timeout_sec=300)
+                                        def _bdone():
+                                            _log("FULL AUTO-RUN DONE: ok={0} floors={1} verified={2} new={3} disconnected={4} stop={5}".format(
+                                                bres.get("ok"), bres.get("floorsAttempted"), bres.get("totalVerifiedPlacedCount"),
+                                                bres.get("totalNewElements"), bres.get("totalDisconnectedCount"), bres.get("stopReason") or "none"))
+                                            bflrs = bres.get("floors") or []
+                                            if bflrs and bflrs[-1].get("run"):
+                                                ag_handles["apply_snapshot"](bflrs[-1]["run"])
+                                            lbl_ar_source.Text = "Full Auto-Run {0}: verified={1}, new={2}, disconnected={3}".format(
+                                                "COMPLETE" if bres.get("ok") else "STOPPED",
+                                                bres.get("totalVerifiedPlacedCount"), bres.get("totalNewElements"), bres.get("totalDisconnectedCount"))
+                                        if getattr(win, "Dispatcher", None) is not None:
+                                            from System import Action as _A
+                                            win.Dispatcher.BeginInvoke(_A(_bdone))
+                                        else: _bdone()
+                                    except Exception as ex_b:
+                                        def _berr(): _log("FULL AUTO-RUN BUILD ERROR: " + str(ex_b))
+                                        if getattr(win, "Dispatcher", None) is not None:
+                                            from System import Action as _A
+                                            win.Dispatcher.BeginInvoke(_A(_berr))
+                                        else: _berr()
+                                import threading as _th2
+                                t2 = _th2.Thread(target=_bg_build)
+                                t2.daemon = True
+                                t2.start()
                 if not headless and getattr(win, "Dispatcher", None) is not None:
                     from System import Action
                     win.Dispatcher.BeginInvoke(Action(_done))
