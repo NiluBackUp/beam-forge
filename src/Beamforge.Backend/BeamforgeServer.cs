@@ -1276,7 +1276,29 @@ public static class BeamforgeServer
                     var chk = await prov.VerifyModelAsync(ct);
                     sw.Stop();
                     bool is429 = chk.StatusCode == 429;
-                    bool isDisabled = chk.StatusCode is 401 or 404 && (chk.Message ?? "").Contains("ZDR", StringComparison.OrdinalIgnoreCase);
+                    bool is402 = chk.StatusCode == 402 || (chk.Message ?? "").Contains("PAYMENT_METHOD_REQUIRED", StringComparison.OrdinalIgnoreCase);
+                    bool isDisabled = is402 || (chk.StatusCode is 401 or 404 && (chk.Message ?? "").Contains("ZDR", StringComparison.OrdinalIgnoreCase));
+                    // If OpenRouter's picked model returns 503/404/429, cool it down and auto-rotate to the next live free vision model once!
+                    if (n == "openrouter" && !chk.Ok && chk.StatusCode is 503 or 404 or 429)
+                    {
+                        ctx.Orchestrator.MarkOpenRouterModelFailed(resolvedModel);
+                        var altModel = await ctx.Orchestrator.ResolveOpenRouterModelAsync(ct);
+                        if (!string.IsNullOrWhiteSpace(altModel) && !string.Equals(altModel, resolvedModel, StringComparison.OrdinalIgnoreCase))
+                        {
+                            using var altHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+                            var altProv = new OpenAiCompatibleFreeProvider(
+                                ctx.Env, "openrouter", ctx.Env.OpenRouterApiBaseUrl, altModel, ctx.Env.OpenRouterApiKey,
+                                "OPENROUTER_API_KEY", "OPENROUTER_MODEL", requiresApiKey: true, supportsStrictJsonSchema: true, httpClient: altHttp);
+                            var altChk = await altProv.VerifyModelAsync(ct);
+                            if (altChk.Ok)
+                            {
+                                resolvedModel = altModel;
+                                chk = altChk;
+                                is429 = false;
+                                isDisabled = false;
+                            }
+                        }
+                    }
                     ctx.Orchestrator.Usage.Record(n, chk.Ok, sw.ElapsedMilliseconds, is429, false, false, chk.Message, isDisabled);
                     results.Add(new { name = n, ok = chk.Ok, status = chk.Ok ? "PASS" : (isDisabled ? "DISABLED" : (is429 ? "DEGRADED" : "ERROR")), statusCode = chk.StatusCode, resolvedModel, voteType, latencyMs = sw.ElapsedMilliseconds, message = chk.Message });
                 }
@@ -1500,6 +1522,7 @@ public static class BeamforgeServer
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .ToList();
             bool renderPdfThumbs = body?["renderPdfThumbs"]?.GetValue<bool>() ?? true;
+            bool runOfflineOcr = body?["runOfflineOcr"]?.GetValue<bool>() ?? true;
 
             if (string.IsNullOrWhiteSpace(folderPath) && (filePaths is null || filePaths.Count == 0))
                 return Results.BadRequest(new { error = "Provide either folderPath or filePaths." });
@@ -1507,7 +1530,17 @@ public static class BeamforgeServer
             var runId = $"ar_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid():N}"[..24];
             try
             {
-                var reg = await DrawingIntakeClassifier.ScanAsync(runId, folderPath, filePaths, ctx.Env.DataDir, renderPdfThumbs, ct);
+                // Tier 0: lookup previously learned sheet_role overrides from user corrections in SQLite
+                var learnedLabels = ctx.Learning.ListSelectorLabels(500)
+                    .Where(l => string.Equals(Convert.ToString(l.GetValueOrDefault("field")), "sheet_role", StringComparison.OrdinalIgnoreCase))
+                    .GroupBy(l => Convert.ToString(l.GetValueOrDefault("element_id")) ?? "", StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => Convert.ToString(g.First().GetValueOrDefault("user_choice")), StringComparer.OrdinalIgnoreCase);
+
+                var batchOcrScript = ResolveBatchOcrScript(ctx.Env.RootDirectory);
+                var reg = await DrawingIntakeClassifier.ScanAsync(
+                    runId, folderPath, filePaths, ctx.Env.DataDir, renderPdfThumbs, ct,
+                    batchOcrScriptPath: batchOcrScript, runOfflineOcr: runOfflineOcr,
+                    learnedRoleLookup: key => learnedLabels.TryGetValue(key, out var lr) ? lr : null);
                 var runDir = Path.Combine(ctx.Env.DataDir, "autorun", runId);
                 Directory.CreateDirectory(runDir);
                 var regPath = Path.Combine(runDir, "register.json");
@@ -1579,6 +1612,23 @@ public static class BeamforgeServer
                 o["floorName"]?.GetValue<string>() ?? "",
                 o["selected"]?.GetValue<bool>() ?? false)).ToList();
             var (ok, status, err, snap) = ctx.AutoRun.UpdateRegister(runId, edits);
+            if (ok && snap is not null)
+            {
+                // Persist user sheet-role corrections to self-learning memory (keyed by sha256:pN)
+                foreach (var e in edits)
+                {
+                    var match = snap.Items.FirstOrDefault(i => string.Equals(i.ItemId, e.ItemId, StringComparison.OrdinalIgnoreCase));
+                    if (match is not null && !string.IsNullOrWhiteSpace(match.Sha256Hex))
+                    {
+                        var pageNum = 1;
+                        var mPage = System.Text.RegularExpressions.Regex.Match(match.FileName, @"\bp(\d+)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (mPage.Success) int.TryParse(mPage.Groups[1].Value, out pageNum);
+                        ctx.Learning.RecordSelectorLabel(runId, match.FloorName, $"{match.Sha256Hex}:p{pageNum}", "sheet_role",
+                            ["ground_plan", "first_floor_plan", "second_floor_plan", "foundation", "section", "elevation", "schedule", "reference", "ignore"],
+                            e.Role, probability: 0.5, source: "register_override");
+                    }
+                }
+            }
             return ok ? Results.Ok(snap) : Results.Json(new { error = err, run = snap }, statusCode: status);
         });
 
@@ -2326,6 +2376,17 @@ public static class BeamforgeServer
             Path.Combine(rootDir, "scripts", "plan_pixels_ocr.ps1"),
             Path.Combine(AppContext.BaseDirectory, "scripts", "plan_pixels_ocr.ps1"),
             Path.Combine(Path.GetDirectoryName(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)) ?? rootDir, "scripts", "plan_pixels_ocr.ps1")
+        };
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static string? ResolveBatchOcrScript(string rootDir)
+    {
+        var candidates = new[]
+        {
+            Path.Combine(rootDir, "scripts", "batch_ocr.ps1"),
+            Path.Combine(AppContext.BaseDirectory, "scripts", "batch_ocr.ps1"),
+            Path.Combine(Path.GetDirectoryName(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)) ?? rootDir, "scripts", "batch_ocr.ps1")
         };
         return candidates.FirstOrDefault(File.Exists);
     }

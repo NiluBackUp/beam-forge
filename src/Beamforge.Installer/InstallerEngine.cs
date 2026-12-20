@@ -102,6 +102,13 @@ public sealed class InstallerEngine
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "contracts"), Path.Combine(opts.InstallDir, "contracts"));
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "assets"), Path.Combine(opts.InstallDir, "assets"));
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "scripts"), Path.Combine(opts.InstallDir, "scripts"));
+        var catSrc = Path.Combine(opts.SourceRoot, "docs", "context", "sample-family-catalogue.json");
+        if (File.Exists(catSrc))
+        {
+            var catDstDir = Path.Combine(opts.InstallDir, "docs", "context");
+            Directory.CreateDirectory(catDstDir);
+            File.Copy(catSrc, Path.Combine(catDstDir, "sample-family-catalogue.json"), overwrite: true);
+        }
         CopyFileIfPresent(Path.Combine(opts.SourceRoot, ".env.example"), Path.Combine(opts.InstallDir, ".env.example"));
         CopyFileIfPresent(Path.Combine(opts.SourceRoot, "LICENSE"), Path.Combine(opts.InstallDir, "LICENSE"));
 

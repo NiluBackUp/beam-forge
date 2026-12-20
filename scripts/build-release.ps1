@@ -29,6 +29,13 @@ foreach ($folder in @("config", "migrations", "contracts", "assets", "revit", "s
     }
     Copy-Item -Recurse -Force (Join-Path $Root $folder) $dstFolder
 }
+# Ship read-only sample-family-catalogue.json so installed CSM Library auto-seeds 82 families
+$catSrc = Join-Path $Root "docs\context\sample-family-catalogue.json"
+if (Test-Path $catSrc) {
+    $catDstDir = Join-Path $OutputDir "app\docs\context"
+    New-Item -ItemType Directory -Force -Path $catDstDir | Out-Null
+    Copy-Item -Force $catSrc (Join-Path $catDstDir "sample-family-catalogue.json")
+}
 Copy-Item -Force (Join-Path $Root ".env.example") (Join-Path $OutputDir "app\.env.example")
 Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $OutputDir "app\LICENSE")
 

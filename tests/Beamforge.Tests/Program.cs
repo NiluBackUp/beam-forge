@@ -91,7 +91,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("39. Auto-Run UI v2 Slice 5: Step Gallery Frozen Thumbs, Result Summary, Plan Preview, Retry/Resume & IPy Closure Safety", () => TestAutoRunGallerySlice5Async(rootDir)),
     ("40. Auto-Run ExternalEvent Floor Dispatch: Shared Builder Helper, Stop Between Groups, Read-Back Gate, Selector & 3D Thumb", () => TestAutoRunExternalEventDispatchAsync(rootDir)),
     ("41. CSM Content Manager Library: Sample 82-Family Seed, SHA-256 Dedupe Import, Search, Missing Report & Rules", () => TestCsmLibraryAsync(rootDir)),
-    ("42. Editable Drawing Register & Stale Heartbeat Fix: 16 Ambiguous PDF Sheets Unblocked by Assignment, 0-Plan Approve 400", () => TestEditableRegisterAndHeartbeatFixAsync(rootDir))
+    ("42. Editable Drawing Register & Stale Heartbeat Fix: 16 Ambiguous PDF Sheets Unblocked by Assignment, 0-Plan Approve 400", () => TestEditableRegisterAndHeartbeatFixAsync(rootDir)),
+    ("43. Auto-Read Whole-PDF OCR Classifier, Scale/Unit Detection, Learned Role Memory & OpenRouter Failover", () => TestAutoReadPdfOcrAndFailoverAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3700,7 +3701,7 @@ static async Task TestAutoRunIntakeSlice2Async(string root)
     var cA301 = DrawingIntakeClassifier.Classify("A-301.png");
     Assert(cA301.Role == "section" && cA301.SheetNumber == "A301", $"A-301 misclassified: {cA301}");
     var cTxt = DrawingIntakeClassifier.Classify("sheet_x.png", 1, "PROPOSED SECOND FLOOR PLAN");
-    Assert(cTxt.Role == "upper_plan" && cTxt.Source == "title_block_text", $"Title block misclassified: {cTxt}");
+    Assert(cTxt.Role == "upper_plan" && (cTxt.Source == "title_block_text" || cTxt.Source == "ocr_floor_plan"), $"Title block misclassified: {cTxt}");
     var cAmb = DrawingIntakeClassifier.Classify("scan_04.jpg");
     Assert(cAmb.NeedsVision && cAmb.Confidence < 0.65, $"Ambiguous sheet must flag NeedsVision with low confidence: {cAmb}");
 
@@ -4015,6 +4016,82 @@ static async Task TestEditableRegisterAndHeartbeatFixAsync(string root)
         try { Directory.Delete(tmp, true); } catch { }
     }
     Console.WriteLine("    [RegisterFix42] zeroPlan400=OK assign16Unblocks=OK approveRuns=OK");
+}
+
+static async Task TestAutoReadPdfOcrAndFailoverAsync(string root)
+{
+    // 1. OCR-text classification across every major multi-sheet architectural PDF archetype (filename neutral!)
+    var p3d = DrawingIntakeClassifier.Classify("sheet_p1.pdf", 1, "Interior 3D View Perspective Rendering");
+    Assert(p3d.Role == "reference" && !p3d.NeedsVision, $"3D view misclassified: {p3d}");
+
+    var pElev = DrawingIntakeClassifier.Classify("sheet_p2.pdf", 2, "East Elevation Scale 1:100 Roof Line 6000 mm");
+    Assert(pElev.Role == "elevation" && !pElev.NeedsVision, $"Elevation misclassified: {pElev}");
+
+    var pL1Text = "Level 1 Floor Plan 1:100 Kitchen Dining Living 73 m2 3000 mm 18000 mm";
+    var pL1 = DrawingIntakeClassifier.Classify("sheet_p6.pdf", 6, pL1Text);
+    var mL1 = DrawingIntakeClassifier.ExtractMetadataHints(pL1Text);
+    Assert(pL1.Role == "ground_plan" && pL1.Confidence >= 0.80 && mL1.ScaleHint == "1:100" && mL1.UnitHint == "metric-mm",
+        $"L1 OCR/meta failed: {pL1} meta={mL1}");
+
+    var pL2 = DrawingIntakeClassifier.Classify("sheet_p7.pdf", 7, "Level 2 Floor Plan Master Bedroom Entry Hall Bath Observation Deck 3000 mm");
+    Assert(pL2.Role == "upper_plan" && !pL2.NeedsVision, $"L2 OCR misclassified: {pL2}");
+
+    var pTitle = DrawingIntakeClassifier.Classify("sheet_p12.pdf", 12, "A001 Title Sheet Project Information How do I Sheet List");
+    Assert(pTitle.Role == "reference" && !pTitle.NeedsVision, $"Title sheet misclassified: {pTitle}");
+
+    var pSec = DrawingIntakeClassifier.Classify("sheet_p15.pdf", 15, "A104 Building Section Wall Section Foundation Detail 3000 mm");
+    Assert(pSec.Role == "section" && !pSec.NeedsVision, $"Section OCR misclassified: {pSec}");
+
+    var pSch = DrawingIntakeClassifier.Classify("sheet_p13.pdf", 13, "Planting Schedule Door Schedule Legend");
+    Assert(pSch.Role == "schedule" && !pSch.NeedsVision, $"Schedule OCR misclassified: {pSch}");
+
+    var pFnd = DrawingIntakeClassifier.Classify("sheet_p0.pdf", 1, "Foundation Plan Footing Layout Pile Cap 6000 mm");
+    Assert(pFnd.Role == "foundation" && !pFnd.NeedsVision, $"Foundation OCR misclassified: {pFnd}");
+
+    // 2. Real offline batch_ocr.ps1 script runs cleanly on fixture JPGs
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_ocr_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=ocr-token
+        """);
+    try
+    {
+        var batchScript = Path.Combine(root, "scripts", "batch_ocr.ps1");
+        Assert(File.Exists(batchScript), "scripts/batch_ocr.ps1 must exist");
+        var gfImg = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.jpg");
+        var l2Img = Path.Combine(root, "tests", "fixtures", "level-2-plan.jpg");
+        var reg = await DrawingIntakeClassifier.ScanAsync(
+            "ar_ocr_test", null, [gfImg, l2Img], tmp, renderPdfThumbs: false,
+            batchOcrScriptPath: batchScript, runOfflineOcr: true);
+        Assert(reg.Items.Count == 2 && reg.Items.All(i => !string.IsNullOrWhiteSpace(i.ExtractedTextSnippet)),
+            $"Expected real offline OCR snippets on both fixture plans, got: {string.Join(" | ", reg.Items.Select(i => i.ExtractedTextSnippet))}");
+
+        // 3. OpenRouterCataloguePicker MarkFailed cooldown rotates to another live free model
+        var env = new EnvConfig(root, envPath);
+        var picker = new OpenRouterCataloguePicker(env);
+        picker.MarkFailed("nvidia/nemotron-3.5-super-vl:free", TimeSpan.FromMinutes(30));
+        var fallbackPicked = await picker.ResolveModelAsync("auto-free-vision-structured");
+        Assert(!string.Equals(fallbackPicked, "nvidia/nemotron-3.5-super-vl:free", StringComparison.OrdinalIgnoreCase),
+            $"OpenRouter picker must rotate away from cooled-down 503 model, got {fallbackPicked}");
+
+        // 4. CSM catalogue & batch_ocr.ps1 are shipped by build-release.ps1 + InstallerEngine.cs
+        var ps = await File.ReadAllTextAsync(Path.Combine(root, "scripts", "build-release.ps1"));
+        var ie = await File.ReadAllTextAsync(Path.Combine(root, "src", "Beamforge.Installer", "InstallerEngine.cs"));
+        Assert(ps.Contains("sample-family-catalogue.json") && ie.Contains("sample-family-catalogue.json"),
+            "Installer & release script must ship docs/context/sample-family-catalogue.json for 82-family auto-seed");
+
+        Console.WriteLine($"    [AutoReadOcr43] archetypes=8/8 batchOcr=OK orRotatedTo={fallbackPicked}");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)

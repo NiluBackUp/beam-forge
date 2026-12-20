@@ -214,6 +214,7 @@ public sealed class OpenRouterCataloguePicker
     private readonly IReadOnlyList<string> _fallbacks;
     private string? _cachedModel;
     private DateTimeOffset _expiresUtc = DateTimeOffset.MinValue;
+    private readonly Dictionary<string, DateTimeOffset> _failedCooldown = new(StringComparer.OrdinalIgnoreCase);
 
     public OpenRouterCataloguePicker(EnvConfig env, HttpClient? httpClient = null)
     {
@@ -222,12 +223,26 @@ public sealed class OpenRouterCataloguePicker
         _fallbacks = env.OpenRouterFallbackModels;
     }
 
+    public void MarkFailed(string modelId, TimeSpan? cooldown = null)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return;
+        _failedCooldown[modelId] = DateTimeOffset.UtcNow.Add(cooldown ?? TimeSpan.FromMinutes(30));
+        if (string.Equals(_cachedModel, modelId, StringComparison.OrdinalIgnoreCase))
+        {
+            _cachedModel = null;
+            _expiresUtc = DateTimeOffset.MinValue;
+        }
+    }
+
+    private bool IsCoolingDown(string modelId) =>
+        _failedCooldown.TryGetValue(modelId, out var until) && DateTimeOffset.UtcNow < until;
+
     public async Task<string> ResolveModelAsync(string configuredModel, CancellationToken ct = default)
     {
         if (!string.Equals(configuredModel, "auto-free-vision-structured", StringComparison.OrdinalIgnoreCase))
             return configuredModel;
 
-        if (!string.IsNullOrWhiteSpace(_cachedModel) && DateTimeOffset.UtcNow < _expiresUtc)
+        if (!string.IsNullOrWhiteSpace(_cachedModel) && DateTimeOffset.UtcNow < _expiresUtc && !IsCoolingDown(_cachedModel))
             return _cachedModel;
 
         try
@@ -247,6 +262,7 @@ public sealed class OpenRouterCataloguePicker
                     {
                         var id = item["id"]?.GetValue<string>() ?? "";
                         if (!id.EndsWith(":free", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsCoolingDown(id)) continue;
                         var inputMods = (item["architecture"]?["input_modalities"] as JsonArray)?
                             .Select(m => m?.GetValue<string>()?.ToLowerInvariant() ?? "").ToList() ?? [];
                         var modality = item["architecture"]?["modality"]?.GetValue<string>()?.ToLowerInvariant() ?? "";
@@ -280,7 +296,9 @@ public sealed class OpenRouterCataloguePicker
         }
         catch { /* fall back to curated list */ }
 
-        return _fallbacks.FirstOrDefault() ?? "nvidia/nemotron-3.5-super-vl:free";
+        return _fallbacks.FirstOrDefault(m => !IsCoolingDown(m))
+            ?? _fallbacks.FirstOrDefault()
+            ?? "google/gemma-4-26b-a4b-it:free";
     }
 }
 
@@ -387,6 +405,9 @@ public sealed class AiOrchestratorTeam
 
     public Task<string> ResolveOpenRouterModelAsync(CancellationToken ct = default) =>
         _openRouterPicker.ResolveModelAsync(_env.OpenRouterModel, ct);
+
+    public void MarkOpenRouterModelFailed(string modelId) =>
+        _openRouterPicker.MarkFailed(modelId);
 
     /// <summary>Dry-run inspection of team roster, budgets, concurrency, and privacy labels (zero API cost).</summary>
     public OrchestratorPlanSummary BuildPlanSummary()

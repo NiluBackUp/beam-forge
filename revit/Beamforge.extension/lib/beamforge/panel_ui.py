@@ -944,12 +944,22 @@ def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn):
         _bind_chk(row, chk)
         Grid.SetColumn(chk, 5); g.Children.Add(chk)
 
-        # Col 6: AI Suggestion / Confidence
+        # Col 6: Auto-read classification + detected scale/units/confidence
         conf_pct = int(round(float(row.get("confidence") or 0.0) * 100.0))
         src_txt = str(row.get("classificationSource") or "")
+        meta_bits = []
+        if row.get("sheetNumber"): meta_bits.append(str(row.get("sheetNumber")))
+        if row.get("scaleHint"): meta_bits.append(str(row.get("scaleHint")))
+        if row.get("unitHint"): meta_bits.append(str(row.get("unitHint")))
+        meta_s = (" · " + " ".join(meta_bits)) if meta_bits else ""
         amb = bool(row.get("needsVisionTieBreak"))
         sg = TextBlock()
-        sg.Text = ("Ambiguous — assign ({0}%)".format(conf_pct)) if amb else "{0} ({1}%)".format(src_txt, conf_pct)
+        if amb:
+            sg.Text = "Review ({0}%){1}".format(conf_pct, meta_s)
+        elif row.get("shouldReadForContext"):
+            sg.Text = "Context · {0} ({1}%){2}".format(src_txt, conf_pct, meta_s)
+        else:
+            sg.Text = "Auto: {0} ({1}%){2}".format(src_txt, conf_pct, meta_s)
         sg.FontSize = 10.5; sg.Foreground = b_amb if amb else b_muted
         sg.VerticalAlignment = VerticalAlignment.Center; sg.Margin = Thickness(6, 0, 0, 0)
         sg.TextWrapping = TextWrapping.Wrap
