@@ -85,9 +85,9 @@ public sealed class CsmLibraryService
                 var host = fo["hostType"]?.GetValue<string>() ?? "";
                 var rvtVer = fo["revitVersion"]?.GetValue<string>() ?? "2024";
                 var typesJson = fo["types"]?.ToJsonString() ?? "[]";
-                int typeCnt = fo["typeCount"]?.GetValue<int>() ?? 1;
-                long bytes = fo["bytes"]?.GetValue<long>() ?? 0;
-                int rcp = (fo["roomCalculationPoint"]?.GetValue<bool>() ?? false) ? 1 : 0;
+                int typeCnt = (fo["typeCount"] is JsonValue tv && tv.TryGetValue<int>(out var tc)) ? tc : 1;
+                long bytes = (fo["bytes"] is JsonValue bv && bv.TryGetValue<long>(out var bl)) ? bl : 0L;
+                int rcp = (fo["roomCalculationPoint"] is JsonValue rv && rv.TryGetValue<bool>(out var rb) && rb) ? 1 : 0;
                 var id = $"csm_{sha[..Math.Min(12, sha.Length)].ToLowerInvariant()}";
 
                 _db.ExecuteNonQuery(
@@ -294,13 +294,15 @@ public sealed class CsmLibraryService
         var typesRaw = Str("types_json");
         List<string> types;
         try { types = JsonSerializer.Deserialize<List<string>>(typesRaw) ?? []; } catch { types = []; }
+        int safeInt(string k, int defVal) => r.TryGetValue(k, out var v) && v is not null && int.TryParse(Convert.ToString(v), out var i) ? i : defVal;
+        long safeLong(string k) => r.TryGetValue(k, out var v) && v is not null && long.TryParse(Convert.ToString(v), out var l) ? l : 0L;
         return new CsmFamilyRecord(
             Str("family_id"), Str("family_name"), Str("file_name"), Str("revit_category"),
             Str("phase"), Str("host_type"), Str("revit_version"),
-            Convert.ToInt32(r["type_count"] ?? 1), types, Str("parameters_json"),
+            safeInt("type_count", 1), types, Str("parameters_json"),
             r.TryGetValue("thumbnail_path", out var tp) ? tp as string : null,
             r.TryGetValue("source_path", out var sp) ? sp as string : null,
-            Convert.ToInt64(r["bytes"] ?? 0L), Str("sha256_hex"), Str("version"), Str("source_kind"),
-            Convert.ToInt32(r["room_calculation_point"] ?? 0) != 0, Str("updated_at"));
+            safeLong("bytes"), Str("sha256_hex"), Str("version"), Str("source_kind"),
+            safeInt("room_calculation_point", 0) != 0, Str("updated_at"));
     }
 }

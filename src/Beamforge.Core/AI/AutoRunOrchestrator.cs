@@ -496,7 +496,7 @@ public sealed class AutoRunOrchestrator
         }
 
         var now = DateTimeOffset.UtcNow.ToString("O");
-        foreach (var it in snap.Items.Where(i => i.Role is "ground_plan" or "upper_plan"))
+        foreach (var it in snap.Items.Where(i => DrawingIntakeClassifier.IsBuildableRole(i.Role) && i.ItemState != "skipped"))
         {
             if (it.ItemState == "done") continue;
             if (retryFailedOnly && it.ItemState != "failed") continue;

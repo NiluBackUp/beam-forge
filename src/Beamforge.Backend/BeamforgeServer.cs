@@ -1278,25 +1278,32 @@ public static class BeamforgeServer
                     bool is429 = chk.StatusCode == 429;
                     bool is402 = chk.StatusCode == 402 || (chk.Message ?? "").Contains("PAYMENT_METHOD_REQUIRED", StringComparison.OrdinalIgnoreCase);
                     bool isDisabled = is402 || (chk.StatusCode is 401 or 404 && (chk.Message ?? "").Contains("ZDR", StringComparison.OrdinalIgnoreCase));
-                    // If OpenRouter's picked model returns 503/404/429, cool it down and auto-rotate to the next live free vision model once!
+                    // If OpenRouter's picked model returns 503/404/429, cool it down and try up to 3 distinct free vision models
                     if (n == "openrouter" && !chk.Ok && chk.StatusCode is 503 or 404 or 429)
                     {
+                        var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { resolvedModel };
                         ctx.Orchestrator.MarkOpenRouterModelFailed(resolvedModel);
-                        var altModel = await ctx.Orchestrator.ResolveOpenRouterModelAsync(ct);
-                        if (!string.IsNullOrWhiteSpace(altModel) && !string.Equals(altModel, resolvedModel, StringComparison.OrdinalIgnoreCase))
+                        for (int attempt = 0; attempt < 3; attempt++)
                         {
+                            var altModel = await ctx.Orchestrator.ResolveOpenRouterModelAsync(ct);
+                            if (string.IsNullOrWhiteSpace(altModel) || !tried.Add(altModel)) break;
                             using var altHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
                             var altProv = new OpenAiCompatibleFreeProvider(
                                 ctx.Env, "openrouter", ctx.Env.OpenRouterApiBaseUrl, altModel, ctx.Env.OpenRouterApiKey,
                                 "OPENROUTER_API_KEY", "OPENROUTER_MODEL", requiresApiKey: true, supportsStrictJsonSchema: true, httpClient: altHttp);
                             var altChk = await altProv.VerifyModelAsync(ct);
+                            resolvedModel = altModel;
+                            chk = altChk;
                             if (altChk.Ok)
                             {
-                                resolvedModel = altModel;
-                                chk = altChk;
                                 is429 = false;
                                 isDisabled = false;
+                                break;
                             }
+                            if (altChk.StatusCode is 503 or 404 or 429)
+                                ctx.Orchestrator.MarkOpenRouterModelFailed(altModel);
+                            else
+                                break;
                         }
                     }
                     ctx.Orchestrator.Usage.Record(n, chk.Ok, sw.ElapsedMilliseconds, is429, false, false, chk.Message, isDisabled);
@@ -1611,12 +1618,20 @@ public static class BeamforgeServer
                 o["floorOrder"]?.GetValue<int>() ?? -1,
                 o["floorName"]?.GetValue<string>() ?? "",
                 o["selected"]?.GetValue<bool>() ?? false)).ToList();
+            // Snapshot previous roles BEFORE update so we only learn ACTUAL user corrections (never unchanged rows!)
+            var prevByItem = ctx.AutoRun.GetRun(runId)?.Items
+                .ToDictionary(i => i.ItemId, i => i.Role, StringComparer.OrdinalIgnoreCase)
+                ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
             var (ok, status, err, snap) = ctx.AutoRun.UpdateRegister(runId, edits);
             if (ok && snap is not null)
             {
-                // Persist user sheet-role corrections to self-learning memory (keyed by sha256:pN)
                 foreach (var e in edits)
                 {
+                    if (prevByItem.TryGetValue(e.ItemId, out var oldRole) &&
+                        string.Equals(oldRole, e.Role, StringComparison.OrdinalIgnoreCase))
+                        continue; // unchanged -> do NOT pollute self-learning memory!
+
                     var match = snap.Items.FirstOrDefault(i => string.Equals(i.ItemId, e.ItemId, StringComparison.OrdinalIgnoreCase));
                     if (match is not null && !string.IsNullOrWhiteSpace(match.Sha256Hex))
                     {

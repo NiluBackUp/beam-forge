@@ -24,11 +24,16 @@ except ImportError:
     import queue as Queue
 import subprocess
 import sys
+import threading
 import time as _time
 try:
+    import urllib
     import urllib2
+    _url_quote = urllib.quote
 except ImportError:
+    import urllib.parse as urllib
     import urllib.request as urllib2
+    _url_quote = urllib.quote
 import uuid
 
 from beamforge import builder, config, detail_lines, shared_params, visual_review
@@ -726,67 +731,86 @@ def _ar_dispatch_step(dctx):
     is_upper = floor_order > 0 and cur_item.get("role") != "foundation"
     floor_ht = float(dctx["get_opts"]().get("floorHeightFt") or 10.0)
 
-    try:
-        _backend_request(env, "POST", "/api/autorun/runs/{0}/heartbeat".format(rid), {"currentLabel": "{0}: uploading & extracting".format(floor_name)})
-        r_read = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "reading"})
-        apply_snap(r_read.get("run"))
-        proj_id, flr_id, flr_elev = _ar_ensure_project_and_floor(env, state, floor_name, floor_order, floor_ht)
-        r_ext = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "extracting"})
-        apply_snap(r_ext.get("run"))
+    def _safe_log(m):
+        _ui_call(lambda: log_fn(m))
 
-        up = _upload_plan_file(env, flr_id, src_path)
-        plan_id = (up.get("plan") or {}).get("id")
-        ext_res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(plan_id), {}, timeout_sec=180)
-        elems = [builder.normalize_element_record(e) for e in (ext_res.get("elements") or [])]
-        if not elems:
-            _finish_fail(item_id, "Zero elements extracted from " + os.path.basename(src_path))
-            return
-        _backend_request(env, "POST", "/api/autorun/runs/{0}/step".format(rid), {
-            "floorOrder": floor_order, "stageKey": "extract",
-            "title": "{0} — Input & Extraction".format(floor_name), "status": "done",
-            "summary": "Extracted {0} elements from {1}".format(len(elems), os.path.basename(src_path)),
-            "thumbPath": cur_item.get("thumbPath"),
-        })
-        if dctx.get("cancelled") or state.get("cancelRequested"): _finish_cancel(); return
+    def _safe_snap(sn):
+        _ui_call(lambda: apply_snap(sn))
 
-        if is_upper:
-            try: _backend_request(env, "POST", "/api/floors/{0}/auto-align".format(flr_id), {})
-            except Exception as ex_al: log_fn("Auto-align note ({0}): {1}".format(floor_name, ex_al))
-            try:
-                _backend_request(env, "POST", "/api/floors/{0}/elements/replace".format(flr_id), {"elements": elems}, timeout_sec=20)
-                ec_res = _backend_request(env, "POST", "/api/floors/{0}/extend-columns-from-below".format(flr_id), {})
-                existing_ids = set(e.get("id") for e in elems if e.get("id"))
-                for ec in (ec_res.get("extendedColumns") or []):
-                    if ec.get("id") not in existing_ids:
-                        elems.append(ec); existing_ids.add(ec.get("id"))
-            except Exception as ex_ec: log_fn("Extend cols note ({0}): {1}".format(floor_name, ex_ec))
-        else:
-            cal_chk = _backend_request(env, "GET", "/api/floors/{0}/calibration".format(flr_id))
-            if not (cal_chk.get("calibrated") and cal_chk.get("calibration")):
-                _finish_fail(item_id, "Ground Floor calibration missing. Set Origin X/Y & px/ft in Settings -> Advanced -> Save Origin.")
+    def _bg_worker():
+        try:
+            _backend_request(env, "POST", "/api/autorun/runs/{0}/heartbeat".format(rid), {"currentLabel": "{0}: uploading & extracting".format(floor_name)})
+            r_read = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "reading"})
+            _safe_snap(r_read.get("run"))
+            proj_id, flr_id, flr_elev = _ar_ensure_project_and_floor(env, state, floor_name, floor_order, floor_ht)
+            r_ext = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "extracting"})
+            _safe_snap(r_ext.get("run"))
+
+            up = _upload_plan_file(env, flr_id, src_path)
+            plan_id = (up.get("plan") or {}).get("id")
+            ext_res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(plan_id), {}, timeout_sec=180)
+            elems = [builder.normalize_element_record(e) for e in (ext_res.get("elements") or [])]
+            if not elems:
+                _ui_call(lambda: _finish_fail(item_id, "Zero elements extracted from " + os.path.basename(src_path)))
+                return
+            _backend_request(env, "POST", "/api/autorun/runs/{0}/step".format(rid), {
+                "floorOrder": floor_order, "stageKey": "extract",
+                "title": "{0} — Input & Extraction".format(floor_name), "status": "done",
+                "summary": "Extracted {0} elements from {1}".format(len(elems), os.path.basename(src_path)),
+                "thumbPath": cur_item.get("thumbPath"),
+            })
+            if dctx.get("cancelled") or state.get("cancelRequested"):
+                _ui_call(_finish_cancel)
                 return
 
-        pre = builder.prepare_floor_elements_for_build(elems, existing_grids=[], is_upper_floor=is_upper, floor_prefix="L2" if is_upper else "GF")
-        elems_prepped = pre["elements"]
-        ambs = builder.find_ambiguities(elems_prepped, min_confidence=0.80)
-        unhosted = len([a for a in ambs if "host" in str(a.get("field") or "").lower() or "unhosted" in str(a.get("message") or "").lower()])
-        vote_rep = ext_res.get("voteReport") or {}
-        agr = float(vote_rep.get("agreementRate") if vote_rep.get("agreementRate") is not None else 0.90)
-        loop_closed = not bool(pre["stats"].get("blockageWarnings"))
-        r_vote = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {
-            "itemId": item_id, "stage": "voting", "agreementRate": agr, "loopClosed": loop_closed,
-            "unhostedOpenings": unhosted, "selectorCount": len(ambs),
-        })
-        apply_snap(r_vote.get("run"))
-        gate = r_vote.get("confidenceGate") or {}
-        if not gate.get("autoProceed", True):
-            dctx["pausedPayload"] = {"item": cur_item, "floorId": flr_id, "floorName": floor_name, "floorOrder": floor_order,
-                                     "floorElevFt": flr_elev, "isUpper": is_upper, "elems": elems_prepped, "pre": pre, "ambs": ambs}
-            log_fn("PAUSED (selector ambiguity): {0} — {1}".format(floor_name, "; ".join(gate.get("reasons") or [])))
-            return
-        _ar_dispatch_revit_build(dctx, cur_item, flr_id, floor_name, floor_order, flr_elev, is_upper, elems_prepped, pre, _ui_call, _set_stop_committing, _finish_fail, _finish_cancel)
-    except Exception as ex:
-        _finish_fail(item_id, str(ex))
+            if is_upper:
+                try: _backend_request(env, "POST", "/api/floors/{0}/auto-align".format(flr_id), {})
+                except Exception as ex_al: _safe_log("Auto-align note ({0}): {1}".format(floor_name, ex_al))
+                try:
+                    _backend_request(env, "POST", "/api/floors/{0}/elements/replace".format(flr_id), {"elements": elems}, timeout_sec=20)
+                    ec_res = _backend_request(env, "POST", "/api/floors/{0}/extend-columns-from-below".format(flr_id), {})
+                    existing_ids = set(e.get("id") for e in elems if e.get("id"))
+                    for ec in (ec_res.get("extendedColumns") or []):
+                        if ec.get("id") not in existing_ids:
+                            elems.append(ec); existing_ids.add(ec.get("id"))
+                except Exception as ex_ec: _safe_log("Extend cols note ({0}): {1}".format(floor_name, ex_ec))
+            else:
+                cal_chk = _backend_request(env, "GET", "/api/floors/{0}/calibration".format(flr_id))
+                if not (cal_chk.get("calibrated") and cal_chk.get("calibration")):
+                    _ui_call(lambda: _finish_fail(item_id, "Ground Floor calibration missing. Set Origin X/Y & px/ft in Settings -> Advanced -> Save Origin."))
+                    return
+
+            pre = builder.prepare_floor_elements_for_build(elems, existing_grids=[], is_upper_floor=is_upper, floor_prefix="L2" if is_upper else "GF")
+            elems_prepped = pre["elements"]
+            ambs = builder.find_ambiguities(elems_prepped, min_confidence=0.80)
+            unhosted = len([a for a in ambs if "host" in str(a.get("field") or "").lower() or "unhosted" in str(a.get("message") or "").lower()])
+            vote_rep = ext_res.get("voteReport") or {}
+            agr = float(vote_rep.get("agreementRate") if vote_rep.get("agreementRate") is not None else 0.90)
+            loop_closed = not bool(pre["stats"].get("blockageWarnings"))
+            r_vote = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {
+                "itemId": item_id, "stage": "voting", "agreementRate": agr, "loopClosed": loop_closed,
+                "unhostedOpenings": unhosted, "selectorCount": len(ambs),
+            })
+            _safe_snap(r_vote.get("run"))
+            gate = r_vote.get("confidenceGate") or {}
+            if not gate.get("autoProceed", True):
+                dctx["pausedPayload"] = {"item": cur_item, "floorId": flr_id, "floorName": floor_name, "floorOrder": floor_order,
+                                         "floorElevFt": flr_elev, "isUpper": is_upper, "elems": elems_prepped, "pre": pre, "ambs": ambs}
+                _safe_log("PAUSED (selector ambiguity): {0} — {1}".format(floor_name, "; ".join(gate.get("reasons") or [])))
+                return
+            _ui_call(lambda: _ar_dispatch_revit_build(dctx, cur_item, flr_id, floor_name, floor_order, flr_elev, is_upper, elems_prepped, pre, _ui_call, _set_stop_committing, _finish_fail, _finish_cancel))
+        except Exception as ex:
+            err_s = str(ex)
+            _ui_call(lambda: _finish_fail(item_id, err_s))
+
+    # Run HTTP extract/align/vote off the WPF UI thread so the UI & 2s heartbeat stay responsive!
+    # IronPython 2.7 safe: set .daemon property after construction, never pass as kwarg.
+    if dctx.get("syncForTest"):
+        _bg_worker()
+    else:
+        t = threading.Thread(target=_bg_worker)
+        t.daemon = True
+        t.start()
 
 
 def _ar_resolve_selector_impl(dctx):
@@ -1497,7 +1521,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             sm = _backend_request(env, "GET", "/api/csm/summary", timeout_sec=5)
             lbl_csm_sum.Text = "{0} families catalogued  |  Phase 1: {1}  |  Phase 2: {2}  |  Mapping rules: {3}".format(
                 sm.get("totalFamilies", 0), sm.get("phase1Count", 0), sm.get("phase2Count", 0), sm.get("mappingRuleCount", 0))
-            url = "/api/csm/search?q=" + str(q_text or "").replace(" ", "%20")
+            url = "/api/csm/search?q=" + _url_quote(str(q_text or ""), safe="")
             res = _backend_request(env, "GET", url, timeout_sec=5)
             _render_csm_rows(csm_rows_panel, res.get("families") or [])
         except Exception as ex:
@@ -1863,13 +1887,78 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
                 _log("LEARN FOLDER OK: files={0}".format(res.get("totalFiles", 0)))
         except Exception as ex: _log("Learn Folder failed: " + str(ex))
 
+    def _on_interpret_patch(s, a):
+        if not state["floorId"]:
+            _log("Select an active floor before interpreting instructions.")
+            return
+        try:
+            res = _backend_request(env, "POST", "/api/floors/{0}/interpret-instruction".format(state["floorId"]), {"instruction": prompt_box.Text})
+            patch = res.get("patch") or []
+            if not patch:
+                _log("No parameter changes parsed from instruction.")
+                return
+            lines = ["Apply these parameter changes?"]
+            for p in patch:
+                lines.append("  {0}.{1}: {2} -> {3}".format(p.get("target"), p.get("parameter"), p.get("oldValue"), p.get("newValue")))
+            if MessageBox.Show("\n".join(lines), "Confirm Parameter Patch (No Python Code)", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes:
+                for p in patch:
+                    if p.get("target") == "W1" and p.get("parameter") == "thicknessIn": txt_w1.Text = str(p.get("newValue"))
+                    elif p.get("target") == "C1" and p.get("parameter") == "widthIn": txt_c1.Text = str(p.get("newValue"))
+                    elif p.get("target") == "W2" and p.get("parameter") == "thicknessIn": txt_w2.Text = str(p.get("newValue"))
+                    elif p.get("parameter") == "sillIn": txt_sill.Text = str(p.get("newValue"))
+                _log("Applied confirmed JSON patch: " + json.dumps(patch))
+        except Exception as ex:
+            _log("Instruction error: " + str(ex))
+
+    def _on_del_refs(s, a):
+        ids = [r["elementId"] for r in (state.get("detailRefs") or [])]
+        cnt = len(ids)
+        if cnt == 0:
+            _log("No Beamforge detail lines tracked for deletion.")
+            return
+        if MessageBox.Show("Delete EXACTLY {0} Beamforge detail line(s)?".format(cnt), "Confirm Detail Line Deletion", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes:
+            return
+        def _do_del(uiapp):
+            ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else doc
+            if ad is None: return
+            t = Transaction(ad, "Beamforge: delete detail lines"); t.Start()
+            try:
+                deleted = detail_lines.delete_detail_lines_confirmed(ad, ids, cnt, True)
+                t.Commit(); state["detailRefs"] = []; _log("Deleted {0} detail line(s).".format(deleted))
+            except Exception as ex:
+                try:
+                    if t.HasStarted() and not t.HasEnded(): t.RollBack()
+                except Exception: pass
+                _log("Delete detail lines failed: " + str(ex))
+        _run_in_revit(_do_del)
+
+    def _on_canvas_click(s, a):
+        if not state.get("twoPtActive"): return
+        pt = a.GetPosition(overlay_canvas)
+        if state.get("twoPtFirstPx") is None:
+            state["twoPtFirstPx"] = (pt.X, pt.Y)
+            _log("Point 1 captured ({0:.1f}, {1:.1f}). Click Point 2.".format(pt.X, pt.Y)); return
+        p1 = state["twoPtFirstPx"]; p2 = (pt.X, pt.Y)
+        state["twoPtActive"] = False; state["twoPtFirstPx"] = None
+        dist_px = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        try:
+            from pyrevit import forms
+            real_str = forms.ask_for_string(default="10", prompt="Enter real distance between the 2 clicked points (feet):")
+            if real_str:
+                iw = float(state.get("imageWPx") or 709.0); ih = float(state.get("imageHPx") or 1050.0)
+                fit = min((float(overlay_canvas.Width) - 16.0) / iw, (float(overlay_canvas.Height) - 16.0) / ih)
+                txt_ppf.Text = "{0:.2f}".format((dist_px / max(fit, 1e-6)) / float(real_str))
+                _on_save_cal(None, None)
+        except Exception as ex: _log("2-Pt calibration error: " + str(ex))
+
+    overlay_canvas.MouseLeftButtonDown += _on_canvas_click
     btn_upload.Click += _on_upload; btn_auto_run.Click += _on_auto_run_single; btn_auto_align.Click += _on_auto_align
     btn_ext_cols.Click += _on_ext_cols; btn_save_cal.Click += _on_save_cal; btn_load_fix.Click += _on_load_fix
     btn_approve.Click += _on_approve; btn_build.Click += _on_build; btn_learn_folder.Click += _on_learn_folder
     btn_cancel.Click += lambda s, a: state.__setitem__("cancelRequested", True)
-    btn_two_pt.Click += lambda s, a: (state.__setitem__("twoPtActive", True), _switch_page("manual"), _log("2-Pt Calibrate active."))
-    prompt_btn.Click += lambda s, a: _log("Use Settings -> Override via backend interpret-instruction.")
-    btn_del_refs.Click += lambda s, a: _log("Check layer delete uses confirmed dialog.")
+    btn_two_pt.Click += lambda s, a: (state.__setitem__("twoPtActive", True), state.__setitem__("twoPtFirstPx", None), _switch_page("manual"), _log("2-Pt Calibrate active: click Point 1 then Point 2."))
+    prompt_btn.Click += _on_interpret_patch
+    btn_del_refs.Click += _on_del_refs
     chk_refs.Click += lambda s, a: _redraw()
 
     _switch_page(initial_page); _update_gates(); _refresh_reg_ui()

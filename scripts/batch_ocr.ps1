@@ -10,7 +10,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$paths = Get-Content -LiteralPath $ImagesListJson -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not (Test-Path -LiteralPath $ImagesListJson)) {
+    throw "Images list JSON not found: $ImagesListJson"
+}
+$rawJson = Get-Content -LiteralPath $ImagesListJson -Raw -Encoding UTF8
+$paths = @()
+if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+    $parsed = $rawJson | ConvertFrom-Json
+    if ($parsed -is [System.Array]) { $paths = $parsed }
+    elseif ($null -ne $parsed) { $paths = @($parsed) }
+}
 $results = @()
 
 try {

@@ -92,7 +92,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("40. Auto-Run ExternalEvent Floor Dispatch: Shared Builder Helper, Stop Between Groups, Read-Back Gate, Selector & 3D Thumb", () => TestAutoRunExternalEventDispatchAsync(rootDir)),
     ("41. CSM Content Manager Library: Sample 82-Family Seed, SHA-256 Dedupe Import, Search, Missing Report & Rules", () => TestCsmLibraryAsync(rootDir)),
     ("42. Editable Drawing Register & Stale Heartbeat Fix: 16 Ambiguous PDF Sheets Unblocked by Assignment, 0-Plan Approve 400", () => TestEditableRegisterAndHeartbeatFixAsync(rootDir)),
-    ("43. Auto-Read Whole-PDF OCR Classifier, Scale/Unit Detection, Learned Role Memory & OpenRouter Failover", () => TestAutoReadPdfOcrAndFailoverAsync(rootDir))
+    ("43. Auto-Read Whole-PDF OCR Classifier, Scale/Unit Detection, Learned Role Memory & OpenRouter Failover", () => TestAutoReadPdfOcrAndFailoverAsync(rootDir)),
+    ("44. Adversarial Stress Test: Corrupt/Empty OCR Inputs, Non-Polluting Register Memory, All Buildable Roles Resume & Concurrent CSM", () => TestAdversarialStressReviewAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4090,6 +4091,111 @@ static async Task TestAutoReadPdfOcrAndFailoverAsync(string root)
     }
     finally
     {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestAdversarialStressReviewAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf stress {Guid.NewGuid():N}"); // deliberate spaces in path!
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=stress-token
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("stress-token")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        // 1. Corrupt 0-byte PNG + missing file + spaces path -> batch OCR must NEVER hang or throw
+        var zeroPng = Path.Combine(tmp, "corrupt empty.png");
+        await File.WriteAllBytesAsync(zeroPng, []);
+        var missingPng = Path.Combine(tmp, "does_not_exist.png");
+        var batchScript = Path.Combine(root, "scripts", "batch_ocr.ps1");
+        var regStress = await DrawingIntakeClassifier.ScanAsync(
+            "ar_stress_ocr", null, [zeroPng, missingPng], tmp, renderPdfThumbs: false,
+            batchOcrScriptPath: batchScript, runOfflineOcr: true);
+        Assert(regStress.Items.Count == 1 && regStress.SkippedCount == 1, $"Stress OCR unexpected counts: {regStress}");
+
+        // 2. Edge inputs to Classify & ExtractMetadataHints (empty, mixed units, symbols)
+        var cEmpty = DrawingIntakeClassifier.Classify("", 1, null);
+        Assert(cEmpty.NeedsVision && cEmpty.Role == "reference", $"Empty classify failed: {cEmpty}");
+        var mMixed = DrawingIntakeClassifier.ExtractMetadataHints("1200 mm and 12'-6\"");
+        Assert(mMixed.UnitHint == "mixed", $"Mixed units failed: {mMixed}");
+        var mImp = DrawingIntakeClassifier.ExtractMetadataHints("Scale 1/4\" = 1'-0\"  24'-0\"");
+        Assert(mImp.UnitHint == "imperial-ft", $"Imperial units failed: {mImp}");
+
+        // 3. Non-polluting register save: unchanged rows -> 0 selector rows; 1 changed row -> 1 selector row + learned on re-intake!
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o), Encoding.UTF8, "application/json");
+        var tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        var p1 = Path.Combine(tmp, "mystery_sheet.png");
+        await File.WriteAllBytesAsync(p1, tinyPng);
+
+        var intake1 = JsonNode.Parse(await (await http.PostAsync("/api/autorun/intake", J(new { filePaths = new[] { p1 }, renderPdfThumbs = false, runOfflineOcr = false }))).Content.ReadAsStringAsync())!;
+        var rid = intake1["run"]!["job"]!["runId"]!.GetValue<string>();
+        var origRole = intake1["run"]!["items"]![0]!["role"]!.GetValue<string>();
+        var itemId = intake1["run"]!["items"]![0]!["itemId"]!.GetValue<string>();
+
+        int beforeLabels = ctx.Learning.ListSelectorLabels(100).Count;
+        (await http.PutAsync($"/api/autorun/runs/{rid}/register", J(new { items = new[] { new { itemId, role = origRole, floorOrder = -1, floorName = "", selected = false } } }))).EnsureSuccessStatusCode();
+        Assert(ctx.Learning.ListSelectorLabels(100).Count == beforeLabels, "Saving unchanged register row must NOT pollute sl_selector_labels");
+
+        (await http.PutAsync($"/api/autorun/runs/{rid}/register", J(new { items = new[] { new { itemId, role = "second_floor_plan", floorOrder = 0, floorName = "Second Floor", selected = true } } }))).EnsureSuccessStatusCode();
+        Assert(ctx.Learning.ListSelectorLabels(100).Count == beforeLabels + 1, "Changing register role must record exactly 1 learned label");
+
+        // Re-intake MUST recall learned_memory automatically!
+        var intake2 = JsonNode.Parse(await (await http.PostAsync("/api/autorun/intake", J(new { filePaths = new[] { p1 }, renderPdfThumbs = false, runOfflineOcr = false }))).Content.ReadAsStringAsync())!;
+        Assert(intake2["register"]!["items"]![0]!["role"]!.GetValue<string>() == "second_floor_plan" &&
+               intake2["register"]!["items"]![0]!["classificationSource"]!.GetValue<string>() == "learned_memory",
+            $"Expected learned_memory recall on re-intake, got {intake2["register"]!["items"]![0]}");
+
+        // 4. ResumeRun must reset failed first_floor_plan / second_floor_plan / foundation (Bug 3 fix!)
+        var multiItems = new List<DrawingIntakeItem>
+        {
+            new("d1", p1, "fnd.png", ".png", 1, 1, "foundation", 0.9, 0, "Foundation", "filename", false, true, "h1", null, 10, null),
+            new("d2", p1, "ff.png", ".png", 1, 1, "first_floor_plan", 0.9, 1, "First Floor", "filename", false, true, "h2", null, 10, null),
+            new("d3", p1, "sf.png", ".png", 1, 1, "second_floor_plan", 0.9, 2, "Second Floor", "filename", false, true, "h3", null, 10, null),
+        };
+        ctx.AutoRun.CreateRunFromRegister(new DrawingRegisterResult("ar_roles_resume", DateTimeOffset.UtcNow.ToString("O"), null, multiItems, 3, 0, 0, []));
+        ctx.AutoRun.ApproveAndStartRun("ar_roles_resume");
+        ctx.AutoRun.AdvanceItemCheckpoint("ar_roles_resume", "d1", "failed", errorMessage: "boom");
+        ctx.AutoRun.AdvanceItemCheckpoint("ar_roles_resume", "d2", "failed", errorMessage: "boom");
+        ctx.AutoRun.AdvanceItemCheckpoint("ar_roles_resume", "d3", "failed", errorMessage: "boom");
+        var resOk = ctx.AutoRun.ResumeRun("ar_roles_resume", retryFailedOnly: true);
+        Assert(resOk.Ok && resOk.Snapshot!.Items.All(i => i.ItemState == "queued" && i.RetryCount == 1),
+            "ResumeRun must re-queue foundation, first_floor_plan, and second_floor_plan");
+
+        // 5. Concurrent CSM special-char search stress (8 parallel tasks)
+        var tasks = Enumerable.Range(0, 8).Select(i => Task.Run(async () =>
+        {
+            var r1 = await http.GetAsync($"/api/csm/search?q={Uri.EscapeDataString(i % 2 == 0 ? "A&B+'%/" : "Kitchen")}");
+            r1.EnsureSuccessStatusCode();
+            var r2 = await http.GetAsync("/api/csm/summary");
+            r2.EnsureSuccessStatusCode();
+        })).ToArray();
+        await Task.WhenAll(tasks);
+
+        // 6. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, restored handlers)
+        var py = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+        Assert(py.Contains("_url_quote(") && py.Contains("t.daemon = True") && !py.Contains("daemon="),
+            "panel_ui.py must URL-encode CSM search and use IronPython-safe background threading");
+        Assert(py.Contains("interpret-instruction") && py.Contains("delete_detail_lines_confirmed") && py.Contains("MouseLeftButtonDown"),
+            "panel_ui.py must keep working instruction patch, confirmed detail-line delete, and 2-pt canvas click");
+
+        Console.WriteLine("    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK uiSafety=OK");
+    }
+    finally
+    {
+        await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
 }

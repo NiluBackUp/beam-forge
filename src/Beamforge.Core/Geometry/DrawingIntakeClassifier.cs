@@ -557,9 +557,21 @@ public static partial class DrawingIntakeClassifier
             CreateNoWindow = true
         };
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch batch OCR script.");
+        // Always drain redirected stdout/stderr concurrently to prevent pipe-buffer deadlock on large PDFs
+        var outTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var errTask = proc.StandardError.ReadToEndAsync(ct);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(45));
-        await proc.WaitForExitAsync(cts.Token);
+        cts.CancelAfter(TimeSpan.FromSeconds(60));
+        try
+        {
+            await proc.WaitForExitAsync(cts.Token);
+            await Task.WhenAll(outTask, errTask);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            throw new TimeoutException("Offline batch OCR timed out after 60s.");
+        }
 
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (File.Exists(outFile))
