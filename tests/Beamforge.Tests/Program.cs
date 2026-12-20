@@ -97,7 +97,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("44. Adversarial Stress Test: Corrupt/Empty OCR Inputs, Non-Polluting Register Memory, All Buildable Roles Resume & Concurrent CSM", () => TestAdversarialStressReviewAsync(rootDir)),
     ("45. Visibility/Graphics Prompt Parser, AllowList Security, Pin/Unpin, Type Swap & Sunken Room Slab Offsets", () => TestVisibilityGraphicsParserAndAllowListAsync()),
     ("46. Backend VG/Sync API: Confirmed Apply, Live Families, Bidirectional Sync & Per-Room Slab Boundary/Offset Update", () => TestBackendVgSyncAndSlabApiAsync(rootDir)),
-    ("47. Brand-New-Device Autonomous Guide Loader, Generalized Phase 3 Validator & Zero-PDF-Knowledge Check", () => TestBrandNewDeviceAutonomousGuideAsync(rootDir))
+    ("47. Brand-New-Device Autonomous Guide Loader, Generalized Phase 3 Validator & Zero-PDF-Knowledge Check", () => TestBrandNewDeviceAutonomousGuideAsync(rootDir)),
+    ("48. Six-Agent Parallel Planner: Intake Guard, MEP No-Input, Validator Locks, Separate Counters & Doc Preview", () => TestSixAgentParallelPlannerAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4490,6 +4491,60 @@ static Task TestBrandNewDeviceAutonomousGuideAsync(string root)
 
     Console.WriteLine($"    [Guide47] loaded=OK portableClean=OK digestChars={digest.Length} unseenCatch=1E/3W cleanPass=OK");
     return Task.CompletedTask;
+}
+
+static async Task TestSixAgentParallelPlannerAsync(string root)
+{
+    var guides = new AutonomousGuideLoader(root);
+    var planner = new SixAgentPlanner(guides);
+    var proj = new ProjectRecord { Id = "proj_sa", Name = "SA Test" };
+    var gf = new FloorRecord { Id = "flr_sa_gf", ProjectId = proj.Id, Name = "Ground Floor", LevelElevationFt = 0.0, FloorHeightFt = 10.0 };
+    var l2 = new FloorRecord { Id = "flr_sa_l2", ProjectId = proj.Id, Name = "Level 2", LevelElevationFt = 10.0, FloorHeightFt = 10.0 };
+
+    var elems = new List<ElementRecord>
+    {
+        new() { Id = "C1-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "C1", Category = "column", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{\"widthIn\":10}" },
+        new() { Id = "F1-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "F1", Category = "footing", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{}" },
+        new() { Id = "W1-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":true}" },
+        new() { Id = "W2-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W2", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":5,\"isExterior\":false}" },
+        new() { Id = "WIN-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "WIN1", Category = "window", TypeName = "WIN1-36x48", GeometryJson = "{\"centerFt\":{\"x\":10,\"y\":0}}", ParametersJson = "{\"widthIn\":36}", RevitUniqueId = "uid-win-1" },
+    };
+
+    // 1. Intake NOT confirmed -> MUST block planning
+    var blockedIntake = await planner.PlanParallelAsync(proj, gf, elems, intakeConfirmed: false);
+    Assert(!blockedIntake.CanApproveAll && !blockedIntake.CanBuildSerially && blockedIntake.OverallState == SixAgentStatuses.NeedsUser,
+        "Planning without confirmed Intake must stay blocked in needs_user");
+
+    // 2. Parallel run on clean GF with NO MEP input
+    var snap = await planner.PlanParallelAsync(proj, gf, elems, intakeConfirmed: true, verifiedRevitBfIds: ["WIN-01"]);
+    Assert(snap.Agents.Count == 6 && snap.MaxParallelProviderSlots <= 2, "Expected 6 agents and provider cap <= 2");
+    var mep = snap.Agents.First(a => a.AgentId == SixAgentIds.Mep);
+    Assert(mep.Status == SixAgentStatuses.Done && !mep.ApprovalRequired && mep.PlannedCount == 0 && mep.Note == "No MEP input, 0 elements planned",
+        $"Unexpected MEP agent state: {mep.Status} / {mep.ApprovalRequired} / {mep.Note}");
+
+    // 3. Counters strictly separate: 2 struct + 3 arch + 0 mep = 5 planned, ONLY 1 verified (WIN-01), doc preview sheets NOT mixed in!
+    Assert(snap.TotalPlannedCount == 5 && snap.TotalVerifiedPlacedCount == 1,
+        $"Expected planned=5 verified=1 (never mixed with doc sheets!), got planned={snap.TotalPlannedCount} verified={snap.TotalVerifiedPlacedCount}");
+    Assert(snap.DocumentationPreview is not null && snap.DocumentationPreview.PhaseStatus == "deferred-phase-2" &&
+           !snap.DocumentationPreview.RunEnabled && snap.DocumentationPreview.VerifiedAluminiumItemCount == 1,
+        $"Doc preview must be deferred-phase-2 with verifiedAlum=1, got {JsonSerializer.Serialize(snap.DocumentationPreview)}");
+    Assert(!JsonSerializer.Serialize(snap).Contains("1000+ hours", StringComparison.OrdinalIgnoreCase),
+        "Marketing claim '1000+ hours' must never appear in planner output");
+
+    // 4. Approval gates: Structure alone -> locked; Structure + Architecture (MEP unapproved) -> UNLOCKED!
+    snap.Agents.First(a => a.AgentId == SixAgentIds.Structure).Approved = true;
+    SixAgentPlanner.RecomputeGatesAndTotals(snap);
+    Assert(!snap.CanBuildSerially, "Structure-only approval must stay locked");
+    snap.Agents.First(a => a.AgentId == SixAgentIds.Architecture).Approved = true;
+    SixAgentPlanner.RecomputeGatesAndTotals(snap);
+    Assert(snap.CanBuildSerially, "Structure + Architecture approved with 0 validator errors & no MEP input must unlock build");
+
+    // 5. Validator error on upper floor footing -> Approve All DISABLED & Build LOCKED!
+    var badSnap = await planner.PlanParallelAsync(proj, l2, elems, intakeConfirmed: true);
+    Assert(badSnap.ValidatorErrorCount >= 1 && !badSnap.CanApproveAll && !badSnap.CanBuildSerially,
+        $"Validator error must disable Approve All & lock build, got errs={badSnap.ValidatorErrorCount} canApprove={badSnap.CanApproveAll} canBuild={badSnap.CanBuildSerially}");
+
+    Console.WriteLine("    [SixAgent48] intakeGuard=OK mepNoInput=OK separateCounters=5/1 docDeferred=OK approvalGates=OK validatorBlocksApproveAll=OK");
 }
 
 static byte[] BuildMinimalValidPdfBytes(string text)
