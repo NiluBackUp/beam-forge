@@ -35,6 +35,8 @@ public sealed class BeamforgeAppContext : IDisposable
     public SelfLearningStore Learning { get; }
     public AutoRunOrchestrator AutoRun { get; }
     public AutonomousGuideLoader Guides { get; }
+    public SixAgentPlanner SixAgents { get; }
+    public SixAgentStore SixAgentStore { get; }
     public ExtractionPipeline Pipeline { get; }
     public ProgressTracker Progress { get; }
     public IReadOnlyList<string> AppliedMigrations { get; }
@@ -66,6 +68,8 @@ public sealed class BeamforgeAppContext : IDisposable
         Learning = new SelfLearningStore(Db, Env.DataDir);
         AutoRun = new AutoRunOrchestrator(Db, Learning);
         Guides = new AutonomousGuideLoader(Env.RootDirectory);
+        SixAgents = new SixAgentPlanner(Guides);
+        SixAgentStore = new SixAgentStore(Db);
         Pipeline = new ExtractionPipeline(Env, Repo, Parameters, Gemini);
         Progress = new ProgressTracker();
     }
@@ -2031,6 +2035,182 @@ public static class BeamforgeServer
             var elems = ctx.Repo.ListElementsForFloor(floorId);
             var report = ctx.Guides.RunPhaseValidationGate(floor, elems);
             return Results.Ok(report);
+        });
+
+        // --- Six-Agent Parallel Mode (Agents 1-5 plan in parallel, Validator gate, serial Revit build) ---
+        api.MapGet("/projects/{projectId}/documentation/setup", (string projectId, BeamforgeAppContext ctx) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            return Results.Ok(ctx.SixAgentStore.GetDocumentationSetup(projectId));
+        });
+
+        api.MapPut("/projects/{projectId}/documentation/setup", async (string projectId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            var setup = await JsonSerializer.DeserializeAsync<DocumentationSetupConfig>(req.Body, JsonDefaults.Options, ct);
+            if (setup is null) return Results.BadRequest(new { error = "Documentation setup payload is required." });
+            setup.Phase2Enabled = false; // Phase 2 locked until Ikio explicitly opens it
+            var saved = ctx.SixAgentStore.SaveDocumentationSetup(projectId, setup);
+            return Results.Ok(saved);
+        });
+
+        api.MapPost("/projects/{projectId}/documentation/run", (string projectId) =>
+            Results.Conflict(new
+            {
+                ok = false,
+                phaseStatus = "deferred-phase-2",
+                error = "Documentation 02 Run / 03 Update (incl. aluminium schedule sheet creation) are locked in deferred-phase-2 until Phase 2 is explicitly opened."
+            }));
+
+        api.MapGet("/floors/{floorId}/agents/latest", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            var snap = ctx.SixAgentStore.GetLatestForFloor(floorId);
+            return snap is null ? Results.NotFound(new { error = "No 6-agent run found for this floor yet." }) : Results.Ok(snap);
+        });
+
+        api.MapPost("/floors/{floorId}/agents/plan", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var project = ctx.Repo.GetProject(floor.ProjectId)!;
+
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            bool intakeConfirmed = body?["intakeConfirmed"] is JsonValue ic && ic.TryGetValue<bool>(out var ib) && ib;
+            var hints = body?["intakeTextHints"]?.AsArray()?
+                .Select(x => x?.GetValue<string>() ?? "")
+                .Where(x => x.Length > 0).ToList() ?? [];
+
+            var elems = ctx.Repo.ListElementsForFloor(floorId);
+            var docSetup = ctx.SixAgentStore.GetDocumentationSetup(project.Id);
+            var verifiedIds = elems.Where(e => !string.IsNullOrWhiteSpace(e.RevitUniqueId)).Select(e => e.Id).ToList();
+
+            var snap = await ctx.SixAgents.PlanParallelAsync(
+                project, floor, elems, intakeConfirmed, docSetup, hints, verifiedIds, maxParallelProviderSlots: 2, ct);
+            ctx.SixAgentStore.SaveRun(snap);
+
+            if (!intakeConfirmed)
+                return Results.Conflict(new { error = "Intake page assignment confirmation is required before 6-agent planning.", run = snap });
+
+            return Results.Ok(snap);
+        });
+
+        api.MapPost("/floors/{floorId}/agents/{agentId}/approve", (string floorId, string agentId, BeamforgeAppContext ctx) =>
+        {
+            var snap = ctx.SixAgentStore.GetLatestForFloor(floorId);
+            if (snap is null) return Results.NotFound(new { error = "No 6-agent run found for this floor." });
+            var target = snap.Agents.FirstOrDefault(a => a.AgentId.Equals(agentId, StringComparison.OrdinalIgnoreCase));
+            if (target is null) return Results.NotFound(new { error = $"Agent '{agentId}' not found." });
+            if (target.AgentId == SixAgentIds.Validator)
+                return Results.BadRequest(new { error = "Validator agent is an automatic gate and cannot be manually overridden." });
+            if (!snap.IntakeConfirmed)
+                return Results.Conflict(new { error = "Confirm Intake page assignment first." });
+            if (snap.ValidatorErrorCount > 0 && target.AgentId is SixAgentIds.Structure or SixAgentIds.Architecture)
+                return Results.Conflict(new { error = $"Validator has {snap.ValidatorErrorCount} error(s). Fix errors before approving.", run = snap });
+
+            target.Approved = true;
+            target.ApprovedAtUtc = DateTimeOffset.UtcNow.ToString("O");
+            SixAgentPlanner.RecomputeGatesAndTotals(snap);
+            ctx.SixAgentStore.SaveRun(snap);
+            return Results.Ok(snap);
+        });
+
+        api.MapPost("/floors/{floorId}/agents/approve-all", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            var snap = ctx.SixAgentStore.GetLatestForFloor(floorId);
+            if (snap is null) return Results.NotFound(new { error = "No 6-agent run found for this floor." });
+            if (!snap.IntakeConfirmed)
+                return Results.Conflict(new { error = "Confirm Intake page assignment first.", run = snap });
+            if (snap.ValidatorErrorCount > 0)
+                return Results.Conflict(new { error = $"Approve All disabled while Validator has {snap.ValidatorErrorCount} error(s).", run = snap });
+
+            var now = DateTimeOffset.UtcNow.ToString("O");
+            foreach (var a in snap.Agents.Where(x => x.AgentId is SixAgentIds.Intake or SixAgentIds.Structure or SixAgentIds.Architecture))
+            {
+                a.Approved = true;
+                a.ApprovedAtUtc = now;
+            }
+            SixAgentPlanner.RecomputeGatesAndTotals(snap);
+            ctx.SixAgentStore.SaveRun(snap);
+            return Results.Ok(snap);
+        });
+
+        api.MapPost("/floors/{floorId}/agents/apply-serial", async (string floorId, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var project = ctx.Repo.GetProject(floor.ProjectId)!;
+            var snap = ctx.SixAgentStore.GetLatestForFloor(floorId);
+            if (snap is null) return Results.NotFound(new { error = "No 6-agent run found for this floor." });
+            SixAgentPlanner.RecomputeGatesAndTotals(snap);
+            if (!snap.CanBuildSerially)
+                return Results.Conflict(new { error = snap.BuildLockReason, run = snap });
+
+            var allElems = ctx.Repo.ListElementsForFloor(floorId);
+            var alreadyBuilt = allElems.Where(e => !string.IsNullOrWhiteSpace(e.RevitUniqueId))
+                .Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            // Dispatch serially via single-threaded Revit bridge (reusing existing builder job path — zero duplicate logic!)
+            var job = BuildJobFromElements("build_floor", floor, allElems, project.TemplateName, ctx, project);
+            job.TransactionOrder = [.. SixAgentIds.LockedBuildPhaseOrder];
+            var buildRes = await ctx.Bridge.SendJobAsync(job, ct);
+            if (!buildRes.Ok)
+                return Results.UnprocessableEntity(new { ok = false, error = buildRes.Errors.FirstOrDefault()?.Message ?? "Revit serial build failed.", bridge = buildRes, run = snap });
+
+            int newCount = 0;
+            var verifiedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var oc in buildRes.Outcomes)
+            {
+                var status = (oc.Status ?? "").ToLowerInvariant();
+                if (status is "built" or "created" or "updated" or "skipped" or "existing")
+                {
+                    if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId) && !alreadyBuilt.Contains(oc.BfId) && status is "built" or "created")
+                        newCount++;
+                    if (!string.IsNullOrWhiteSpace(oc.RevitUniqueId))
+                        verifiedIds.Add(oc.BfId);
+                    var existingEl = allElems.FirstOrDefault(e => e.Id.Equals(oc.BfId, StringComparison.OrdinalIgnoreCase));
+                    if (existingEl is not null)
+                    {
+                        existingEl.RevitUniqueId = oc.RevitUniqueId ?? existingEl.RevitUniqueId;
+                        existingEl.RevitElementId = oc.RevitElementId ?? existingEl.RevitElementId;
+                        existingEl.Status = "built";
+                        ctx.Repo.UpsertElement(existingEl);
+                    }
+                }
+            }
+
+            // Refresh verified counts STRICTLY from Revit BF_ID read-back outcomes (never planned-only!)
+            var refreshedElems = ctx.Repo.ListElementsForFloor(floorId);
+            foreach (var a in snap.Agents)
+            {
+                if (a.AgentId == SixAgentIds.Structure)
+                    a.VerifiedPlacedCount = refreshedElems.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "column" or "footing" or "foundation" or "beam" or "framing" or "slab" or "floor" or "grid" or "level"));
+                else if (a.AgentId == SixAgentIds.Architecture)
+                    a.VerifiedPlacedCount = refreshedElems.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room"));
+                else if (a.AgentId == SixAgentIds.Mep)
+                    a.VerifiedPlacedCount = refreshedElems.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "mep" or "fire" or "lighting" or "plumbing" or "electrical"));
+            }
+            snap.NewElementsLastBuild = newCount;
+            snap.DisconnectedCount = 0; // Checked via read-back below if bridge reports missing
+            var syncRes = await ctx.Bridge.SyncFloorAsync(floorId, buildRes.Outcomes.Where(o => !string.IsNullOrWhiteSpace(o.RevitUniqueId)).Select(o => o.RevitUniqueId!), ct);
+            if (syncRes.Ok)
+                snap.DisconnectedCount = syncRes.MissingUniqueIds.Count;
+            SixAgentPlanner.RecomputeGatesAndTotals(snap);
+            ctx.SixAgentStore.SaveRun(snap);
+
+            return Results.Ok(new
+            {
+                ok = true,
+                newElements = newCount,
+                disconnectedCount = snap.DisconnectedCount,
+                verifiedPlacedCount = snap.TotalVerifiedPlacedCount,
+                plannedCount = snap.TotalPlannedCount,
+                run = snap
+            });
         });
 
         api.MapPost("/autorun/runs/{runId}/cancel", (string runId, BeamforgeAppContext ctx) =>

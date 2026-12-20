@@ -98,7 +98,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("45. Visibility/Graphics Prompt Parser, AllowList Security, Pin/Unpin, Type Swap & Sunken Room Slab Offsets", () => TestVisibilityGraphicsParserAndAllowListAsync()),
     ("46. Backend VG/Sync API: Confirmed Apply, Live Families, Bidirectional Sync & Per-Room Slab Boundary/Offset Update", () => TestBackendVgSyncAndSlabApiAsync(rootDir)),
     ("47. Brand-New-Device Autonomous Guide Loader, Generalized Phase 3 Validator & Zero-PDF-Knowledge Check", () => TestBrandNewDeviceAutonomousGuideAsync(rootDir)),
-    ("48. Six-Agent Parallel Planner: Intake Guard, MEP No-Input, Validator Locks, Separate Counters & Doc Preview", () => TestSixAgentParallelPlannerAsync(rootDir))
+    ("48. Six-Agent Parallel Planner: Intake Guard, MEP No-Input, Validator Locks, Separate Counters & Doc Preview", () => TestSixAgentParallelPlannerAsync(rootDir)),
+    ("49. Six-Agent Backend API: Doc Setup Lock, Unconfirmed Intake 409, Validator 409, Serial Build & 0-New Rerun", () => TestSixAgentBackendApiAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4545,6 +4546,93 @@ static async Task TestSixAgentParallelPlannerAsync(string root)
         $"Validator error must disable Approve All & lock build, got errs={badSnap.ValidatorErrorCount} canApprove={badSnap.CanApproveAll} canBuild={badSnap.CanBuildSerially}");
 
     Console.WriteLine("    [SixAgent48] intakeGuard=OK mepNoInput=OK separateCounters=5/1 docDeferred=OK approvalGates=OK validatorBlocksApproveAll=OK");
+}
+
+static async Task TestSixAgentBackendApiAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_6a_api_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=sa-tok
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("sa-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o, JsonDefaults.Options), Encoding.UTF8, "application/json");
+
+        var proj = ctx.Repo.CreateProject("SixAgent API Proj", 2024);
+        var gf = ctx.Repo.CreateFloor(proj.Id, "Ground Floor", 0.0, 10.0);
+        var l2 = ctx.Repo.CreateFloor(proj.Id, "Level 2", 10.0, 10.0);
+
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "GF-C1", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "C1", Category = "column", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{\"widthIn\":10}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "GF-F1", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "F1", Category = "footing", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "GF-W1", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":true}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "GF-W2", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W2", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":5,\"isExterior\":false}" });
+
+        // 1. Documentation 01 Setup saves cleanly, Phase 2 Run stays LOCKED (409!)
+        var putSetup = await http.PutAsync($"/api/projects/{proj.Id}/documentation/setup", J(new { titleBlockName = "My Custom TB", sheetSize = "ARCH D", userConfirmed = true, phase2Enabled = true }));
+        putSetup.EnsureSuccessStatusCode();
+        var setupJson = JsonNode.Parse(await putSetup.Content.ReadAsStringAsync())!;
+        Assert(!setupJson["phase2Enabled"]!.GetValue<bool>() && setupJson["userConfirmed"]!.GetValue<bool>(),
+            "Documentation setup must keep phase2Enabled=false even if client passes true");
+        var runDocResp = await http.PostAsync($"/api/projects/{proj.Id}/documentation/run", J(new { }));
+        Assert(runDocResp.StatusCode == HttpStatusCode.Conflict, "Documentation 02 Run must return 409 deferred-phase-2");
+
+        // 2. Unconfirmed Intake MUST return 409 Conflict
+        var unconfPlan = await http.PostAsync($"/api/floors/{gf.Id}/agents/plan", J(new { intakeConfirmed = false }));
+        Assert(unconfPlan.StatusCode == HttpStatusCode.Conflict, "Unconfirmed Intake must return 409 Conflict");
+
+        // 3. Plan with confirmed Intake -> 4 elements planned, 0 verified yet, MEP = No MEP input
+        var gfPlan = await http.PostAsync($"/api/floors/{gf.Id}/agents/plan", J(new { intakeConfirmed = true }));
+        gfPlan.EnsureSuccessStatusCode();
+        var gfSnap = JsonNode.Parse(await gfPlan.Content.ReadAsStringAsync())!;
+        Assert(gfSnap["totalPlannedCount"]!.GetValue<int>() == 4 && gfSnap["totalVerifiedPlacedCount"]!.GetValue<int>() == 0,
+            "Planned=4, Verified=0 before Revit build");
+
+        // 4. apply-serial before approval MUST return 409
+        var earlyBuild = await http.PostAsync($"/api/floors/{gf.Id}/agents/apply-serial", J(new { }));
+        Assert(earlyBuild.StatusCode == HttpStatusCode.Conflict, "Build before approval must return 409");
+
+        // 5. Approve Structure + Architecture -> Build unlocked -> Serial build run 1 (4 verified, 0 disconnected)
+        (await http.PostAsync($"/api/floors/{gf.Id}/agents/structure/approve", J(new { }))).EnsureSuccessStatusCode();
+        (await http.PostAsync($"/api/floors/{gf.Id}/agents/architecture/approve", J(new { }))).EnsureSuccessStatusCode();
+        var build1 = await http.PostAsync($"/api/floors/{gf.Id}/agents/apply-serial", J(new { }));
+        build1.EnsureSuccessStatusCode();
+        var b1Json = JsonNode.Parse(await build1.Content.ReadAsStringAsync())!;
+        Assert(b1Json["verifiedPlacedCount"]!.GetValue<int>() == 4 && b1Json["disconnectedCount"]!.GetValue<int>() == 0,
+            $"Run 1 expected verified=4 disconnected=0, got {b1Json}");
+
+        // 6. Second run on unchanged floor -> newElements == 0 (BF_ID dedup!)
+        var build2 = await http.PostAsync($"/api/floors/{gf.Id}/agents/apply-serial", J(new { }));
+        build2.EnsureSuccessStatusCode();
+        var b2Json = JsonNode.Parse(await build2.Content.ReadAsStringAsync())!;
+        Assert(b2Json["newElements"]!.GetValue<int>() == 0 && b2Json["disconnectedCount"]!.GetValue<int>() == 0,
+            $"Run 2 expected new=0 disconnected=0, got {b2Json}");
+
+        // 7. Upper floor with footing -> Validator error disables Approve All (409!)
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "L2-F1", ProjectId = proj.Id, FloorId = l2.Id, BfCode = "F1", Category = "footing", GeometryJson = "{}", ParametersJson = "{}" });
+        (await http.PostAsync($"/api/floors/{l2.Id}/agents/plan", J(new { intakeConfirmed = true }))).EnsureSuccessStatusCode();
+        var badApproveAll = await http.PostAsync($"/api/floors/{l2.Id}/agents/approve-all", J(new { }));
+        Assert(badApproveAll.StatusCode == HttpStatusCode.Conflict, "Approve All must return 409 while Validator has errors");
+
+        Console.WriteLine("    [SixAgentApi49] docLock409=OK intake409=OK approve409=OK run1Verified=4/4 run2New=0 disconnected=0 valBlocksApproveAll409=OK");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
 }
 
 static byte[] BuildMinimalValidPdfBytes(string text)
