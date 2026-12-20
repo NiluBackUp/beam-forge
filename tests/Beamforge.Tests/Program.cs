@@ -85,7 +85,7 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("33. Tie-Break Routing (Gemini+Groq First, Z.ai 45s Deadline Void), OpenRouter Resolver & CF/SambaNova Text-Features VoteType", () => TestTieBreakRoutingAndSubstitutesAsync(rootDir)),
     ("34. Live ElementRecord JSON Normalization Guard (No 14->1 Column Collapse, No Fake Ambiguities)", () => TestLiveElementRecordNormalizationGuardAsync(rootDir)),
     ("35. Self-Learning Loop Slice 1: Experience Store, Scoreboard, Lessons, Replay Gate, Rollback, Folder Ingest & Auto-Run", () => TestSelfLearningLoopSlice1Async(rootDir)),
-    ("36. Auto-Run UI v2 Slice 1: Dark Slate Emerald Sidebar Shell (4 Nav Buttons, Collapsed Advanced/Logs, 4 Status Colors)", () => TestSidebarUiShellSlice1Async(rootDir)),
+    ("36. Legacy Revit UI Shell: Light Grey/White Theme, Editable Drawing Register, CSM Library Tab & Expanded Controls", () => TestSidebarUiShellSlice1Async(rootDir)),
     ("37. Auto-Run UI v2 Slice 2: Batch Intake Classifier, Floor Order, Thumb API & Traversal Guard", () => TestAutoRunIntakeSlice2Async(rootDir)),
     ("38. Auto-Run UI v2 Slice 3-4: State Machine, Weighted Progress, Confidence Gate, No Double Run, Hash Resume & Watchdog", () => TestAutoRunOrchestratorSlice3And4Async(rootDir)),
     ("39. Auto-Run UI v2 Slice 5: Step Gallery Frozen Thumbs, Result Summary, Plan Preview, Retry/Resume & IPy Closure Safety", () => TestAutoRunGallerySlice5Async(rootDir)),
@@ -3656,27 +3656,30 @@ static async Task TestSidebarUiShellSlice1Async(string root)
 {
     var panelPath = Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py");
     var py = await File.ReadAllTextAsync(panelPath);
-    // 4 sidebar buttons only
-    Assert(py.Contains("btn_nav_auto = _sb_btn(\"Auto Run\")") &&
-           py.Contains("btn_nav_manual = _sb_btn(\"Manual Run\")") &&
-           py.Contains("btn_nav_settings = _sb_btn(\"Settings\")") &&
-           py.Contains("btn_nav_exit = _sb_btn(\"Exit\")"),
-        "Sidebar must define exactly 4 nav buttons: Auto Run, Manual Run, Settings, Exit");
-    // Dark slate + emerald theme + 4 status colors
-    Assert(py.Contains("#0F172A") && py.Contains("#10B981") && py.Contains("#3B82F6") && py.Contains("#F59E0B") && py.Contains("#EF4444"),
-        "UI must apply dark slate + emerald palette with blue/amber/green/red status colors");
-    // Logs & Advanced collapsed by default inside Settings
-    Assert(py.Contains("exp_logs.IsExpanded = False") && py.Contains("exp_adv.IsExpanded = False"),
-        "Logs and Advanced expanders must start collapsed by default");
-    // Concrete/gypsum default, brick off
-    Assert(py.Contains("chk_allow_brick.IsChecked = False") && py.Contains("\"concrete-smooth\"") && py.Contains("\"gypsum\""),
-        "Default materials must be smooth cast concrete exterior + gypsum interior with allowBrick off");
-    // Headless builder + Probe Providers wired + no Frame navigation
-    Assert(py.Contains("def build_panel_window(") && py.Contains("/api/ai/providers/probe") && !py.Contains("NavigationService"),
-        "panel_ui.py must switch pages via Visibility (no Frame) and expose headless builder + live probe");
-    // Ensure old IronPython 2.7 hazards aren't introduced
-    Assert(!py.Contains("daemon="), "panel_ui.py must never pass daemon= kwarg to Thread.__init__ in IronPython 2.7");
-    Console.WriteLine("    [SidebarSlice1] nav4=OK palette=OK expandersCollapsed=OK concreteDefault=OK probe=OK");
+    // Simple left legacy nav buttons including CSM Library
+    Assert(py.Contains("_nav_btn(\"Auto Run\")") &&
+           py.Contains("_nav_btn(\"Manual\")") &&
+           py.Contains("_nav_btn(\"CSM Library\")") &&
+           py.Contains("_nav_btn(\"Settings\")") &&
+           py.Contains("_nav_btn(\"Exit\")"),
+        "Legacy sidebar must define Auto Run, Manual, CSM Library, Settings, Exit");
+    // Classic Revit legacy light palette (NO dark slate / emerald modern cards!)
+    Assert(py.Contains("#F0F0F0") && py.Contains("#FFFFFF") && !py.Contains("#0F172A"),
+        "UI must use classic Revit legacy light grey/white palette with no dark slate modern theme");
+    // Editable Drawing Register dropdown roles + Save Register + 2s heartbeat
+    Assert(py.Contains("Ground Floor Plan") && py.Contains("First Floor Plan") && py.Contains("Second Floor Plan") &&
+           py.Contains("/api/autorun/runs/{0}/register") && py.Contains("/heartbeat"),
+        "Auto Run must include editable Drawing Register dropdowns, Save Register API, and 2s heartbeat");
+    // Advanced expander collapsed by default; concrete/gypsum default, brick off
+    Assert(py.Contains("exp_adv.IsExpanded = False") &&
+           py.Contains("chk_allow_brick.IsChecked = False") &&
+           py.Contains("\"concrete-smooth\"") && py.Contains("\"gypsum\""),
+        "Advanced expander must start collapsed and default materials must be concrete-smooth/gypsum with allowBrick off");
+    // Headless builder + Probe Providers + CSM endpoints wired + no Frame navigation or daemon=
+    Assert(py.Contains("def build_panel_window(") && py.Contains("/api/ai/providers/probe") &&
+           py.Contains("/api/csm/search") && !py.Contains("NavigationService") && !py.Contains("daemon="),
+        "panel_ui.py must switch pages via Visibility, wire probe & CSM, and stay IronPython 2.7 safe");
+    Console.WriteLine("    [LegacyUi36] legacyLight=OK registerDropdowns=OK heartbeat2s=OK csmTab=OK concreteDefault=OK");
 }
 
 static async Task TestAutoRunIntakeSlice2Async(string root)
@@ -3869,8 +3872,8 @@ static async Task TestAutoRunGallerySlice5Async(string root)
     var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
     Assert(panelPy.Contains("BitmapCacheOption.OnLoad") && panelPy.Contains("bi.Freeze()"),
         "Step gallery thumbnail loader must use BitmapCacheOption.OnLoad + Freeze() to avoid disk locks");
-    Assert(panelPy.Contains("def _render_step_gallery_panel(") && panelPy.Contains("def _apply_autorun_snapshot_impl(") && panelPy.Contains("def _make_ar_handlers("),
-        "Auto-Run gallery/handlers must live at module level to stay under IronPython 2.7 MutableTuple 128-cell limit");
+    Assert(panelPy.Contains("def _render_step_gallery_panel(") && panelPy.Contains("def _apply_autorun_snapshot_impl(") && panelPy.Contains("def _render_register_rows_panel("),
+        "Auto-Run gallery/register helpers must live at module level to stay under IronPython 2.7 MutableTuple 128-cell limit");
     Assert(panelPy.Contains("Retry Failed") && panelPy.Contains("Resume") && panelPy.Contains("Step Gallery Screenshots"),
         "Auto-Run gallery must include result-first summary, Retry Failed, and Resume controls");
     Assert(panelPy.Contains("/api/autorun/intake") && panelPy.Contains("/api/autorun/runs/{0}/approve") && panelPy.Contains("Auto-Run — Approve Plan Preview"),
