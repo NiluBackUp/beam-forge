@@ -46,12 +46,16 @@ try:
     clr.AddReference("WindowsBase")
     from System import Uri
     from System.Windows import (
+        CornerRadius,
+        FontWeights,
+        HorizontalAlignment,
         MessageBox,
         MessageBoxButton,
         MessageBoxImage,
         MessageBoxResult,
         TextWrapping,
         Thickness,
+        VerticalAlignment,
         Window,
     )
     from System.Windows.Controls import (
@@ -59,7 +63,11 @@ try:
         Button,
         Canvas,
         CheckBox,
+        ColumnDefinition,
         ComboBox,
+        Dock,
+        DockPanel,
+        Grid,
         Image as WpfImage,
         Orientation,
         ProgressBar,
@@ -69,7 +77,7 @@ try:
         TextBlock,
         TextBox,
     )
-    from System.Windows.Media import Brushes
+    from System.Windows.Media import Brushes, Color, SolidColorBrush
     from System.Windows.Media.Imaging import BitmapCacheOption, BitmapImage
     from System.Windows.Shapes import Ellipse as WpfEllipse, Line as WpfLine, Rectangle as WpfRect
     from Microsoft.Win32 import OpenFileDialog
@@ -150,16 +158,36 @@ def _backend_request(env, method, path, payload=None, timeout_sec=30):
         raise RuntimeError(detail)
 
 
+def _guess_mime_type(file_path):
+    ext = os.path.splitext(file_path or "")[1].lower()
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".png":
+        return "image/png"
+    if ext == ".webp":
+        return "image/webp"
+    if ext == ".bmp":
+        return "image/bmp"
+    if ext == ".pdf":
+        return "application/pdf"
+    if ext == ".dxf":
+        return "image/vnd.dxf"
+    if ext == ".dwg":
+        return "application/acad"
+    return "application/octet-stream"
+
+
 def _build_multipart_body(file_path, field_name="file"):
     boundary = "----BeamforgeBoundary" + uuid.uuid4().hex
     filename = os.path.basename(file_path)
+    mime = _guess_mime_type(file_path)
     with open(file_path, "rb") as f:
         file_bytes = f.read()
     head = (
         "--{0}\r\n"
         'Content-Disposition: form-data; name="{1}"; filename="{2}"\r\n'
-        "Content-Type: application/octet-stream\r\n\r\n"
-    ).format(boundary, field_name, filename).encode("utf-8")
+        "Content-Type: {3}\r\n\r\n"
+    ).format(boundary, field_name, filename, mime).encode("utf-8")
     tail = "\r\n--{0}--\r\n".format(boundary).encode("utf-8")
     return boundary, head + file_bytes + tail
 
@@ -442,12 +470,57 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         "builtElements": [],
         "flaggedWallIds": set(),
         "zoom": 1.0,
+        "busy": False,
+        "busyStart": None,
+        "currentStep": 1,
+        "builtDone": False,
+        "phaseIndex": -1,
     }
 
+    import time as _time
+
+    def _brush(r, g, b):
+        return SolidColorBrush(Color.FromRgb(r, g, b))
+
+    _C_BLUE_BG = _brush(232, 242, 255)
+    _C_BLUE_BD = _brush(37, 99, 235)
+    _C_BLUE_FG = _brush(29, 78, 216)
+    _C_GREEN_BG = _brush(232, 248, 238)
+    _C_GREEN_BD = _brush(22, 163, 74)
+    _C_GREEN_FG = _brush(21, 128, 61)
+    _C_GRAY_BG = _brush(245, 247, 250)
+    _C_GRAY_BD = _brush(203, 213, 225)
+    _C_GRAY_FG = _brush(100, 116, 139)
+    _C_RED_BG = _brush(254, 236, 236)
+    _C_RED_BD = _brush(220, 38, 38)
+    _C_RED_FG = _brush(185, 28, 28)
+    _C_AMBER_BG = _brush(254, 245, 224)
+    _C_AMBER_BD = _brush(217, 119, 6)
+    _C_AMBER_FG = _brush(146, 64, 14)
+
+    def _make_step_card(title_text):
+        card = Border()
+        card.CornerRadius = CornerRadius(5)
+        card.BorderThickness = Thickness(1.5)
+        card.BorderBrush = _C_GRAY_BD
+        card.Background = _C_GRAY_BG
+        card.Padding = Thickness(8, 5, 8, 5)
+        card.Margin = Thickness(0, 0, 0, 5)
+        inner = StackPanel()
+        hdr_txt = TextBlock()
+        hdr_txt.Text = title_text
+        hdr_txt.FontWeight = FontWeights.SemiBold
+        hdr_txt.FontSize = 11.5
+        hdr_txt.Foreground = _C_GRAY_FG
+        hdr_txt.Margin = Thickness(0, 0, 0, 4)
+        inner.Children.Add(hdr_txt)
+        card.Child = inner
+        return card, inner, hdr_txt
+
     win = Window()
-    win.Title = "Beamforge — Revit 2024 Structure Panel"
-    win.Width = 1000
-    win.Height = 820
+    win.Title = "Beamforge — Revit 2024 Guided 4-Step Structure Panel"
+    win.Width = 1020
+    win.Height = 860
 
     scroller = ScrollViewer()
     root = StackPanel()
@@ -458,31 +531,62 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         log_box.AppendText(msg + "\n")
         log_box.ScrollToEnd()
 
-    # Header & Backend Health (compact — Start Backend only highlighted when offline)
-    hdr = StackPanel()
-    hdr.Orientation = Orientation.Horizontal
+    # Header & Backend Health
+    hdr = DockPanel()
     hdr.Margin = Thickness(0, 0, 0, 6)
     health_lbl = _label("Backend: checking...")
+    health_lbl.FontWeight = FontWeights.SemiBold
     btn_start_backend = _btn("Start Backend")
     btn_refresh = _btn("Refresh")
-    hdr.Children.Add(health_lbl)
-    hdr.Children.Add(btn_start_backend)
-    hdr.Children.Add(btn_refresh)
+    btn_reset_flow = _btn("Start Over / Next Floor")
+    btn_reset_flow.Margin = Thickness(12, 0, 0, 0)
+    left_hdr = StackPanel()
+    left_hdr.Orientation = Orientation.Horizontal
+    left_hdr.Children.Add(health_lbl)
+    left_hdr.Children.Add(btn_start_backend)
+    left_hdr.Children.Add(btn_refresh)
+    left_hdr.Children.Add(btn_reset_flow)
+    hdr.Children.Add(left_hdr)
     root.Children.Add(hdr)
 
-    # STEP 1 — Project, Floor & Upload + Analyze Plan
+    # Visual 4-Step Progress Stepper Bar
+    stepper_bar = Grid()
+    stepper_bar.Margin = Thickness(0, 0, 0, 6)
+    step_labels = ("1. Plan", "2. Align & Columns", "3. Approve Overlay", "4. Build in Revit")
+    step_chips = []
+    step_chip_txts = []
+    for i, sl in enumerate(step_labels):
+        stepper_bar.ColumnDefinitions.Add(ColumnDefinition())
+        chip = Border()
+        chip.CornerRadius = CornerRadius(4)
+        chip.BorderThickness = Thickness(1.5)
+        chip.Margin = Thickness(0 if i == 0 else 4, 0, 0, 0)
+        chip.Padding = Thickness(6, 4, 6, 4)
+        txt = TextBlock()
+        txt.Text = sl
+        txt.FontSize = 11.5
+        txt.FontWeight = FontWeights.SemiBold
+        txt.HorizontalAlignment = HorizontalAlignment.Center
+        chip.Child = txt
+        Grid.SetColumn(chip, i)
+        stepper_bar.Children.Add(chip)
+        step_chips.append(chip)
+        step_chip_txts.append(txt)
+    root.Children.Add(stepper_bar)
+
+    # STEP 1 CARD — Select Floor & Load Plan
+    step1_card, step1_inner, step1_hdr = _make_step_card("STEP 1 — Select Floor & Load Plan")
     pf_row = StackPanel()
     pf_row.Orientation = Orientation.Horizontal
-    pf_row.Margin = Thickness(0, 0, 0, 6)
     cmb_proj = ComboBox()
     cmb_proj.Width = 200
     cmb_proj.Margin = Thickness(0, 0, 8, 0)
     cmb_floor = ComboBox()
-    cmb_floor.Width = 165
+    cmb_floor.Width = 170
     cmb_floor.Margin = Thickness(0, 0, 8, 0)
     btn_new_proj = _btn("+ Project")
     btn_new_floor = _btn("+ Floor")
-    btn_upload = _btn("1. Upload & Analyze Plan")
+    btn_upload = _btn("Upload & Analyze Plan")
     btn_load_fix = _btn("Load Demo")
     pf_row.Children.Add(_label("Project:"))
     pf_row.Children.Add(cmb_proj)
@@ -492,18 +596,19 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     pf_row.Children.Add(btn_new_floor)
     pf_row.Children.Add(btn_upload)
     pf_row.Children.Add(btn_load_fix)
-    root.Children.Add(pf_row)
+    step1_inner.Children.Add(pf_row)
+    root.Children.Add(step1_card)
 
-    # STEP 2 — Origin Alignment & Upper-Floor Column Extension
+    # STEP 2 CARD — Align Origin & Upper-Floor Column Extension
+    step2_card, step2_inner, step2_hdr = _make_step_card("STEP 2 — Align Origin & Extend Exterior Columns (Level 2+)")
     cal_row = StackPanel()
     cal_row.Orientation = Orientation.Horizontal
-    cal_row.Margin = Thickness(0, 0, 0, 4)
     txt_ox = TextBox(); txt_ox.Width = 54; txt_ox.Margin = Thickness(0, 0, 5, 0)
     txt_oy = TextBox(); txt_oy.Width = 54; txt_oy.Margin = Thickness(0, 0, 5, 0)
     txt_ppf = TextBox(); txt_ppf.Width = 54; txt_ppf.Margin = Thickness(0, 0, 6, 0)
     btn_save_cal = _btn("Save Origin")
     btn_two_pt = _btn("2-Pt Scale")
-    btn_auto_align = _btn("2. Align to L1")
+    btn_auto_align = _btn("Align to L1")
     btn_ext_cols = _btn("Extend L1 Ext Cols")
     cal_row.Children.Add(_label("Origin X:"))
     cal_row.Children.Add(txt_ox)
@@ -515,28 +620,54 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     cal_row.Children.Add(btn_two_pt)
     cal_row.Children.Add(btn_auto_align)
     cal_row.Children.Add(btn_ext_cols)
-    root.Children.Add(cal_row)
-
+    step2_inner.Children.Add(cal_row)
     cal_status = TextBlock()
-    cal_status.Text = "Step 2: Calibration REQUIRED (enter Origin X/Y + px/ft, use 2-Pt Scale, or click Align to L1)."
-    cal_status.Foreground = Brushes.Firebrick
-    cal_status.Margin = Thickness(0, 0, 0, 4)
-    root.Children.Add(cal_status)
+    cal_status.Text = "Waiting for Step 1 (Load or analyze a floor plan first)."
+    cal_status.Foreground = _C_GRAY_FG
+    cal_status.FontSize = 11
+    cal_status.Margin = Thickness(0, 3, 0, 0)
+    step2_inner.Children.Add(cal_status)
+    root.Children.Add(step2_card)
 
-    # STEP 3 & 4 — Explicit Overlay Approval Gate -> Think & Build (clean 3-button bar!)
-    act_row = StackPanel()
-    act_row.Orientation = Orientation.Horizontal
-    act_row.Margin = Thickness(0, 0, 0, 6)
-    btn_approve = _btn("3. Approve Overlay")
+    # STEP 3 & 4 SIDE-BY-SIDE CARDS — Explicit Approve -> Think & Build (forward-only!)
+    s34_grid = Grid()
+    s34_grid.Margin = Thickness(0, 0, 0, 5)
+    s34_grid.ColumnDefinitions.Add(ColumnDefinition())
+    s34_grid.ColumnDefinitions.Add(ColumnDefinition())
+
+    step3_card, step3_inner, step3_hdr = _make_step_card("STEP 3 — Inspect Overlay & Approve Once")
+    step3_card.Margin = Thickness(0, 0, 4, 0)
+    s3_row = StackPanel()
+    s3_row.Orientation = Orientation.Horizontal
+    btn_approve = _btn("Approve Overlay")
     btn_approve.IsEnabled = False
-    btn_build = _btn("4. Think & Build in Revit")
+    lbl_summary = _label("No plan loaded yet.", margin_right=6)
+    lbl_summary.FontSize = 11
+    lbl_summary.Foreground = _C_GRAY_FG
+    s3_row.Children.Add(btn_approve)
+    s3_row.Children.Add(lbl_summary)
+    step3_inner.Children.Add(s3_row)
+    Grid.SetColumn(step3_card, 0)
+    s34_grid.Children.Add(step3_card)
+
+    step4_card, step4_inner, step4_hdr = _make_step_card("STEP 4 — Think & Build in Revit 2024")
+    step4_card.Margin = Thickness(4, 0, 0, 0)
+    s4_row = StackPanel()
+    s4_row.Orientation = Orientation.Horizontal
+    btn_build = _btn("Think & Build in Revit")
     btn_build.IsEnabled = False
-    btn_cancel = _btn("Cancel")
+    btn_cancel = _btn("Cancel Active Run")
     btn_cancel.IsEnabled = False
-    act_row.Children.Add(btn_approve)
-    act_row.Children.Add(btn_build)
-    act_row.Children.Add(btn_cancel)
-    root.Children.Add(act_row)
+    lbl_build_hint = _label("Locked until Step 3 approved.", margin_right=4)
+    lbl_build_hint.FontSize = 11
+    lbl_build_hint.Foreground = _C_GRAY_FG
+    s4_row.Children.Add(btn_build)
+    s4_row.Children.Add(btn_cancel)
+    s4_row.Children.Add(lbl_build_hint)
+    step4_inner.Children.Add(s4_row)
+    Grid.SetColumn(step4_card, 1)
+    s34_grid.Children.Add(step4_card)
+    root.Children.Add(s34_grid)
 
     # Native WPF Canvas overlay (compact zoom bar; mouse wheel also zooms!)
     zoom_row = StackPanel()
@@ -551,8 +682,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     root.Children.Add(zoom_row)
 
     overlay_canvas = Canvas()
-    overlay_canvas.Width = 940
-    overlay_canvas.Height = 460
+    overlay_canvas.Width = 960
+    overlay_canvas.Height = 360
     overlay_canvas.Background = Brushes.WhiteSmoke
     overlay_canvas.ClipToBounds = True
     canvas_scroll = ScrollViewer()
@@ -565,10 +696,71 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     border.Child = canvas_scroll
     root.Children.Add(border)
 
+    # Detailed 6-Phase Progress Card
+    prog_card = Border()
+    prog_card.CornerRadius = CornerRadius(5)
+    prog_card.BorderThickness = Thickness(1)
+    prog_card.BorderBrush = _C_GRAY_BD
+    prog_card.Background = Brushes.White
+    prog_card.Padding = Thickness(8, 6, 8, 6)
+    prog_card.Margin = Thickness(0, 6, 0, 4)
+    prog_stack = StackPanel()
+    prog_hdr = DockPanel()
+    prog_hdr.Margin = Thickness(0, 0, 0, 3)
+    lbl_prog_pct = TextBlock()
+    lbl_prog_pct.Text = "0%  ·  00:00"
+    lbl_prog_pct.FontWeight = FontWeights.Bold
+    lbl_prog_pct.FontSize = 11.5
+    lbl_prog_pct.Foreground = _C_GRAY_FG
+    DockPanel.SetDock(lbl_prog_pct, Dock.Right)
+    lbl_prog_stage = TextBlock()
+    lbl_prog_stage.Text = "Idle — ready for Step 1 (Upload & Analyze Plan or Load Demo)."
+    lbl_prog_stage.FontSize = 11.5
+    lbl_prog_stage.FontWeight = FontWeights.SemiBold
+    lbl_prog_stage.Foreground = _C_GRAY_FG
+    prog_hdr.Children.Add(lbl_prog_pct)
+    prog_hdr.Children.Add(lbl_prog_stage)
+    prog_stack.Children.Add(prog_hdr)
+
+    prog = ProgressBar()
+    prog.Height = 16
+    prog.Minimum = 0
+    prog.Maximum = 100
+    prog.Foreground = _C_BLUE_BD
+    prog.Margin = Thickness(0, 0, 0, 4)
+    prog_stack.Children.Add(prog)
+
+    phase_names = ("Plan", "Align", "Think", "Shell W1+C1", "Interior+Openings", "Read-Back")
+    phase_grid = Grid()
+    phase_chips = []
+    phase_txts = []
+    for i, pname in enumerate(phase_names):
+        phase_grid.ColumnDefinitions.Add(ColumnDefinition())
+        pc = Border()
+        pc.CornerRadius = CornerRadius(3)
+        pc.BorderThickness = Thickness(1)
+        pc.BorderBrush = _C_GRAY_BD
+        pc.Background = _C_GRAY_BG
+        pc.Margin = Thickness(0 if i == 0 else 3, 0, 0, 0)
+        pc.Padding = Thickness(4, 2, 4, 2)
+        pt = TextBlock()
+        pt.Text = pname
+        pt.FontSize = 10.2
+        pt.Foreground = _C_GRAY_FG
+        pt.HorizontalAlignment = HorizontalAlignment.Center
+        pc.Child = pt
+        Grid.SetColumn(pc, i)
+        phase_grid.Children.Add(pc)
+        phase_chips.append(pc)
+        phase_txts.append(pt)
+    prog_stack.Children.Add(phase_grid)
+    prog_card.Child = prog_stack
+    root.Children.Add(prog_card)
+
     # Footer — Defaults, Confirmable JSON Instruction Patch & Check Layer Toggle
     inputs = StackPanel()
     inputs.Orientation = Orientation.Horizontal
-    inputs.Margin = Thickness(0, 6, 0, 4)
+    inputs.Margin = Thickness(0, 2, 0, 4)
     txt_w1 = TextBox(); txt_w1.Text = "10"; txt_w1.Width = 40; txt_w1.Margin = Thickness(0, 0, 6, 0)
     txt_c1 = TextBox(); txt_c1.Text = "10"; txt_c1.Width = 40; txt_c1.Margin = Thickness(0, 0, 6, 0)
     txt_w2 = TextBox(); txt_w2.Text = "5"; txt_w2.Width = 40; txt_w2.Margin = Thickness(0, 0, 6, 0)
@@ -588,7 +780,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
     inst_row = StackPanel()
     inst_row.Orientation = Orientation.Horizontal
-    inst_row.Margin = Thickness(0, 0, 0, 6)
+    inst_row.Margin = Thickness(0, 0, 0, 5)
     prompt_box = TextBox(); prompt_box.Width = 560; prompt_box.Margin = Thickness(0, 0, 8, 0)
     prompt_btn = _btn("Apply Instruction Patch")
     inst_row.Children.Add(_label("Override:"))
@@ -596,37 +788,154 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     inst_row.Children.Add(prompt_btn)
     root.Children.Add(inst_row)
 
-    # Progress & Log Area
-    prog = ProgressBar()
-    prog.Height = 16
-    prog.Minimum = 0
-    prog.Maximum = 100
-    prog.Margin = Thickness(0, 0, 0, 4)
-    root.Children.Add(prog)
-
     log_box = TextBox()
-    log_box.Height = 160
+    log_box.Height = 135
     log_box.IsReadOnly = True
     log_box.TextWrapping = TextWrapping.Wrap
     log_box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     root.Children.Add(log_box)
 
+    def _style_chip(chip, txt, state_name, label_override=None):
+        if label_override is not None:
+            txt.Text = label_override
+        if state_name == "done":
+            chip.Background = _C_GREEN_BG; chip.BorderBrush = _C_GREEN_BD; txt.Foreground = _C_GREEN_FG
+        elif state_name == "active":
+            chip.Background = _C_BLUE_BG; chip.BorderBrush = _C_BLUE_BD; txt.Foreground = _C_BLUE_FG
+        elif state_name == "error":
+            chip.Background = _C_RED_BG; chip.BorderBrush = _C_RED_BD; txt.Foreground = _C_RED_FG
+        elif state_name == "warn":
+            chip.Background = _C_AMBER_BG; chip.BorderBrush = _C_AMBER_BD; txt.Foreground = _C_AMBER_FG
+        else:
+            chip.Background = _C_GRAY_BG; chip.BorderBrush = _C_GRAY_BD; txt.Foreground = _C_GRAY_FG
+
+    def _set_progress(pct, stage_text, active_phase=-1, status="running"):
+        if state.get("busyStart") is None and status == "running":
+            state["busyStart"] = _time.time()
+        elapsed = int(max(0, _time.time() - state["busyStart"])) if state.get("busyStart") else 0
+        mm, ss = divmod(elapsed, 60)
+        p_int = int(max(0, min(100, round(float(pct)))))
+        prog.Value = p_int
+        lbl_prog_pct.Text = "{0}%  ·  {1:02d}:{2:02d}".format(p_int, mm, ss)
+        lbl_prog_stage.Text = stage_text
+        if status == "done":
+            prog.Foreground = _C_GREEN_BD; lbl_prog_stage.Foreground = _C_GREEN_FG; lbl_prog_pct.Foreground = _C_GREEN_FG
+        elif status == "error":
+            prog.Foreground = _C_RED_BD; lbl_prog_stage.Foreground = _C_RED_FG; lbl_prog_pct.Foreground = _C_RED_FG
+        elif status == "cancelled":
+            prog.Foreground = _C_AMBER_BD; lbl_prog_stage.Foreground = _C_AMBER_FG; lbl_prog_pct.Foreground = _C_AMBER_FG
+        else:
+            prog.Foreground = _C_BLUE_BD; lbl_prog_stage.Foreground = _C_BLUE_FG; lbl_prog_pct.Foreground = _C_BLUE_FG
+        for i, pname in enumerate(phase_names):
+            if status == "done":
+                _style_chip(phase_chips[i], phase_txts[i], "done", "✓ " + pname)
+            elif i < active_phase:
+                _style_chip(phase_chips[i], phase_txts[i], "done", "✓ " + pname)
+            elif i == active_phase:
+                kind = "error" if status == "error" else ("warn" if status == "cancelled" else "active")
+                prefix = "× " if status == "error" else ("● " if status == "running" else "")
+                _style_chip(phase_chips[i], phase_txts[i], kind, prefix + pname)
+            else:
+                _style_chip(phase_chips[i], phase_txts[i], "idle", pname)
+
     def _update_gates():
+        busy = bool(state.get("busy"))
         calibrated = state["calibration"] is not None
         has_ext = bool(state["elements"])
+        approved = bool(state["approved"])
+        built_done = bool(state.get("builtDone"))
         is_upper = float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or ""))
-        btn_auto_align.IsEnabled = is_upper
-        btn_ext_cols.IsEnabled = is_upper and has_ext
-        btn_approve.IsEnabled = calibrated and has_ext
-        btn_build.IsEnabled = calibrated and has_ext and state["approved"]
+
+        # Compute forward-only wizard step (1..4)
+        if built_done or approved:
+            step = 4
+        elif calibrated and has_ext:
+            step = 3
+        elif has_ext:
+            step = 2
+        else:
+            step = 1
+        state["currentStep"] = step
+
+        # Update top stepper chips
+        for i, sl in enumerate(step_labels):
+            snum = i + 1
+            if built_done or snum < step:
+                _style_chip(step_chips[i], step_chip_txts[i], "done", "✓ " + sl)
+            elif snum == step:
+                _style_chip(step_chips[i], step_chip_txts[i], "active", "● " + sl)
+            else:
+                _style_chip(step_chips[i], step_chip_txts[i], "idle", sl)
+
+        # Highlight active step card border/header
+        cards = (
+            (1, step1_card, step1_hdr),
+            (2, step2_card, step2_hdr),
+            (3, step3_card, step3_hdr),
+            (4, step4_card, step4_hdr),
+        )
+        for snum, card, hdr_txt in cards:
+            if built_done or snum < step:
+                card.BorderBrush = _C_GREEN_BD; card.Background = _C_GREEN_BG; hdr_txt.Foreground = _C_GREEN_FG
+            elif snum == step:
+                card.BorderBrush = _C_BLUE_BD; card.Background = _C_BLUE_BG; hdr_txt.Foreground = _C_BLUE_FG
+            else:
+                card.BorderBrush = _C_GRAY_BD; card.Background = _C_GRAY_BG; hdr_txt.Foreground = _C_GRAY_FG
+
+        # STRICT forward-only + busy lock: never let user press previous step while approved or running!
+        lock_prev = busy or approved
+        cmb_proj.IsEnabled = not busy
+        cmb_floor.IsEnabled = not busy
+        btn_new_proj.IsEnabled = not busy
+        btn_new_floor.IsEnabled = not busy
+        btn_refresh.IsEnabled = not busy
+        btn_start_backend.IsEnabled = not busy
+        btn_reset_flow.IsEnabled = not busy
+        btn_upload.IsEnabled = not lock_prev
+        btn_load_fix.IsEnabled = not lock_prev
+
+        txt_ox.IsEnabled = (not lock_prev) and has_ext
+        txt_oy.IsEnabled = (not lock_prev) and has_ext
+        txt_ppf.IsEnabled = (not lock_prev) and has_ext
+        btn_save_cal.IsEnabled = (not lock_prev) and has_ext
+        btn_two_pt.IsEnabled = (not lock_prev) and has_ext
+        btn_auto_align.IsEnabled = (not lock_prev) and has_ext and is_upper
+        btn_ext_cols.IsEnabled = (not lock_prev) and has_ext and is_upper
+
+        btn_approve.IsEnabled = (not busy) and calibrated and has_ext and (not approved)
+        btn_build.IsEnabled = (not busy) and calibrated and has_ext and approved and (not built_done)
+        btn_cancel.IsEnabled = busy
+
+        if has_ext:
+            w_cnt = len([e for e in state["elements"] if e.get("category") == "wall"])
+            c_cnt = len([e for e in state["elements"] if e.get("category") == "column"])
+            o_cnt = len([e for e in state["elements"] if e.get("category") in ("door", "window")])
+            lbl_summary.Text = "{0} walls · {1} cols · {2} openings".format(w_cnt, c_cnt, o_cnt)
+        else:
+            lbl_summary.Text = "No plan loaded yet."
+
+        if approved and not built_done:
+            lbl_build_hint.Text = "Ready — click Think & Build."
+            lbl_build_hint.Foreground = _C_BLUE_FG
+        elif built_done:
+            lbl_build_hint.Text = "Built — use Start Over / Next Floor."
+            lbl_build_hint.Foreground = _C_GREEN_FG
+        else:
+            lbl_build_hint.Text = "Locked until Step 3 approved."
+            lbl_build_hint.Foreground = _C_GRAY_FG
+
         if calibrated:
             c = state["calibration"]
-            cal_status.Text = "Origin locked: ({0:g}, {1:g}) px @ {2:g} px/ft — review overlay, then click '3. Approve Overlay'.".format(
-                c["originXPx"], c["originYPx"], c["pixelsPerFoot"])
-            cal_status.Foreground = Brushes.DarkGreen
-        else:
-            cal_status.Text = "Step 2: Calibration REQUIRED (enter Origin X/Y + px/ft, use 2-Pt Scale, or click Align to L1)."
+            cal_status.Text = "Origin locked: ({0:g}, {1:g}) px @ {2:g} px/ft{3}".format(
+                c["originXPx"], c["originYPx"], c["pixelsPerFoot"],
+                "  (Steps 1-2 locked after approval)" if approved else "  — proceed to Step 3.")
+            cal_status.Foreground = _C_GREEN_FG
+        elif has_ext:
+            cal_status.Text = "Step 2 REQUIRED: click 'Save Origin', '2-Pt Scale', or 'Align to L1'."
             cal_status.Foreground = Brushes.Firebrick
+        else:
+            cal_status.Text = "Waiting for Step 1 (Upload & Analyze Plan or Load Demo)."
+            cal_status.Foreground = _C_GRAY_FG
 
     def _redraw_canvas():
         cal = state["calibration"]
@@ -768,8 +1077,11 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             state["detailRefs"] = []
             state["flaggedWallIds"] = set()
             state["approved"] = False
+            state["builtDone"] = False
+            state["busyStart"] = None
             state["imageWPx"] = 0
             state["imageHPx"] = 0
+            _set_progress(0, "Idle — Step 1 ready for '{0}'.".format(state["floorName"]), active_phase=-1, status="running")
             _log("Selected floor: {0} (elev={1:g} ft, id={2}) — cleared previous floor overlay.".format(
                 state["floorName"], state["levelElevationFt"], state["floorId"]))
             _load_calibration_from_backend()
@@ -779,9 +1091,17 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     btn_refresh.Click += lambda s, a: _check_health_and_load()
 
     def _on_start_backend(sender, args):
+        import time
         ok, msg = _start_backend_process(env)
         _log(msg)
         if ok:
+            # Wait briefly for Kestrel to bind 127.0.0.1:8765 before probing
+            for _ in range(10):
+                try:
+                    _backend_request(env, "GET", "/api/projects", timeout_sec=2)
+                    break
+                except Exception:
+                    time.sleep(0.4)
             _check_health_and_load()
 
     btn_start_backend.Click += _on_start_backend
@@ -809,6 +1129,30 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         except Exception as ex:
             _log("Create floor failed: " + str(ex))
 
+    def _on_reset_flow(sender, args):
+        if state.get("busy"):
+            return
+        if state.get("elements") or state.get("approved"):
+            ans = MessageBox.Show(
+                "Reset Steps 1–4 for '{0}' so you can load or re-align a plan?\n(Built elements already inside Revit are NOT deleted.)".format(state.get("floorName") or "this floor"),
+                "Start Over / Next Floor", MessageBoxButton.YesNo, MessageBoxImage.Question)
+            if ans != MessageBoxResult.Yes:
+                return
+        state["extraction"] = None
+        state["elements"] = []
+        state["planPath"] = None
+        state["planId"] = None
+        state["calibration"] = None
+        state["approved"] = False
+        state["builtDone"] = False
+        state["flaggedWallIds"] = set()
+        state["busyStart"] = None
+        _set_progress(0, "Reset complete — ready for Step 1.", active_phase=-1, status="running")
+        _log("Flow reset for '{0}' — ready for Step 1.".format(state.get("floorName") or "floor"))
+        _update_gates()
+        _redraw_canvas()
+
+    btn_reset_flow.Click += _on_reset_flow
     btn_new_proj.Click += _on_new_proj
     btn_new_floor.Click += _on_new_floor
 
@@ -826,22 +1170,30 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             state["planId"] = None
             state["calibration"] = None
             state["approved"] = False
+            state["builtDone"] = False
+            state["busy"] = True
+            state["busyStart"] = _time.time()
+            _update_gates()
+            _set_progress(12, "Phase 1/6 — Uploading plan & extracting geometry...", active_phase=0, status="running")
             try:
                 up = _upload_plan_file(env, state["floorId"], dlg.FileName)
                 state["planId"] = (up.get("plan") or {}).get("id")
                 _log("Step 1: Uploaded {0} ({1}x{2} px). Running live extraction...".format(
                     os.path.basename(dlg.FileName), iw, ih))
-                btn_cancel.IsEnabled = True
+                _set_progress(35, "Phase 1/6 — Running CV + AI extraction...", active_phase=0, status="running")
                 res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(state["planId"]), {}, timeout_sec=180)
                 state["elements"] = res.get("elements") or []
                 _log("Step 1 complete: extracted {0} elements.".format(len(state["elements"])))
                 # On upper floors, automatically attempt origin alignment to Level 1 immediately
                 if float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or "")):
+                    _set_progress(68, "Phase 2/6 — Aligning upper floor origin to Level 1...", active_phase=1, status="running")
                     _on_auto_align(None, None)
+                _set_progress(100, "Step 1 complete — proceed to Step 2 / Step 3.", active_phase=1, status="done")
             except Exception as ex:
                 _log("Upload & Analyze failed: " + str(ex))
+                _set_progress(0, "Extraction failed — check log below.", active_phase=0, status="error")
             finally:
-                btn_cancel.IsEnabled = False
+                state["busy"] = False
                 _update_gates()
                 _redraw_canvas()
 
@@ -975,6 +1327,16 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
     prompt_btn.Click += _on_interpret
 
+    def _sync_elements_to_backend(floor_id, elements):
+        if not floor_id or not elements:
+            return False
+        try:
+            _backend_request(env, "POST", "/api/floors/{0}/elements/replace".format(floor_id), {"elements": list(elements)}, timeout_sec=20)
+            return True
+        except Exception as ex_sync:
+            _log("Backend sync warning: " + str(ex_sync))
+            return False
+
     def _on_load_fixture(sender, args):
         is_l2 = ("2" in str(state.get("floorName") or "")) or (float(state.get("levelElevationFt") or 0.0) > 0.1)
         fx_name = "level-2-plan.expected.json" if is_l2 else "ground-floor-plan.expected.json"
@@ -994,11 +1356,24 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             if iw > 0 and ih > 0:
                 state["imageWPx"] = iw
                 state["imageHPx"] = ih
+            # Upload fixture image if this floor has no plan uploaded yet so Align to L1 works
+            if state["floorId"] and not state.get("planId"):
+                try:
+                    up = _upload_plan_file(env, state["floorId"], img_path)
+                    state["planId"] = (up.get("plan") or {}).get("id")
+                except Exception:
+                    pass
         state["elements"] = extraction_to_elements(
             ext, float(txt_w1.Text or 10), float(txt_w2.Text or 5), float(txt_c1.Text or 10), float(txt_ht.Text or 10), keep_fixture_widths=True
         )
+        # Sync fixture elements to SQLite so THINK-BEFORE-EXECUTE & Extend L1 Ext Cols see the real floor!
+        if state["floorId"]:
+            _sync_elements_to_backend(state["floorId"], state["elements"])
         # Check for potential blocking/duplicate walls and highlight in red on canvas
-        pre = builder.prepare_floor_elements_for_build(state["elements"], existing_grids=ext.get("grids") or [], is_upper_floor=is_l2)
+        pre = builder.prepare_floor_elements_for_build(
+            state["elements"], existing_grids=ext.get("grids") or [], is_upper_floor=is_l2,
+            floor_prefix="L2" if is_l2 else "GF",
+        )
         blockages = pre.get("blockages") or []
         state["flaggedWallIds"] = set(b["wallId"].split("__S")[0] for b in blockages if b.get("wallId"))
         state["approved"] = False
@@ -1025,6 +1400,9 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             _log("Select an upper floor (e.g. Level 2) before extending exterior columns.")
             return
         try:
+            # Ensure backend SQLite holds the active floor's exact elements first!
+            if state["elements"]:
+                _sync_elements_to_backend(state["floorId"], state["elements"])
             res = _backend_request(env, "POST", "/api/floors/{0}/extend-columns-from-below".format(state["floorId"]), {})
             _log("EXTEND L1 EXTERIOR COLUMNS: extended={0}, alreadyPresent={1}, skippedInternalOrCanopy={2} ({3}), keptUpperInternal={4}".format(
                 res.get("extendedExteriorCount", 0), res.get("alreadyPresentCount", 0),
@@ -1032,10 +1410,16 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 res.get("keptUpperInternalCount", 0)))
             for w in (res.get("openingClearanceWarnings") or []):
                 _log("  [CLEARANCE WARN] " + str(w))
-            elems_res = _backend_request(env, "GET", "/api/floors/{0}/elements".format(state["floorId"]))
-            if isinstance(elems_res, list):
-                state["elements"] = elems_res
+            # Merge extended columns directly into memory — NEVER wipe existing floor elements!
+            ext_cols = res.get("extendedColumns") or []
+            if ext_cols:
+                existing_ids = set(e.get("id") for e in (state["elements"] or []) if e.get("id"))
+                for ec in ext_cols:
+                    if ec.get("id") not in existing_ids:
+                        state["elements"].append(ec)
+                        existing_ids.add(ec.get("id"))
             state["approved"] = False
+            _log("Review updated overlay, then click '3. Approve Overlay' to unlock build ({0} elements ready).".format(len(state["elements"])))
             _update_gates()
             _redraw_canvas()
         except Exception as ex:
@@ -1049,12 +1433,14 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             _log("Calibration and extraction are both required before approval.")
             return
         state["approved"] = True
+        state["builtDone"] = False
         if state["floorId"]:
             try:
                 _backend_request(env, "POST", "/api/floors/{0}/approve".format(state["floorId"]), {})
             except Exception:
                 pass
-        _log("Approved {0} elements once for floor '{1}'. Build unlocked.".format(len(state["elements"]), state["floorName"]))
+        _set_progress(35, "Approved — Steps 1–3 locked. Ready for Step 4 (Think & Build).", active_phase=2, status="running")
+        _log("Approved {0} elements once for floor '{1}'. Steps 1–3 locked; Step 4 unlocked.".format(len(state["elements"]), state["floorName"]))
         _update_gates()
 
     btn_approve.Click += _on_approve
@@ -1067,7 +1453,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         raw_grids = (state.get("extraction") or {}).get("grids") or []
         floor_elev_ft = float(state.get("levelElevationFt") or 0.0)
         is_upper_floor = floor_elev_ft > 0.1 or ("2" in str(state.get("floorName") or ""))
-        pre = builder.prepare_floor_elements_for_build(raw_elems, existing_grids=raw_grids, is_upper_floor=is_upper_floor)
+        flr_pfx = "L2" if is_upper_floor else "GF"
+        pre = builder.prepare_floor_elements_for_build(raw_elems, existing_grids=raw_grids, is_upper_floor=is_upper_floor, floor_prefix=flr_pfx)
         blockages = pre.get("blockages") or []
         if blockages:
             state["flaggedWallIds"] = set(b["wallId"].split("__S")[0] for b in blockages if b.get("wallId"))
@@ -1090,10 +1477,11 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             elems = pre["elements"]
 
         st = pre["stats"]
-        _log("Pre-build geometry: cols={0} (deduped={1}), footings={2}+{3} synth, walls={4}->{5} sliced, beams={6}+{7} synth (widthMatched={8}), openings_adjusted={9}, blockages={10}".format(
+        _log("Pre-build geometry: cols={0} (deduped={1}), footings={2}+{3} synth, walls={4}->{5} sliced, beams={6}+{7} synth (widthMatched={8}, openAirDropped={9}, stubsDropped={10}), openings_adjusted={11}, blockages={12}".format(
             st["columns"], st["columnsDeduped"], st["footingsOrig"], st["footingsSynth"],
             st["wallsOrig"], st["wallsSliced"], st["beamsOrig"], st["beamsSynth"],
-            st["beamsWidthMatched"], st["openingsAdjusted"], st["blockageWarnings"]))
+            st["beamsWidthMatched"], st.get("beamsOpenAirDropped", 0), st.get("beamsStubsDropped", 0),
+            st["openingsAdjusted"], st["blockageWarnings"]))
 
         # Component 7: Ambiguity guard before modifying Revit document
         ambs = builder.find_ambiguities(elems, min_confidence=0.80)
@@ -1117,8 +1505,13 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         env_dir = env.get("BEAMFORGE_DATA_DIR")
         grids_data = pre.get("grids") or raw_grids
 
-        # Think-Before-Execute AI Pre-Flight Reasoning Gate (NEVER execute blindly!)
+        # Think-Before-Execute AI Pre-Flight Reasoning Gate (sync prepared elements first so AI thinks over REAL geometry!)
+        state["busy"] = True
+        state["busyStart"] = _time.time()
+        _update_gates()
+        _set_progress(8, "Phase 3/6 — Running Think-Before-Execute reasoning gate...", active_phase=2, status="running")
         if floor_id_val:
+            _sync_elements_to_backend(floor_id_val, elems)
             try:
                 _log("THINK-BEFORE-EXECUTE: running AI & structural reasoning plan before touching Revit...")
                 plan_res = _backend_request(env, "POST", "/api/floors/{0}/plan-before-build".format(floor_id_val), {})
@@ -1132,6 +1525,9 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                         "Think-Before-Execute Warning", MessageBoxButton.YesNo, MessageBoxImage.Warning)
                     if ans_plan != MessageBoxResult.Yes:
                         _log("Build halted by Think-Before-Execute gate.")
+                        state["busy"] = False
+                        _set_progress(0, "Halted by Think-Before-Execute gate.", active_phase=2, status="cancelled")
+                        _update_gates()
                         return
             except Exception as ex_plan:
                 _log("Think-Before-Execute skipped (backend unreachable): " + str(ex_plan))
@@ -1143,9 +1539,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         )
 
         state["cancelRequested"] = False
-        btn_build.IsEnabled = False
-        btn_cancel.IsEnabled = True
-        prog.Value = 5
+        _set_progress(15, "Phase 3/6 — Queued build in Revit 2024 ExternalEvent...", active_phase=2, status="running")
         _log("Queued build in Revit ExternalEvent context (normalized ft JSON v2.0, {0} datum grids)...".format(len(grids_data)))
 
         def _find_floor_plan_view(target_doc):
@@ -1198,7 +1592,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     except Exception:
                         pass
                     _log("detail_lines FAILED: " + str(ex))
-                prog.Value = 15
+                _set_progress(28, "Phase 4/6 — Building exterior shell (W1 + C1) & datum grids...", active_phase=3, status="running")
 
                 # 2. Exterior shell (W1 + C1) — preNormalized=True (already sliced around columns, footings 100% on L1 only!)
                 ext_elems = [e for e in elems if (e["category"] == "wall" and (e["geometry"].get("kind") == "external")) or e["category"] == "column"]
@@ -1236,18 +1630,21 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     _log("  [wall diag] " + str(wd))
                 for err in ext_errs[:5]:
                     _log("  [ext err] {0}: {1}".format(err.get("bfId"), err.get("message")))
-                prog.Value = 40
+                _set_progress(52, "Phase 4/6 — Exterior verify gate checking W1 + C1...", active_phase=3, status="running")
 
                 # 3. Exterior Verify Gate — halt before W2 interior if failed!
                 gate = builder.check_exterior_verify_gate(built_ids, elems)
                 if not gate["ok"]:
                     _log("VERIFY GATE FAILED — stopping before W2 interior. Missing: " + str(gate["missingExteriorOrColumns"]))
+                    _set_progress(52, "Verify gate FAILED — stopped before W2 interior.", active_phase=3, status="error")
                     return
                 _log("verify_gate: PASS (all W1 + C1 verified before W2)")
 
                 if state["cancelRequested"]:
                     _log("Build cancelled after verify gate.")
+                    _set_progress(52, "Cancelled cleanly after exterior verify gate.", active_phase=3, status="cancelled")
                     return
+                _set_progress(62, "Phase 5/6 — Building W2, beams, slabs, footings & openings...", active_phase=4, status="running")
 
                 # 4. Remaining sequence: F1 (L1 only), B1 (full grid!), W2, S1, stair, D/WIN
                 rem_elems = [e for e in elems if e not in ext_elems]
@@ -1278,12 +1675,14 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     res_rem.get("extOpeningsFlipped", 0)))
                 for err in rem_errs[:10]:
                     _log("  [rem err] {0} ({1}): {2}".format(err.get("bfId"), err.get("group"), err.get("message")))
-                prog.Value = 90
+                _set_progress(88, "Phase 6/6 — Live Revit read-back compare by BF_ID...", active_phase=5, status="running")
 
                 # 5. Genuine live Revit read-back compare by BF_ID (never list-vs-list!)
                 rb = builder.readback_from_revit_doc(active_doc, elems)
                 _log("READ-BACK COMPARE (live doc): ok={0}, queried={1}/{2}, mismatches={3}".format(
                     rb["ok"], rb.get("queriedCount", 0), len(elems), len(rb["mismatches"])))
+                for mm in (rb.get("mismatches") or [])[:5]:
+                    _log("  [readback] {0}: {1}".format(mm.get("bfId"), mm.get("kind") or mm.get("message")))
 
                 # 6. Persisted JSON import log summary table
                 tot_new = int(res_ext.get("newCount", 0)) + int(res_rem.get("newCount", 0))
@@ -1309,11 +1708,14 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 log_path = builder.write_import_log(env, summary, floor_name=floor_name)
                 _log("SUMMARY TABLE: new={0} updated={1} skipped={2} invalid={3} | import log: {4}".format(
                     tot_new, tot_upd, tot_skp, tot_inv, log_path))
-                prog.Value = 100
+                state["builtDone"] = True
+                _set_progress(100, "Succeeded — new={0} updated={1} skipped={2} invalid={3} (read-back {4}/{5}).".format(
+                    tot_new, tot_upd, tot_skp, tot_inv, rb.get("queriedCount", 0), len(elems)), active_phase=5, status="done")
             except Exception as ex:
                 _log("BUILD ERROR: " + str(ex))
+                _set_progress(prog.Value, "Build failed: " + str(ex), active_phase=4, status="error")
             finally:
-                btn_cancel.IsEnabled = False
+                state["busy"] = False
                 _update_gates()
 
         _run_in_revit(_do_build)
