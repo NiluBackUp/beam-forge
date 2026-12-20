@@ -526,9 +526,13 @@ public static class BeamforgeServer
                     }
 
                     ctx.Progress.Advance(floor.Id, "Running deterministic CV (locked IDs) & OCR...", 25);
-                    var scriptPath = Path.Combine(ctx.Env.RootDirectory, "scripts", "plan_pixels_ocr.ps1");
-                    if (!File.Exists(scriptPath))
-                        throw new FileNotFoundException("Missing scripts/plan_pixels_ocr.ps1 required for deterministic CV.");
+                    var scriptPath = ResolvePixelHelperScript(ctx.Env.RootDirectory);
+                    if (scriptPath is null)
+                    {
+                        var errScr = "Missing scripts/plan_pixels_ocr.ps1 required for deterministic CV. Run BeamforgeSetup.exe --repair.";
+                        ctx.Progress.Complete(floor.Id, errScr, "failed-with-reason");
+                        return Results.Problem(errScr, statusCode: 500);
+                    }
 
                     var tmpDir = Path.Combine(ctx.Env.DataDir, "tmp-cv", Guid.NewGuid().ToString("N")[..8]);
                     Directory.CreateDirectory(tmpDir);
@@ -1160,19 +1164,37 @@ public static class BeamforgeServer
             return Results.Ok(result);
         });
 
-        // Read-only provider matrix (boolean configuration status & capabilities ONLY — never returns API keys)
+        // Read-only provider matrix (real health from live usage/probe — never static 'configured', never returns API keys)
         api.MapGet("/ai/providers", (BeamforgeAppContext ctx) =>
         {
             string[] names = ["gemini", "zai", "groq", "openrouter", "cloudflare", "sambanova", "ollama", "muse"];
             var list = names.Select(n =>
             {
                 var caps = ProviderCapabilityRegistry.Get(n, ctx.Env);
-                var used = ctx.Orchestrator.Usage.GetUsedToday(n);
+                var entry = ctx.Orchestrator.Usage.GetEntry(n);
+                var used = entry?.Requests ?? 0;
+                var configured = AiProviderFactory.IsProviderConfigured(n, ctx.Env);
+                var blocked = ProviderCapabilityRegistry.IsBlockedByFreeOnlyRule(n, out _);
+                var lastStatus = entry?.LastStatus ?? "unknown";
+                string healthStatus;
+                if (blocked || lastStatus == "disabled") healthStatus = "DISABLED";
+                else if (!configured) healthStatus = "OFFLINE";
+                else if (lastStatus == "ok") healthStatus = "PASS";
+                else if (lastStatus is "429" or "timeout") healthStatus = "DEGRADED";
+                else if (lastStatus == "error") healthStatus = "ERROR";
+                else if (entry is not null && entry.Successes > 0 && entry.Errors == 0) healthStatus = "PASS";
+                else if (entry is not null && entry.RateLimited429 > 0 && entry.Successes == 0) healthStatus = "DEGRADED";
+                else healthStatus = "READY";
                 return new
                 {
                     name = n,
                     role = caps.Role,
-                    configured = AiProviderFactory.IsProviderConfigured(n, ctx.Env),
+                    configured,
+                    healthStatus,
+                    lastStatus,
+                    lastCheckedUtc = entry?.LastCheckedUtc ?? "",
+                    lastLatencyMs = entry?.LastLatencyMs ?? 0,
+                    lastError = entry?.LastError ?? "",
                     dormant = n == "muse" && ctx.Env.AiProvider != "muse",
                     vision = caps.Vision,
                     strictJsonSchema = caps.StrictJsonSchema,
@@ -1210,6 +1232,40 @@ public static class BeamforgeServer
                 blockedProviders = ProviderCapabilityRegistry.BlockedProviders.Keys.ToList(),
                 providers = list
             });
+        });
+
+        // Live single-shot probe (zero retry loop) updating real provider health in ProviderUsageTracker
+        api.MapPost("/ai/providers/probe", async (BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            string[] names = ["gemini", "zai", "groq", "openrouter"];
+            var results = new List<object>();
+            foreach (var n in names)
+            {
+                if (!AiProviderFactory.IsProviderConfigured(n, ctx.Env))
+                {
+                    results.Add(new { name = n, ok = false, status = "OFFLINE", latencyMs = 0, message = "Not configured" });
+                    continue;
+                }
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    var prov = AiProviderFactory.CreateByName(n, ctx.Env, new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
+                    var chk = await prov.VerifyModelAsync(ct);
+                    sw.Stop();
+                    bool is429 = chk.StatusCode == 429;
+                    bool isDisabled = chk.StatusCode is 401 or 404 && (chk.Message ?? "").Contains("ZDR", StringComparison.OrdinalIgnoreCase);
+                    ctx.Orchestrator.Usage.Record(n, chk.Ok, sw.ElapsedMilliseconds, is429, false, false, chk.Message, isDisabled);
+                    results.Add(new { name = n, ok = chk.Ok, status = chk.Ok ? "PASS" : (isDisabled ? "DISABLED" : (is429 ? "DEGRADED" : "ERROR")), statusCode = chk.StatusCode, latencyMs = sw.ElapsedMilliseconds, message = chk.Message });
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    bool isTimeout = ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("canceled", StringComparison.OrdinalIgnoreCase);
+                    ctx.Orchestrator.Usage.Record(n, false, sw.ElapsedMilliseconds, false, false, isTimeout, ex.Message);
+                    results.Add(new { name = n, ok = false, status = isTimeout ? "DEGRADED" : "ERROR", latencyMs = sw.ElapsedMilliseconds, message = HttpGeminiClient.Truncate(ex.Message, 140) });
+                }
+            }
+            return Results.Ok(new { checkedUtc = DateTimeOffset.UtcNow.ToString("O"), results });
         });
 
         // Read-only daily free-tier usage/budget summary (no secrets, accurate UTC reset)
@@ -1363,9 +1419,9 @@ public static class BeamforgeServer
 
                     var refBlob = ctx.Blobs.ResolveFullPath(refPlan.BlobPath);
                     var tgtBlob = ctx.Blobs.ResolveFullPath(tgtPlan.BlobPath);
-                    var scriptPath = Path.Combine(ctx.Env.RootDirectory, "scripts", "plan_pixels_ocr.ps1");
-                    if (!File.Exists(scriptPath))
-                        return Results.Problem($"Missing pixel helper script: {scriptPath}");
+                    var scriptPath = ResolvePixelHelperScript(ctx.Env.RootDirectory);
+                    if (scriptPath is null)
+                        return Results.Problem("Missing pixel helper script: scripts/plan_pixels_ocr.ps1. Run BeamforgeSetup.exe --repair.", statusCode: 500);
 
                     tmpAlignDir = Path.Combine(Path.GetTempPath(), $"bf_align_{Guid.NewGuid():N}");
                     Directory.CreateDirectory(tmpAlignDir);
@@ -1416,6 +1472,10 @@ public static class BeamforgeServer
                 ctx.Repo.SaveFloorCalibration(toSave);
                 var saved = ctx.Repo.GetFloorCalibration(floor.Id);
                 return Results.Ok(new { aligned, calibration = saved, summary = aligned.Summary });
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = $"Auto-align failed: {ex.Message}" }, statusCode: 422);
             }
             finally
             {
@@ -1928,6 +1988,17 @@ public static class BeamforgeServer
         var a = System.Text.Encoding.UTF8.GetBytes(expected);
         var b = System.Text.Encoding.UTF8.GetBytes(provided);
         return a.Length == b.Length && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private static string? ResolvePixelHelperScript(string rootDir)
+    {
+        var candidates = new[]
+        {
+            Path.Combine(rootDir, "scripts", "plan_pixels_ocr.ps1"),
+            Path.Combine(AppContext.BaseDirectory, "scripts", "plan_pixels_ocr.ps1"),
+            Path.Combine(Path.GetDirectoryName(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)) ?? rootDir, "scripts", "plan_pixels_ocr.ps1")
+        };
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     private static string SanitizeFileName(string name) =>

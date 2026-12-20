@@ -90,6 +90,10 @@ public sealed class ProviderUsageEntry
     public int SchemaVoids { get; set; }
     public int Errors { get; set; }
     public long TotalLatencyMs { get; set; }
+    public string LastStatus { get; set; } = "unknown"; // "ok" | "429" | "timeout" | "error" | "disabled" | "unknown"
+    public string LastCheckedUtc { get; set; } = "";
+    public string LastError { get; set; } = "";
+    public long LastLatencyMs { get; set; }
 }
 
 /// <summary>
@@ -128,7 +132,16 @@ public sealed class ProviderUsageTracker
         }
     }
 
-    public void Record(string provider, bool ok, long latencyMs, bool is429 = false, bool isSchemaVoid = false)
+    public ProviderUsageEntry? GetEntry(string provider)
+    {
+        lock (_lock)
+        {
+            var today = TodayUtc();
+            return _entries.TryGetValue(provider, out var e) && e.DateUtc == today ? e : null;
+        }
+    }
+
+    public void Record(string provider, bool ok, long latencyMs, bool is429 = false, bool isSchemaVoid = false, bool isTimeout = false, string? lastError = null, bool isDisabled = false)
     {
         lock (_lock)
         {
@@ -144,6 +157,10 @@ public sealed class ProviderUsageTracker
             if (is429) e.RateLimited429++;
             if (isSchemaVoid) e.SchemaVoids++;
             e.TotalLatencyMs += Math.Max(0, latencyMs);
+            e.LastLatencyMs = Math.Max(0, latencyMs);
+            e.LastCheckedUtc = DateTimeOffset.UtcNow.ToString("O");
+            e.LastStatus = ok ? "ok" : (isDisabled ? "disabled" : (is429 ? "429" : (isTimeout ? "timeout" : "error")));
+            e.LastError = ok ? "" : HttpGeminiClient.Truncate(lastError ?? "", 180);
             Save();
         }
     }
@@ -806,7 +823,8 @@ public sealed class AiOrchestratorTeam
                                       msg.Contains("HTTP 404", StringComparison.OrdinalIgnoreCase) ||
                                       msg.Contains("ZDR", StringComparison.OrdinalIgnoreCase) ||
                                       msg.Contains("not configured", StringComparison.OrdinalIgnoreCase);
-                _usage.Record(candidate, ok: false, sw.ElapsedMilliseconds, is429, isSchemaVoid);
+                bool isTimeout = msg.Contains("timeout", StringComparison.OrdinalIgnoreCase) || msg.Contains("canceled", StringComparison.OrdinalIgnoreCase);
+                _usage.Record(candidate, ok: false, sw.ElapsedMilliseconds, is429, isSchemaVoid, isTimeout, msg, isSessionFatal);
                 if (isSessionFatal)
                     _sessionDisabled[candidate] = HttpGeminiClient.Truncate(msg, 180);
 

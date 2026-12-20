@@ -1066,7 +1066,11 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             cb.Background = Brushes.Honeydew
             cb.BorderBrush = Brushes.SeaGreen
             ct.Foreground = Brushes.DarkGreen
-        elif status_txt == "DISABLED":
+        elif status_txt in ("DEGRADED", "READY"):
+            cb.Background = Brushes.LightGoldenrodYellow
+            cb.BorderBrush = Brushes.Goldenrod
+            ct.Foreground = Brushes.DarkGoldenrod
+        elif status_txt in ("DISABLED", "ERROR"):
             cb.Background = Brushes.MistyRose
             cb.BorderBrush = Brushes.IndianRed
             ct.Foreground = Brushes.Firebrick
@@ -1084,10 +1088,18 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 p = by_name.get(ag_key)
                 if ag_key in blocked:
                     _set_agent_chip(ag_key, "DISABLED")
-                elif p and p.get("disabledThisSession"):
-                    _set_agent_chip(ag_key, "DISABLED")
-                elif p and p.get("configured"):
-                    _set_agent_chip(ag_key, "PASS")
+                elif p:
+                    hs = str(p.get("healthStatus") or "").upper()
+                    if not hs:
+                        hs = "READY" if p.get("configured") else "OFFLINE"
+                    _set_agent_chip(ag_key, hs)
+                    tip = "model={0} last={1} {2}ms".format(p.get("model") or "", p.get("lastStatus") or "unknown", p.get("lastLatencyMs") or 0)
+                    if p.get("lastError"):
+                        tip += " err=" + str(p.get("lastError"))[:80]
+                    try:
+                        agent_chips[ag_key][0].ToolTip = tip
+                    except Exception:
+                        pass
                 else:
                     _set_agent_chip(ag_key, "OFFLINE")
             # Laya sidecar probe (quick, non-blocking fallback)
@@ -1692,6 +1704,13 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     "datum": norm_pkg.get("datum"),
                     "footprintPoly": pre.get("footprintPoly") or [],
                     "centroid": pre.get("centroid"),
+                    "wallBaseToPlinth": True,
+                    "trimTopFloorColumnsToBeamTop": True,
+                    "addRoofSlab": False,
+                    "isTopFloor": is_upper_floor,
+                    "exteriorMaterial": "concrete-smooth",
+                    "interiorMaterial": "gypsum",
+                    "allowBrick": False,
                     "transactionOrder": ["columns", "walls"],
                     "elements": ext_elems,
                     "contextElements": elems,
@@ -1744,6 +1763,13 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     "preNormalized": True,
                     "footprintPoly": pre.get("footprintPoly") or [],
                     "centroid": pre.get("centroid"),
+                    "wallBaseToPlinth": True,
+                    "trimTopFloorColumnsToBeamTop": True,
+                    "addRoofSlab": False,
+                    "isTopFloor": is_upper_floor,
+                    "exteriorMaterial": "concrete-smooth",
+                    "interiorMaterial": "gypsum",
+                    "allowBrick": False,
                     "transactionOrder": rem_order,
                     "elements": rem_elems,
                     "contextElements": elems,
@@ -1761,10 +1787,10 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     _log("  [rem err] {0} ({1}): {2}".format(err.get("bfId"), err.get("group"), err.get("message")))
                 _set_progress(88, "Phase 6/6 — Live Revit read-back compare by BF_ID...", active_phase=5, status="running")
 
-                # 5. Genuine live Revit read-back compare by BF_ID (never list-vs-list!)
+                # 5. Genuine live Revit read-back compare by BF_ID (never list-vs-list!) + disconnected check
                 rb = builder.readback_from_revit_doc(active_doc, elems)
-                _log("READ-BACK COMPARE (live doc): ok={0}, queried={1}/{2}, mismatches={3}".format(
-                    rb["ok"], rb.get("queriedCount", 0), len(elems), len(rb["mismatches"])))
+                _log("READ-BACK COMPARE (live doc): ok={0}, queried={1}/{2}, mismatches={3}, disconnected={4}".format(
+                    rb["ok"], rb.get("queriedCount", 0), len(elems), len(rb["mismatches"]), rb.get("disconnectedCount", 0)))
                 for mm in (rb.get("mismatches") or [])[:5]:
                     _log("  [readback] {0}: {1}".format(mm.get("bfId"), mm.get("kind") or mm.get("message")))
 
