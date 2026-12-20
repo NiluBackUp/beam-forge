@@ -195,3 +195,44 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
 - **Rules added:**
   1. Never ship or commercially train on NC-licensed floor-plan datasets (`CubiCasa5K`, `FloorPlanCAD`, `ArchCAD-400K`, `CVC-FP`, `RPLAN`); treat Beamforge's own approved pairs + synthetic benchmarks as the primary dataset.
   2. Queue every Laya low-confidence or provider-disagreement case into `active-learning-queue.jsonl` and capture every user selector resolution into `selector-answers.jsonl` + `approved-decisions.jsonl`.
+
+## 17. Multi-Project Training Corpus, Offline Decision Model & 32-Drawing CV Benchmark (2026-12-20)
+- **Context saved:** `docs/context/training-context-2026-12-20.md` captures the `ff94170` baseline, licence boundaries, and training roadmap (no secrets, no absolute paths).
+- **Multi-project synthetic expansion (`SyntheticPlanBenchmark.cs`, CLI `--bench --multi`):** Expanded from 1 canonical layout to **8 distinct architectural archetypes** (`rect-3room`, `l-shape-villa`, `u-shape-courtyard`, `corridor-apartment`, `garage-porch-house`, `commercial-frame-grid`, `duplex-stepped-townhouse`, `twin-wing-pavilion`) × **4 visual style/scale/noise profiles** (`clean-standard`, `thick-masonry-noisy`, `light-compact` 14 px/ft 12"/6", `highres-bold` 20 px/ft lum 126 ±5 noise) = **32 drawings**.
+- **2 real CV bugs uncovered and fixed by the 32-drawing suite (17/32 → 32/32 PASS):**
+  1. **Dark-poché wall shattering (`highres-bold` lum=126 ±5 → 79–137 extra walls):** Fixed with dominant gray poché histogram peak window expansion in `DeterministicPlanDetector.cs` (`peakLum` check leaves `ground-floor-plan.jpg` at `128..168` untouched; expands only around a clearly dominant dark/light wall fill peak).
+  2. **Hardcoded `6.5 px` collinear merge tolerance (`light-compact` 14 px/ft 12"/6" missed 1–4 walls):** Replaced with scale-relative tolerance `Math.Min(6.5, Math.Max(2.5, 0.35 * Math.Max(m.AvgThicknessPx, b.AvgThicknessPx)))` so `12"/6"`, `15"/7.5"`, and `18"/9"` walls remain cleanly separated across scales.
+- **Commercial-frame-grid column alignment:** Removed 2 invisible mid-span columns on blank walls with no intersecting wall or pilaster mark (kept all 6 wall-junction columns + 1 isolated central pier at `(32, 12)`).
+- **Pure-C# multi-project corpus & trainer (`LocalDecisionTrainer.cs`, CLI `--train-corpus`):**
+  - `62` distinct projects (`60` procedural + `2` read-only repo fixtures), split strictly by `projectId` (**`50` train / `12` held-out val**, **`2,026` typed examples**), exported to gitignored `model-training/exports/multi-project-decisions.jsonl` and `model-training/weights/local-decision-model.json`:
+
+| Task | Train N | Train Acc / F1 | Val N (Pos) | Val Acc | Val Prec / Rec / F1 | Val Brier |
+|---|---:|---|---:|---:|---|---:|
+| `column_has_footing` | 501 | 0.980 / 0.989 | 123 (111) | **1.000** | 1.000 / 1.000 / **1.000** | 0.0039 |
+| `is_exterior_wall` | 434 | 0.998 / 0.998 | 103 (72) | **1.000** | 1.000 / 1.000 / **1.000** | 0.0001 |
+| `keep_slab` | 77 | 1.000 / 1.000 | 17 (12) | **1.000** | 1.000 / 1.000 / **1.000** | 0.0001 |
+| `needs_overhead_beam` | 181 | 1.000 / 1.000 | 41 (29) | **1.000** | 1.000 / 1.000 / **1.000** | 0.0003 |
+| `opening_clashes_column` | 444 | 0.996 / 0.983 | 105 (14) | **0.991** | 0.933 / 1.000 / **0.966** | 0.0156 |
+
+- **Zero-regression check on `ground-floor-plan.jpg` (`--cv-proof`):** Identical pixel counts (`gray=44,442, blue=2,262, ink=35,310`), Walls **23/26** (`extra=2`, mean `0.54"`), Columns **16/18** (`extra=1`, mean `0.37"`), Windows **9/9** (`extra=0`), Doors **6/7** (`extra=2`), Stairs **1/1** (`4.97"`).
+- **Rules added:**
+  1. Never hard-code pixel tolerances for thickness separation (`MergeCollinearWalls` must scale with `AvgThicknessPx`) or fixed luminance bounds when a drawing has a dominant poché histogram peak.
+  2. Always split decision-model training data strictly by `projectId` (never random row split) and keep generated JSONL corpora and weights gitignored (`model-training/exports/*.jsonl`, `model-training/weights/`).
+
+## 18. Level 2 Origin Misalignment Fix, Upper-Floor Footing Rule & Think-Before-Execute Gate (2026-12-20)
+- **Root causes caught from live Revit 2024 + Level 2 panel screenshots:**
+  1. **Stale Level 1 overlay smeared onto Level 2:** `panel_ui.py` `_on_floor_changed()` did not clear `elements`, `extraction`, `planPath`, or `detailRefs`, and did not store `levelElevationFt` / `floorHeightFt`.
+  2. **Hardcoded image size (`709 × 1050`) & origin shift:** Level 2 (`708 × 909`) shares identical exterior spans (`529 px` wide × `729 px` deep @ `16.5 px/ft`) as Level 1 (`709 × 1050`), shifted by **`dx=+40 px, dy=-34.5 px`** (`originPx=(54, 129.5)` vs Level 1 `(14, 164)`).
+  3. **Hardcoded `levelElevationFt=0.0` & footings on upper floors:** `panel_ui.py` and `builder.py` always built from `0'-0"` and synthesized/attached columns to `Top of Footing` even on Level 2+.
+  4. **Missing `isUpperFloor` ML feature:** Retraining with `level-2-plan.expected.json` dropped `column_has_footing` val Acc from `1.000 → 0.871` (Brier `0.1193`) because ground-floor and Level 2 structural columns looked identical without `isUpperFloor`.
+- **Fixes shipped:**
+  - `src/Beamforge.Core/Geometry/PlanOriginAligner.cs`: deterministic outer-wall poché alignment (`AlignToReference()` automatically detected **`(54, 129.5) px @ 16.5 px/ft`, `dx=+40, dy=-34.5, scaleDrift=0.71%`**) + vertical load-path check (`VerifyVerticalLoadPath()` verified **15/15** Level 2 columns stacked over Level 1, **`0.00"`** envelope drift).
+  - `src/Beamforge.Backend/BeamforgeServer.cs`: added `POST /api/floors/{floorId}/auto-align` and explicit Think-Before-Execute `POST /api/floors/{floorId}/plan-before-build` (`THINK 1..5` ordered reasoning gate checking calibration, zero upper-floor footings, load-path stacking, local decision model status, and build sequence BEFORE touching Revit).
+  - `revit/Beamforge.extension/lib/beamforge/builder.py` & `panel_ui.py`: clear stale overlay on floor switch, read actual image dimensions, add `Auto-Align to L1` button, set dynamic `levelElevationFt`/`topLevelName`, set `is_upper_floor=True` (zero footings & column bases stay on `Level 2 10'-0"`), wire `level-2-plan.expected.json`, and run `plan-before-build` **before** any Revit transaction.
+  - `src/Beamforge.Core/AI/LocalDecisionTrainer.cs`: added `isUpperFloor` feature + paired upper-floor column negatives (**`63` projects, `2,633` examples**, `50` train / `13` val) — `column_has_footing` jumped to **val Acc `0.987`, F1 `0.985`, Brier `0.0123`** (~10× better calibration!).
+  - `tests/fixtures/level-2-plan.jpg` & `level-2-plan.expected.json` calibrated & visually inspected (`l2_playtest_overlay.png`).
+- **Verification:** `dotnet build Beamforge.sln` (**0 Warnings, 0 Errors**); `Beamforge.Tests.exe` (**26 passed, 1 blocked** — Tests `01–06` & `08–27` PASS; Test `07` blocked because Revit 2024 is open).
+- **Rules added:**
+  1. Never leave previous-floor elements, extractions, or image dimensions active when switching floors; upper floors (`levelElevationFt > 0.1`) must NEVER synthesize or attach columns to `Top of Footing`.
+  2. Always run **Think-Before-Execute** (`plan-before-build` + origin alignment + vertical load-path check) BEFORE executing any Revit transaction.
+  3. **Upper-floor column extension rule:** Extend **ONLY** exterior perimeter columns (`W1`-touching) upward from the floor below; **never** auto-copy internal center piers (`GF-COL-07`), outdoor canopy posts (`GF-COL-04`), or lower-floor doors/windows — internal columns and all openings always come from the upper floor's own plan, and extended exterior columns are checked for `>= 0.90 ft` jamb clearance against the upper floor's own openings (e.g., `GF-COL-12` vs `L2-WN-08` Study south window = `0.36 ft` flagged!).
