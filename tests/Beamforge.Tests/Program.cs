@@ -44,6 +44,10 @@ if (args.Length > 0 && args[0] == "--train-corpus")
 {
     return RunTrainCorpusCli(rootDir);
 }
+if (args.Length > 0 && args[0] == "--orchestrator-proof")
+{
+    return await RunLiveOrchestratorProofAsync(rootDir);
+}
 var tests = new List<(string Name, Func<Task> Body)>
 {
     ("01. Contracts, Configs, Icons, and Sample Fixture Integrity", () => TestContractsAndAssetsAsync(rootDir)),
@@ -73,7 +77,9 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("25. Synthetic Benchmark Harness, Selector Answer Export & Active-Learning Queue", () => TestSyntheticBenchAndActiveLearningAsync(rootDir)),
     ("26. Multi-Project Synthetic Suite, Corpus JSONL Export & Local Decision Model Training", () => TestMultiProjectTrainingAndEvalAsync(rootDir)),
     ("27. Level 2 Auto-Align Origin, Vertical Load Path & Think-Before-Execute Gate", () => TestLevel2AlignmentAndThinkGateAsync(rootDir)),
-    ("28. Extend ONLY Exterior L1 Columns Upward (Skip Internal Pier/Canopy & Keep L2 Openings)", () => TestExtendExteriorColumnsRuleAsync(rootDir))
+    ("28. Extend ONLY Exterior L1 Columns Upward (Skip Internal Pier/Canopy & Keep L2 Openings)", () => TestExtendExteriorColumnsRuleAsync(rootDir)),
+    ("29. Online 3-Model AI Orchestrator: .env.local, Free Guardrail, Majority-3, Substitution, Cache & Laya Tie-Only", () => TestAiOrchestratorTeamAsync(rootDir)),
+    ("30. Grid & Level Guidelines Spreadsheet Export (Rules-Only Template, Metric/Imperial & Upper Zero Footings)", () => TestGridLevelGuidelinesExportAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -2227,7 +2233,9 @@ static async Task TestLearningLoopAndProviderMatrixAsync(string root)
             var node = JsonNode.Parse(body)!;
             Assert(node["activeProvider"]?.GetValue<string>() == "gemini", "Default activeProvider must be gemini");
             var providers = node["providers"] as JsonArray;
-            Assert(providers is not null && providers.Count == 6, "Expected 6 providers in matrix");
+            Assert(providers is not null && providers.Count == 8, "Expected 8 providers in matrix (gemini, zai, groq, openrouter, cloudflare, sambanova, ollama, muse)");
+            var blocked = node["blockedProviders"] as JsonArray;
+            Assert(blocked is not null && blocked.Count == 3, "Expected 3 blocked dead/trial providers (cerebras, mistral, github)");
             var muse = providers!.OfType<JsonObject>().First(p => p["name"]?.GetValue<string>() == "muse");
             Assert(muse["dormant"]?.GetValue<bool>() == true, "Muse must be reported dormant when AI_PROVIDER=gemini");
         }
@@ -3025,6 +3033,253 @@ static Task TestBugFixRegressionsAsync(string root)
     }
 
     return Task.CompletedTask;
+}
+
+static async Task TestAiOrchestratorTeamAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), "bf_orch_" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        // 1. .env.local overrides .env cleanly
+        var envPath = Path.Combine(tmp, ".env");
+        var localEnvPath = Path.Combine(tmp, ".env.local");
+        File.WriteAllText(envPath,
+            $"BEAMFORGE_DATA_DIR={tmp}\nAI_PROVIDER=gemini\nAI_VOTE_PROVIDERS=gemini,zai,groq\n" +
+            $"AI_SUBSTITUTE_CHAIN=openrouter,cloudflare,sambanova\nLAYA_ONLY_ON_TIE=true\n" +
+            $"LAYA_PROBABILITY_THRESHOLD=0.75\nAI_CLASSIFY_CACHE_ENABLED=true\n" +
+            $"GROQ_MODEL=old-model\nBEAMFORGE_BRIDGE_TOKEN=orch-tok\n");
+        File.WriteAllText(localEnvPath, "GROQ_MODEL=qwen/qwen3.8-27b\nZAI_MAX_CONCURRENT=1\nAI_DAILY_BUDGET_GEMINI=20\n");
+
+        var env = new EnvConfig(root, envPath);
+        if (env.GroqModel != "qwen/qwen3.8-27b") throw new InvalidOperationException($"Expected .env.local override GROQ_MODEL, got '{env.GroqModel}'");
+        if (!env.LayaOnlyOnTie) throw new InvalidOperationException("Expected LAYA_ONLY_ON_TIE=true");
+        if (env.GetDailyBudget("gemini") != 20) throw new InvalidOperationException("Expected AI_DAILY_BUDGET_GEMINI=20");
+
+        // 2. Dead/trial providers blocked by free-only rule
+        foreach (var blocked in new[] { "cerebras", "mistral", "github" })
+        {
+            if (!ProviderCapabilityRegistry.IsBlockedByFreeOnlyRule(blocked, out _))
+                throw new InvalidOperationException($"Expected '{blocked}' to be blocked by free-only guardrail.");
+            bool threw = false;
+            try { AiProviderFactory.CreateByName(blocked, env); }
+            catch (InvalidOperationException) { threw = true; }
+            if (!threw) throw new InvalidOperationException($"AiProviderFactory.CreateByName('{blocked}') must throw when AI_ALLOW_NON_FREE_PROVIDERS=false");
+        }
+
+        // 3. Majority-3 voting + 429 substitution (groq -> openrouter) + Laya tie-only relief + cache hit
+        var pb = new PixelBounds(0, 0, 10, 10);
+        var cv = new CandidatePlanGeometry(
+            FloorName: "Ground Floor", ImageWidthPx: 709, ImageHeightPx: 1050,
+            OriginXPx: 14, OriginYPx: 164, PixelsPerFoot: 16.5,
+            Walls:
+            [
+                new("CW-01", "H", new(0, 0), new(20, 0), 21.0, 15.0, "external", 0.98, pb, 0.95, "solid gray"),
+                new("CW-02", "V", new(10, 0), new(10, 12), 10.5, 7.5, "internal", 0.92, pb, 0.85, "thin gray")
+            ],
+            Columns: [],
+            Openings:
+            [
+                new("CO-01", "window", "CW-01", new(5, 0), 48.0, 0.95, pb, false, "blue glazing"),
+                new("CO-02", "door", "CW-02", new(10, 6), 30.0, 0.90, pb, true, "swing arc")
+            ],
+            Stairs: [], OcrTokens: [], Diagnostics: []);
+
+        var callLog = new List<string>();
+        var layaHandler = new ScriptedGeminiHandler();
+        layaHandler.Enqueue(HttpStatusCode.ServiceUnavailable, "offline");
+        var mockLaya = new LayaDecisionGate("http://127.0.0.1:9999", 0.75, new HttpClient(layaHandler));
+
+        var team = new AiOrchestratorTeam(env, laya: mockLaya, customClassifier: (provider, _, _, _, _, _, _) =>
+        {
+            lock (callLog) callLog.Add(provider);
+            if (provider == "groq")
+                throw new HttpRequestException("groq quota/rate limit HTTP 429");
+            if (provider == "gemini")
+                return Task.FromResult(new SemanticClassificationResult(
+                    "gemini", "gemini-3-flash-preview", "rc", [],
+                    [new("CW-01", "external", "W1", true, 0.95, ""), new("CW-02", "internal", "W2", false, 0.90, ""), new("GHOST-W99", "external", "W1", true, 0.99, "hallucinated")],
+                    [new("CO-01", "WIN1", "", 0.92, ""), new("CO-02", "D2", "", 0.85, ""), new("GHOST-O99", "D1", "", 0.99, "hallucinated")], [], [], []));
+            if (provider == "zai")
+                return Task.FromResult(new SemanticClassificationResult(
+                    "zai", "glm-4.6v-flash", "rc", [],
+                    [new("CW-01", "external", "W1", true, 0.90, ""), new("CW-02", "internal", "W2", false, 0.88, "")],
+                    [new("CO-01", "WIN1", "", 0.85, ""), new("CO-02", "D3", "", 0.80, "")], [], [], []));
+            if (provider == "openrouter")
+                return Task.FromResult(new SemanticClassificationResult(
+                    "openrouter", "nemotron:free", "rc", [],
+                    [new("CW-01", "external", "W1", true, 0.88, ""), new("CW-02", "internal", "W2", false, 0.84, "")],
+                    [new("CO-01", "WIN2", "", 0.80, ""), new("CO-02", "D1", "", 0.78, "")], [], [], []));
+            throw new InvalidOperationException("Unexpected provider " + provider);
+        });
+
+        var report1 = await team.ClassifyWithTeamAsync([1, 2, 3, 4], "image/jpeg", cv, "Ground Floor", new JsonObject());
+        if (report1.CacheHit) throw new InvalidOperationException("First call must not be a cache hit.");
+        if (!callLog.Contains("openrouter")) throw new InvalidOperationException("Expected 429 on groq to substitute openrouter.");
+        if (report1.SettledWalls.Count != 2) throw new InvalidOperationException($"Expected 2 settled walls, got {report1.SettledWalls.Count}");
+        if (report1.LayaCallsSavedByMajority != 3) throw new InvalidOperationException($"Expected 3 Laya calls saved (CW-01, CW-02, CO-01), got {report1.LayaCallsSavedByMajority}");
+        if (report1.LayaCallsMade != 1) throw new InvalidOperationException($"Expected exactly 1 Laya call on CO-02 tie, got {report1.LayaCallsMade}");
+        if (report1.SelectorItems.Count != 1 || report1.SelectorItems[0].ElementId != "CO-02")
+            throw new InvalidOperationException("Expected 3-way tie CO-02 to emit SelectorPromptItem when Laya is offline.");
+        if ((report1.HallucinatedIdsDropped?.Count ?? 0) != 2)
+            throw new InvalidOperationException($"Expected 2 hallucinated IDs dropped (GHOST-W99, GHOST-O99), got {report1.HallucinatedIdsDropped?.Count ?? 0}");
+        if (string.IsNullOrWhiteSpace(report1.ReportPath) || !File.Exists(report1.ReportPath))
+            throw new InvalidOperationException("Expected per-run vote-report JSON written to disk.");
+        var cw1Prov = report1.Provenance.First(p => p.ElementId == "CW-01");
+        if (cw1Prov.Margin < 2 || string.IsNullOrWhiteSpace(cw1Prov.WinningProvider) || cw1Prov.CacheHit)
+            throw new InvalidOperationException("Expected rich provenance (margin, winningProvider, cacheHit=false).");
+
+        int beforeCacheCalls = callLog.Count;
+        var report2 = await team.ClassifyWithTeamAsync([1, 2, 3, 4], "image/jpeg", cv, "Ground Floor", new JsonObject());
+        if (!report2.CacheHit || callLog.Count != beforeCacheCalls)
+            throw new InvalidOperationException("Repeat identical call must hit classification cache with 0 provider calls.");
+        if (!report2.Provenance.All(p => p.CacheHit))
+            throw new InvalidOperationException("Cached report provenance must flag CacheHit=true.");
+
+        // 4. Verify OpenRouter ZDR 404 is detected & session-disabled immediately (no retry loop!)
+        var zdrHandler = new ScriptedGeminiHandler();
+        zdrHandler.Enqueue(HttpStatusCode.NotFound, "{\"error\":{\"message\":\"0 endpoints available matching your guardrail restrictions: ZDR violation\"}}");
+        var orZdr = new OpenAiCompatibleFreeProvider(env, "openrouter", "https://openrouter.ai/api/v1", "google/gemma-4-26b-a4b-it:free", "dummy-key", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", true, true, new HttpClient(zdrHandler));
+        var zdrErr = "";
+        try { await orZdr.ClassifyCandidatesAsync([1, 2, 3, 4], "image/jpeg", cv, "Ground Floor", new JsonObject(), CancellationToken.None); }
+        catch (Exception ex) { zdrErr = ex.Message; }
+        if (!zdrErr.Contains("ZDR", StringComparison.OrdinalIgnoreCase) || zdrErr.Contains("Settings -> Privacy") == false || zdrHandler.Calls.Count != 1)
+            throw new InvalidOperationException($"Expected single non-retried ZDR 404 error with Settings->Privacy hint; calls={zdrHandler.Calls.Count}, err={zdrErr}");
+
+        // 5. Verify empty reply from Z.ai = schema-void (triggers substitution, no silent accept!)
+        var emptyHandler = new ScriptedGeminiHandler();
+        emptyHandler.Enqueue(HttpStatusCode.OK, "{\"choices\":[{\"message\":{\"content\":\"\"}}]}");
+        var zaiEmpty = new OpenAiCompatibleFreeProvider(env, "zai", "https://api.z.ai/api/paas/v4", "glm-4.6v-flash", "dummy-key", "ZAI_API_KEY", "ZAI_MODEL", true, false, new HttpClient(emptyHandler));
+        var emptyErr = "";
+        try { await zaiEmpty.ClassifyCandidatesAsync([1, 2, 3, 4], "image/jpeg", cv, "Ground Floor", new JsonObject(), CancellationToken.None); }
+        catch (Exception ex) { emptyErr = ex.Message; }
+        if (!emptyErr.Contains("schema-void", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Expected empty reply to throw schema-void, got: {emptyErr}");
+
+        var plan = team.BuildPlanSummary();
+        if (!plan.OnlineOnlyDefault || !plan.LayaOnlyOnTie)
+            throw new InvalidOperationException("Expected online-only default & LayaOnlyOnTie=true.");
+
+        Console.WriteLine($"    [Orchestrator] savedLaya={report1.LayaCallsSavedByMajority} tieLaya={report1.LayaCallsMade} selectors={report1.SelectorItems.Count} droppedHalluc={report1.HallucinatedIdsDropped?.Count} zdrNoRetry=1 emptyVoid=True cacheHit={report2.CacheHit}");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static Task TestGridLevelGuidelinesExportAsync(string root)
+{
+    var gDir = Path.Combine(root, "docs", "guidelines");
+    var gtPath = Path.Combine(gDir, "grids-guideline-template.csv");
+    var ltPath = Path.Combine(gDir, "levels-guideline-template.csv");
+    var rmPath = Path.Combine(gDir, "grid-and-level-rules.md");
+    if (!File.Exists(gtPath) || !File.Exists(ltPath) || !File.Exists(rmPath))
+        throw new InvalidOperationException("Missing docs/guidelines template files.");
+    var gtText = File.ReadAllText(gtPath);
+    if (!gtText.Contains("Axis,LabelSequence,HostRule") || gtText.Contains("32.64") || gtText.Contains("GF-COL"))
+        throw new InvalidOperationException("Grid template must be rules-only with no project-specific coordinates.");
+
+    var grids = new List<GridLine>
+    {
+        new("GRD-A", "A", "X", 0.0, 1.0, "West wall"),
+        new("GRD-B", "B", "X", 10.0, 1.0, "Interior line"),
+        new("GRD-1", "1", "Y", 0.0, 1.0, "North wall")
+    };
+    var floors = new List<FloorRecord>
+    {
+        new() { Id = "f1", ProjectId = "p1", Name = "Ground Floor", LevelElevationFt = 0.0, FloorHeightFt = 10.0, SortOrder = 0 },
+        new() { Id = "f2", ProjectId = "p1", Name = "Level 2", LevelElevationFt = 10.0, FloorHeightFt = 10.0, SortOrder = 1 }
+    };
+    var tmp = Path.Combine(Path.GetTempPath(), "bf_gl_" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        var bundle = GridLevelGuidelineExporter.BuildProjectExport("Unit Test House", grids, floors, 5.0, 12.0, -4.0);
+        bundle = GridLevelGuidelineExporter.WriteExportFiles(bundle, tmp);
+
+        if (!File.Exists(bundle.GridsCsvPath!) || !File.Exists(bundle.LevelsCsvPath!) || !File.Exists(bundle.GuidelinesPath!))
+            throw new InvalidOperationException("Expected exported CSV + guidelines files on disk.");
+        var bGrid = bundle.Grids.First(g => g.Label == "B");
+        if (Math.Abs(bGrid.PositionMm - 3048.0) > 0.5 || Math.Abs((bGrid.BayFromPrevFt ?? 0) - 10.0) > 1e-4)
+            throw new InvalidOperationException($"Unexpected Grid B conversion: {bGrid.PositionMm} mm, bay={bGrid.BayFromPrevFt}");
+        var gf = bundle.Levels.First(l => l.Role == "ground");
+        var l2 = bundle.Levels.First(l => l.Role == "upper");
+        if (!gf.FootingsAllowed || l2.FootingsAllowed)
+            throw new InvalidOperationException("Ground must allow footings and upper floor must forbid footings.");
+        if (Math.Abs(gf.BeamTopOffsetFt - (-0.4167)) > 1e-3 || Math.Abs(gf.WallTopOffsetFt - (-1.4167)) > 1e-3)
+            throw new InvalidOperationException($"Unexpected vertical stack offsets: beam={gf.BeamTopOffsetFt}, wall={gf.WallTopOffsetFt}");
+        if (bundle.GuidelinesMarkdown.Contains("3048"))
+            throw new InvalidOperationException("Guidelines markdown must keep rules only (no raw project coordinates).");
+        Console.WriteLine($"    [Guidelines] grids={bundle.Grids.Count} levels={bundle.Levels.Count} beamOff={gf.BeamTopOffsetFt} wallOff={gf.WallTopOffsetFt}");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    return Task.CompletedTask;
+}
+
+static async Task<int> RunLiveOrchestratorProofAsync(string root)
+{
+    var env = new EnvConfig(root);
+    var team = new AiOrchestratorTeam(env);
+    var defaults = (File.Exists(env.DefaultParametersPath) ? JsonNode.Parse(File.ReadAllText(env.DefaultParametersPath)) as JsonObject : null) ?? new JsonObject();
+    var scriptPath = Path.Combine(root, "scripts", "plan_pixels_ocr.ps1");
+
+    Console.WriteLine("=== LIVE 5-AGENT ORCHESTRATOR DUAL-FIXTURE PROOF (keys redacted) ===");
+    Console.WriteLine($"Mode={env.AiOrchestratorMode} Vote={string.Join(",", env.AiVoteProviders)} Sub={string.Join(",", env.AiSubstituteChain)} LayaTieOnly={env.LayaOnlyOnTie} LayaThreshold={env.LayaProbabilityThreshold}");
+    Console.WriteLine($"GeminiModel={env.GeminiModel} (budget={env.GetDailyBudget("gemini")}) ZaiModel={env.ZaiModel} (conc={env.ZaiMaxConcurrent}) GroqModel={env.GroqModel} (budget={env.GetDailyBudget("groq")}) OpenRouter={env.OpenRouterModel}");
+    if (env.GeminiModel.Contains("flash-lite", StringComparison.OrdinalIgnoreCase))
+        Console.WriteLine("WARN: GEMINI_MODEL is Flash-Lite! Update your .env to: GEMINI_MODEL=gemini-3-flash-preview and AI_DAILY_BUDGET_GEMINI=20");
+
+    var cases = new[]
+    {
+        (Label: "Ground Floor", Img: "ground-floor-plan.jpg", Ox: 14.0, Oy: 164.0, Ppf: 16.5),
+        (Label: "Level 2", Img: "level-2-plan.jpg", Ox: 54.0, Oy: 129.5, Ppf: 16.5)
+    };
+
+    foreach (var tc in cases)
+    {
+        var imgPath = Path.Combine(root, "tests", "fixtures", tc.Img);
+        var bytes = await File.ReadAllBytesAsync(imgPath);
+        var tmp = Path.Combine(Path.GetTempPath(), "bf_proof_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var outPix = Path.Combine(tmp, "p.bfpx");
+            var outOcr = Path.Combine(tmp, "o.json");
+            var psi = new System.Diagnostics.ProcessStartInfo("powershell",
+                $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -ImagePath \"{imgPath}\" -OutPixels \"{outPix}\" -OutOcrJson \"{outOcr}\"")
+            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            using var proc = System.Diagnostics.Process.Start(psi)!;
+            proc.WaitForExit(30000);
+            var rgb = RgbImage.LoadBfpx(outPix);
+            var tf = new PlanTransform(tc.Ppf, new Point2D(tc.Ox, tc.Oy), new ImageBoundsPx(rgb.Width, rgb.Height));
+            var cv = DeterministicPlanDetector.Detect(rgb, tf, tc.Label);
+            var wins = cv.Openings.Count(o => o.Kind == "window");
+            var doors = cv.Openings.Count(o => o.Kind == "door");
+            Console.WriteLine($"\n--- {tc.Label} ({tc.Img}) CV: walls={cv.Walls.Count} cols={cv.Columns.Count} wins={wins} doors={doors} ops={cv.Openings.Count} ---");
+
+            var r1 = await team.ClassifyWithTeamAsync(bytes, "image/jpeg", cv, tc.Label, defaults);
+            Console.WriteLine($"  RUN 1: cacheHit={r1.CacheHit} latencyMs={r1.TotalLatencyMs} agreement={r1.AgreementRate:P0} settled={r1.SettledWalls.Count}W/{r1.SettledOpenings.Count}O layaSaved={r1.LayaCallsSavedByMajority} layaCalls={r1.LayaCallsMade} selectors={r1.SelectorItems.Count} hallucDropped={r1.HallucinatedIdsDropped?.Count ?? 0}");
+            foreach (var ev in r1.SlotEvents)
+                Console.WriteLine($"    slot={ev.SlotProvider} -> actual={ev.ActualProvider} status={ev.Status} {ev.LatencyMs}ms | {ev.Reason}");
+            foreach (var pr in r1.ProviderResults)
+                Console.WriteLine($"    voter={pr.Provider} model={pr.Model} walls={pr.Walls.Count} ops={pr.Openings.Count}");
+            Console.WriteLine($"    reportPath={r1.ReportPath}");
+
+            var beforeCalls = team.Usage.SnapshotToday().Sum(u => u.Requests);
+            var r2 = await team.ClassifyWithTeamAsync(bytes, "image/jpeg", cv, tc.Label, defaults);
+            var afterCalls = team.Usage.SnapshotToday().Sum(u => u.Requests);
+            Console.WriteLine($"  RUN 2 (CACHE): cacheHit={r2.CacheHit} latencyMs={r2.TotalLatencyMs} newApiCalls={afterCalls - beforeCalls}");
+        }
+        finally { try { Directory.Delete(tmp, true); } catch { } }
+    }
+
+    Console.WriteLine("\n--- DAILY USAGE SNAPSHOT (UTC) ---");
+    foreach (var u in team.Usage.SnapshotToday())
+        Console.WriteLine($"  {u.Provider}: req={u.Requests} ok={u.Successes} 429={u.RateLimited429} void={u.SchemaVoids} err={u.Errors} avgMs={(u.Requests > 0 ? u.TotalLatencyMs / u.Requests : 0)}");
+    return 0;
 }
 
 sealed class MockGeminiClient(string expectedJson) : IGeminiClient

@@ -273,3 +273,73 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - Created repo-root `guide.md` documenting exact Level 0 / Level 1 calibrated specs, beam/slab stacking math, 4-step pyRevit workflow, and overlay verification checklist.
   - Kept `tests/fixtures/ground-floor-plan.expected.json` untouched (`GF-WL-I03` noted honestly in `guide.md` as low kitchen counter return retained for Test 14 parity).
 - **Rule added:** Always render and visually inspect a coordinate-gridded overlay PNG against the source image before approving or updating wall/door coordinates — never eyeball or assume room partitions.
+
+## 21. Online 3-Model AI Orchestrator Team & Mega-Pack Integration (2026-12-20)
+- **Research findings applied (online-only laptop correction):**
+  - Best free second opinion beside Gemini Flash is **Z.ai `glm-4.6v-flash`** (`https://api.z.ai/api/paas/v4`, $0 permanently, ~1 concurrent, payloads `<8K` tokens, JSON mode + max 1 repair).
+  - Fast third opinion/tie-breaker: **Groq `qwen/qwen3.8-27b`** (Dec 2026 cap cut to 10 RPM / 100 RPD / 8K TPM / 200K TPD — stale `qwen-2.5-vl-72b-instruct` replaced).
+  - **OpenRouter `:free` (`auto-free-vision-structured`)** picks live free+vision+structured models from `GET /models` (20 RPM / 50 RPD shared) as substitute; **Cloudflare Workers AI** & **SambaNova** wired as optional overflow.
+  - **No local Ollama vision model in default voting** (this laptop has Intel Core Ultra 5 226V / Arc 130V iGPU / 16 GB RAM, no RTX GPU).
+  - **Blocked by free-only guardrail:** `cerebras` (card trial), `mistral` (free API withdrawn Dec 2026), `github` (retired); `muse` stays dormant.
+- **Built (`src/Beamforge.Core/AI/AiOrchestrator.cs`, `FreeAiProviders.cs`, `AiProviders.cs`, `EnvConfig.cs`, `BeamforgeServer.cs`):**
+  - Layered `.env.local` precedence over `.env` and `.env.example`; safely updated `.env.example`, `.env.local`, and local `.env` (45 missing keys appended, 0 existing values changed, 0 secrets printed).
+  - Added `ProviderCapabilityRegistry`, `ProviderUsageTracker` (persisted UTC daily budgets), `OpenRouterCataloguePicker`, `AiOrchestratorTeam` (majority-3 voting, per-provider `SemaphoreSlim`, 429/401/404 substitution + session-disable, input-hash cache protecting Gemini ~20 RPD, `LAYA_ONLY_ON_TIE=true`), max-1 JSON repair in `OpenAiCompatibleFreeProvider.ClassifyCandidatesAsync()`, and `/api/ai/usage` + `/api/ai/orchestrate/plan`.
+- **Rule added:** Never hard-code stale free-tier model IDs or depend on one free cloud provider; route via `AiOrchestratorTeam` with budget tracking, input-hash caching, privacy labels, and `LAYA_ONLY_ON_TIE=true`.
+
+## 22. Live Online Provider Verification, MCP v2, Sample Input Study & Visual Orbit Critique (2026-12-20)
+- **Live vision probe results (using `.env` + `.env.local`, zero secrets logged):**
+  - **`GEMINI` (`gemini-3.5-flash-lite`):** **LIVE_OK (`3,724 ms`)** — returned `OK`.
+  - **`GROQ` (`qwen/qwen3.8-27b`):** **LIVE_OK (`574 ms`)** — **rejected `1×1` PNG with HTTP `400`**, passed cleanly with **`32×32` PNG**! Fixed `ProbePngDataUrl` in `FreeAiProviders.cs` (`1×1 → 32×32`, `max_tokens: 16 → 64`) so `VerifyModelAsync()` never falsely fails Groq or truncates reasoning models.
+  - **`Z.ai` (`glm-4.6v-flash`):** **LIVE_OK (`3,578 ms`)** on `32×32` PNG (earlier `HTTP 429` code `1305` = transient overload — validates why retry + substitution is mandatory; `max_tokens=16` yielded empty reply due to reasoning tokens).
+  - **`OPENROUTER` (`:free` vision):** Key valid & live `/models` shows `nvidia/nemotron-3.5-super-vl:free`, `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free`, **but account privacy has strict Zero Data Retention (`ZDR`) enabled**, returning HTTP `404` on all `:free` routes until the user relaxes ZDR in OpenRouter Settings → Privacy.
+- **Merged operating workflow rules (Ikio 4-step UI + Dada structural study, in clean structured form):**
+  1. **Locked 4-step flow:** (1) `Upload & Analyze Plan`, (2) `Align Origin / Extend Columns`, (3) `Approve Overlay` (never merged with Analyze or Build), (4) `Think & Build in Revit`. Localhost stays settings/history/lessons/repair only — no Build button.
+  2. **Phase 1 structural scope & naming:** `W1`/`W2` are **walls** (`WIN1`/`WIN2`/`WIN3` are windows — map input study `W1/W2` window tags cleanly). Default targets: unique sized types, never share one `FamilySymbol` across two thicknesses/sizes, `WIN` sill & `D` height verified against host wall height, upper floors have **zero footings**, exterior columns extend upward aligned (`>= 0.90 ft` jamb clearance).
+  3. **Input study before modelling (training only, never copy elements):** Read all PDF sheets first, detect metric (`mm`) vs US Imperial (`ft-in`), verify grids & levels across **both** Plans and Sections (`docs/context/sample-input-study.md` captures all 16 sheets of the external sample PDF, incl. split-level Living drop `-550 mm` and double-span `E–F 6000 mm` bay). Keep roofs/finishes/planting schedules in the catalogue only until Phase 2.
+  4. **Human-gated visual automation & orbit critique loop:** Built `revit/Beamforge.extension/lib/beamforge/visual_review.py` (IronPython 2.7 safe, exports `NE/SE/SW/NW/Top` 3D orbit PNGs) and `scripts/capture-and-review.ps1` (window screenshot, explicit **Approve & Build** popup prompt — never auto-bypasses destructive confirmations, plus online vision critique logging to `%LOCALAPPDATA%\Beamforge\training\visual-critique.jsonl`).
+  5. **MCP v2 connected (zero keys in config):** Upgraded `mcp_server/beamforge_mcp.py` (`9` tools incl. `beamforge_ai_providers`, `beamforge_ai_usage`, `beamforge_orchestrate_plan`, `beamforge_take_screenshot`, `beamforge_list_lessons`) and configured user MCP config with non-secret orchestrator flags only.
+  6. **Grid-referenced user check gate:** On every floor check, users can flag wrong items by grid intersection (e.g., `2 × B`) and patch parameters via confirmed JSON patch — never AI-generated code.
+- **Rules added:**
+  1. Always use a real `>= 32×32` PNG and `max_tokens >= 64` for live vision `VerifyModelAsync()` probes.
+  2. Always run a multi-angle visual critique (`NE/SE/SW/NW/Top`) after building in Revit and log findings to `visual-critique.jsonl` / `lessons-learned.md`.
+  3. Never store API keys inside `mcp_config.json`; keep all secrets in gitignored `.env` / `.env.local` and expose boolean status flags only.
+
+## 23. Multi-Sheet Sample PDF High-Res Audit & Live Vision Critique Lessons (2026-12-20)
+- **Source studied (training/study only, zero elements copied, zero personal paths committed):** All 16 sheets of the external sample house PDF (`docs/context/sample-input-study.md`), with high-resolution audits on `Pages 6, 7` (`A102` Plans), `Page 15` (`A104` Building Section & Details `3–6`), and `Page 16` (`A105` Stair Section & Detail `4`).
+- **Live AI vision critiques executed via `scripts/capture-and-review.ps1 -Mode critique` (appended to `%LOCALAPPDATA%\Beamforge\training\visual-critique.jsonl`):**
+  - **Groq `qwen/qwen3.8-27b` on Page 6 (L1):** Caught `Grid 4` non-junction & Kitchen→Hall transition, **but** misread the diagonal **roof overhang** as a disconnected wall and swapped door IDs (`103`/`104`).
+  - **Groq `qwen/qwen3.8-27b` on Page 7 (L2):** Caught the `Walking bridge` & cantilevered `West Deck`, **but** falsely claimed `Linen` (`208A/208B`) was open to `Bath 205` (high-res sheet shows a solid wall between them).
+  - **Gemini `gemini-3.5-flash-lite` on Page 6 (L1):** Caught the Kitchen→Outdoor Dining transition check, **but** hallucinated grid label `C-5 / D-5` (Living east wall actually sits on `Grid 7`).
+- **Empirical accuracy lesson:** Without locked CV element IDs and pixel coordinates, **both** fast cloud vision models produced **~50% false-positive or mis-indexed grid references** on raw architectural PDFs. Vision critique is a **human-reviewed QA advisor**, never an autonomous geometry editor.
+- **Concrete structural & CV rules added from real PDF sheets:**
+  1. **Mask saturated color fills before poché CV:** Room Legend fills (green/blue/purple/magenta/cyan on `A102`) break naive luminance wall detectors — strip high-chroma pixels before extracting gray/black wall bands.
+  2. **Preserve metric→imperial unit checks & cross-sheet datum verification:** Real multi-sheet PDFs use `mm` (`1–7` @ `3000`, `E–F` @ `6000`, `Foundation -800`, `Living -550`, `Ceiling 2700`, `Level 2 3000`, `Roof 6000`) — verify every grid & level across **both** Plans and Sections before calibrating.
+  3. **Support split-level slabs explicitly:** Do not assume every ground-floor slab shares `elevation = 0` (`Living Rm` drops `-550 mm / -1'-9⅝"` below `Level 1`).
+  4. **Never promote curtain-wall mullions, diagonal glazing, decks, or bridges to Phase 1 walls:** Keep `<46>` diagonal X-mullions, `Outdoor Dining`, `Observation Deck`, and `Walking bridge` out of enclosed `W1/W2` wall loops.
+  5. **Confirm `300 mm` floor–wall band matches Beamforge's flush stack:** Detail 5 (`Ceiling 2700 → Level 2 3000`) directly validates Beamforge's rule (`wall top -> beam soffit -> slab bottom -> upper level top`).
+  6. **Track landing stairs as a real gap:** Sheet `A105` uses a two-flight landing stair (`~17 × 176 mm`); straight-run-only `StairsRun.CreateStraightRun` must be upgraded with `StairsLanding` for U-turn/L-shaped stairs in a future build phase.
+  7. **Continuous post-build learning loop:** Every PDF study & Revit build critique must be appended to `%LOCALAPPDATA%\Beamforge\training\visual-critique.jsonl` and summarized with **verified vs. false-positive findings** in `lessons-learned.md`.
+
+## 24. Reusable Gridlines & Levels Guidelines Spreadsheet (Rules Only, 2026-12-20)
+- **Built project-agnostic rulebook & templates (`docs/guidelines/`):**
+  - `grids-guideline-template.csv` — column-hosting axis rules, snap/cluster tolerances (`0.75 ft` / `2.20 ft`), bubble extensions (`5.0 ft`), cross-sheet verification (no project coordinates).
+  - `levels-guideline-template.csv` — role rules (`foundation`, `split_ground`, `ground`, `ceiling`, `upper`, `roof`), vertical stack formulas (`beamTopOffsetFt = -slabIn/12`, `wallTopOffsetFt = -(slabIn+beamDepthIn)/12`), `FootingsAllowed` flags.
+  - `grid-and-level-rules.md` — reusable workflow rules ensuring every project stays unique and never copies another project's coordinates.
+- **Built exporter & API (`src/Beamforge.Core/Geometry/GridLevelGuidelineExporter.cs`, `BeamforgeServer.cs`):**
+  - `GET /api/guidelines/template` returns the rules-only template CSVs + markdown.
+  - `GET /api/projects/{projectId}/grids-levels/export` exports Excel-ready `<project>-grids.csv`, `<project>-levels.csv` (imperial + metric `mm`), and a rules-only `<project>-guidelines.md` under `%LOCALAPPDATA%\Beamforge\guidelines\`.
+- **Rule added:** Always export project grids/levels as spreadsheets for audit & Excel review, and promote **only generalizable rules** (never raw coordinates) into `docs/guidelines/` so every future project remains completely distinct.
+
+## 25. Live 5-Agent Team Wired Into `/extract`, Groq `413` Compact Prompt, Z.ai Thinking-Off & Wall-Vote Canonicalization (2026-12-20)
+- **Wired live production path:** `POST /api/plans/{planId}/extract` now runs `DeterministicPlanDetector` (locked CV IDs, calibration required) -> `AiOrchestratorTeam.ClassifyWithTeamAsync` -> `ApplyTeamReportToLockedGeometry` -> `StructuralLayoutRules` -> `GeometryValidator` (single mock `IGeminiClient` bypass kept strictly for unit-test spies).
+- **3 real bugs caught and fixed by live dual-fixture proof (`--orchestrator-proof`):**
+  1. **Groq `HTTP 413 Request too large` (`8K TPM`):** Fixed with `SemanticClassificationLayer.BuildCompactPrompt()` (omits verbose defaults/evidence) and `json_object` mode for Groq -> **`2/2 OK` in `7.3–8.8 s` (`25W/17O` GF, `29W/17O` L2, `0` hallucinations)**.
+  2. **Z.ai empty `content` (`57 s` wasted on hidden thinking tokens):** Disabled thinking (`"thinking": { "type": "disabled" }`), bumped `max_tokens = 4096`, and treated empty replies explicitly as `schema-void` triggering substitution. (`HTTP 429/1305` transient overload cleanly substituted `openrouter`.)
+  3. **False wall disagreements (`24%` / `15%` -> `86%` / `78%`!):** Groq emitted `W1(wall)` / `W1(W1)` while Gemini emitted `W1(external)`. Canonicalizing `W1 -> W1(external)`, `W2 -> W2(internal)` restored **100% wall agreement** and cut Ground Floor selector rate to **`6/42` (`14.3%`, beating `<15%` target!)**.
+- **OpenRouter ZDR `404` & Laya offline path proven live:** OpenRouter ZDR `404` caught on first call (`2.4 s`), **session-disabled immediately (`0 ms` on L2, zero retry loop)** with exact remediation (`OpenRouter Settings -> Privacy -> relax strict Zero Data Retention`). `LAYA_ONLY_ON_TIE=true` saved **`36` Laya calls per floor (`72` total)**; remaining ties routed to `SelectorPromptItem` + `active-learning-queue.jsonl`.
+- **Cache proven live:** Run 2 returned `cacheHit=True, latencyMs=0, newApiCalls=0` on both fixtures.
+- **Observability shipped:** Per-run `vote-report-*.json` under `%LOCALAPPDATA%\Beamforge\logs\`, enhanced `GET /api/ai/usage` (`avgLatencyMs`, `dailyBudget`, `remainingToday`), `GET /api/ai/vote-reports`, Flash-Lite warning in plan/logs, and compact 5-agent status row (`PASS`/`OFFLINE`/`DISABLED`) in `panel_ui.py`.
+- **Rules added:**
+  1. Always use `BuildCompactPrompt()` for tight-TPM free providers (`groq`, `zai`, `cloudflare`, `sambanova`).
+  2. Always canonicalize semantic vote labels before tallying (`W1 -> W1(external)`, `W2 -> W2(internal)`) so formatting variance never creates false ties.
+  3. Always session-disable OpenRouter on ZDR `404` (no retry loop) and keep `visual-review` strictly advisory.
