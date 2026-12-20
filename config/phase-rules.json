@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "1.0",
+  "scope": "structure-phase-1",
+  "portableBrandNewDevice": true,
+  "unitStandards": ["us-imperial", "imperial", "metric-mm"],
+  "defaults": {
+    "exteriorWallThicknessIn": 10.0,
+    "interiorWallThicknessIn": 5.0,
+    "columnMatchesExteriorWall": true,
+    "floorHeightFt": 10.0,
+    "doorHeadHeightFt": 7.0,
+    "windowSillHeightFt": 4.0,
+    "windowHeightFt": 4.0,
+    "minOpeningJambClearanceFt": 0.90,
+    "minColumnDedupDistFt": 2.80,
+    "parallelSliverBeamDropFt": 2.00,
+    "wetAreaSlabOffsetIn": -5.0,
+    "wetAreaKeywords": ["bath", "bathroom", "toilet", "wc", "washroom", "restroom", "shower"]
+  },
+  "typeCodes": {
+    "W1": "exterior_wall",
+    "W2": "interior_partition",
+    "C1": "structural_column",
+    "B1": "structural_beam",
+    "S1": "floor_slab",
+    "F1": "isolated_footing",
+    "STR": "stair",
+    "WIN1": "window_standard",
+    "D1": "door_exterior",
+    "D2": "door_interior"
+  },
+  "invariants": {
+    "uniqueSizedFamilySymbolNames": true,
+    "neverInventSilentScaleDefaults": true,
+    "requireCalibrationDimensionMatchPx": 2,
+    "upperFloorZeroFootingsElevationFt": 0.1,
+    "extendExteriorColumnsOnly": true,
+    "gridsFromColumnAxesOnly": true,
+    "exteriorWallCoreExteriorFlip": true,
+    "wallsSliceAtColumnFaces": true,
+    "beamsAtUpperLevelZeroOffsets": true,
+    "slabFlushOnBeamTops": true,
+    "requireExplicitConfirmationForMutations": true,
+    "neverExecuteArbitraryAiPython": true,
+    "requireLiveRevitFamiliesForTypeSwap": true
+  },
+  "buildSequence": [
+    "datum_levels_and_grids",
+    "exterior_walls_W1_and_columns_C1",
+    "verify_shell_gate",
+    "foundations_F1_ground_only",
+    "beams_B1",
+    "interior_walls_W2",
+    "openings_D_and_WIN",
+    "floor_slabs_S1_with_wet_offsets",
+    "stair_STR_outside_transaction",
+    "live_readback_compare_by_BF_ID"
+  ],
+  "intakePrecedence": [
+    "learned_user_override",
+    "explicit_filename_keyword",
+    "aia_sheet_code",
+    "explicit_section_title",
+    "elevation_vertical_datum_stack",
+    "schedule_or_site_or_title_sheet",
+    "floor_plan_and_room_legend_ocr",
+    "honest_ambiguous_flag"
+  ],
+  "phase2Deferred": [
+    "furniture_and_casework",
+    "plumbing_fixtures_and_appliances",
+    "curtain_walls_and_roofs",
+    "railings_and_topography",
+    "detailed_schedules_and_sheets"
+  ]
+}
