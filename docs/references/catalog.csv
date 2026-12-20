@@ -1,0 +1,26 @@
+name,url,type,licence,commercial_safe,beamforge_use,priority
+CubiCasa5K,https://github.com/CubiCasa/CubiCasa5k,dataset,CC BY-NC-SA 4.0,no,wall/opening segmentation benchmark,1
+FloorPlanCAD,https://floorplancad.github.io/,dataset,CC BY-NC 4.0 annotations,no,symbol spotting door/window classes,1
+ArchCAD-400K,https://arxiv.org/html/2503.22346v1,dataset,CC BY-NC 4.0 gated,no,structural categories columns beams,1
+CVC-FP,https://dag.cvc.uab.es/dataset/cvc-fp-database-for-structural-floor-plan-analysis/,dataset,CC BY-NC 4.0,no,style robustness test,2
+RPLAN,http://staff.ustc.edu.cn/~fuxm/projects/DeepLayout/index.html,dataset,request only,no,layout reasoning,3
+ResPlan,https://ar5iv.labs.arxiv.org/html/2508.14006,dataset,check repo,check,vector-graph room connectivity,2
+Swiss Dwellings,https://doi.org/10.5281/zenodo.7788422,dataset,CC BY 4.0,yes,geometry pretraining,1
+MSD Modified Swiss Dwellings,https://arxiv.org/abs/2407.10121,dataset,CC BY-SA 4.0,share-alike,load-bearing walls columns,1
+Construction drawing catalogue,https://github.com/AimadLakSD/construction-drawing-datasets,catalogue,see repo,links only,109 sources licences traps,1
+OpenBIM-FloorPlan-AI,https://github.com/Chunling1/OpenBIM-FloorPlan-AI,project,MIT,yes,segmentation mask to IFC annotation loop,1
+BimDown,https://github.com/JouleDown/BimDown,project,MIT,yes,agent-editable BIM format normalized JSON,1
+HarnessBIM,https://github.com/ReverseZoom2151/harnessbim,project,Apache-2.0,yes,text to IFC verification reward,2
+archlux,https://github.com/joeylukoji/archlux,project,Apache-2.0,yes,floor plan repair rules,2
+pyRevit,https://github.com/pyrevitlabs/pyRevit,project,GPL-3.0,yes with GPL duties,Revit shell extension patterns,1
+DynamoRevit,https://github.com/DynamoDS/DynamoRevit,project,Apache,yes,dyn generation reference,2
+RevitSdkSamples,https://github.com/jeremytammik/RevitSdkSamples,project,check repo,check,Revit API create patterns,1
+Awesome-AECO,https://github.com/awesome-aeco/Awesome-AECO,catalogue,check repo,links only,AECO discovery index,2
+Open BIM Suite,https://github.com/OpenAEC-Foundation/open-bim-suite,project,LGPL-3.0,yes with LGPL duties,IFC viewing export MCP,3
+ZoidbergAI.Addin,https://github.com/EverseDevelopment/ZoidbergAI.Addin,project,MIT,yes,in-Revit prompt shell pattern only,3
+Gemini Flash free tier,https://ai.google.dev/gemini-api/docs,model,free tier terms,conditional,default semantic classifier,1
+Groq free tier,https://console.groq.com,model,free tier terms,conditional,second opinion Qwen vision,1
+OpenRouter free models,https://openrouter.ai/models,model,per model,conditional,third opinion vision,2
+Z.ai GLM-4.6V-Flash,https://z.ai,model,listed free,conditional,vision fallback,2
+Ollama Qwen2.5-VL,https://ollama.com/library/qwen2.5vl,model,open weights,yes,offline local vision,1
+Laya,https://huggingface.co/convaiinnovations/laya,model,open,yes,offline decision gate,1
