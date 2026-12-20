@@ -443,6 +443,7 @@ public sealed class FloorRecord
     public double LevelElevationFt { get; set; }
     public double FloorHeightFt { get; set; } = 10.0;
     public double? CeilingHeightFt { get; set; } = 9.0;
+    public double FootingTopOffsetFt { get; set; } = -4.0;
     public int SortOrder { get; set; }
 }
 
@@ -530,6 +531,7 @@ public sealed class BridgeJob
     public double LevelElevationFt { get; set; }
     public double FloorHeightFt { get; set; } = 10.0;
     public double? CeilingHeightFt { get; set; } = 9.0;
+    public double FootingTopOffsetFt { get; set; } = -4.0;
     public string? TemplatePath { get; set; }
     public string? DynPath { get; set; }
     public CadUnderlayInfo? CadUnderlay { get; set; }

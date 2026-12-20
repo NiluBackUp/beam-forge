@@ -531,15 +531,19 @@ public static class DeterministicPlanDetector
         if (droppedUnhostedWin > 0 || droppedUnhostedDoor > 0 || droppedOversizedWin > 0)
             diag.Add($"Dropped openings: unhostedWin={droppedUnhostedWin}, unhostedDoor={droppedUnhostedDoor}, oversizedWin={droppedOversizedWin}");
 
-        // 5b. Generic color-filled thin-line opening detector (OCR window tags / diamond marks + wall door breaks)
+        // 5b. Generic color-filled thin-line opening detector (OCR window tags / diamond marks + collinear door gap bridging)
         if (usedColorThinLine && wallCandidates.Count > 0)
         {
+            var thinDoors = BridgeThinLineDoorGapsAndEmitDoors(wallCandidates, colCandidates, transform, diag);
+            openingCandidates.AddRange(thinDoors);
             var thinOps = DetectThinLineOpenings(image, inkMask, w, h, wallCandidates, colCandidates, rawOcrTokens, transform, opt, diag);
             openingCandidates.AddRange(thinOps);
         }
 
         // 6. Detect stair tread runs (parallel evenly-spaced lines)
-        var stairCandidates = DetectStairRuns(inkMask, grayMask, w, h, transform, opt);
+        var stairCandidates = usedColorThinLine
+            ? DetectThinLineStairRuns(image, w, h, wallCandidates, transform)
+            : DetectStairRuns(inkMask, grayMask, w, h, transform, opt);
 
         diag.Add($"Detected walls={wallCandidates.Count} (ext={wallCandidates.Count(x => x.SuggestedKind == "external")}, int={wallCandidates.Count(x => x.SuggestedKind == "internal")}), cols={colCandidates.Count}, windows={openingCandidates.Count(x => x.Kind == "window")}, doors={openingCandidates.Count(x => x.Kind == "door")}, stairs={stairCandidates.Count}, ocr={ocrTokens.Count}");
 
@@ -1834,6 +1838,7 @@ public static class DeterministicPlanDetector
         int minAdjProbe = Math.Max(4, maxWallPx / 3);
         int maxAdjProbe = Math.Max(14, maxWallPx);
         var keptRaw = new List<RawWallBand>();
+        var nonColorRaw = new List<RawWallBand>();
         foreach (var b in rawCandidates)
         {
             if (b.Length < minRunPx) continue;
@@ -1843,6 +1848,7 @@ public static class DeterministicPlanDetector
             if (maxColor < 0.25)
             {
                 droppedNotAdjacent++;
+                nonColorRaw.Add(b);
                 continue;
             }
             keptRaw.Add(b);
@@ -1854,12 +1860,46 @@ public static class DeterministicPlanDetector
             TrimNonColorOverhangs(b, colorRoomMask, w, h, minAdjProbe, maxAdjProbe);
         }
 
+        // Recover double-line structural closing walls beside uncolored stairwells whose BOTH endpoints align
+        // with already-kept perpendicular walls within 1 stairwell bay (floating decks fail both-end alignment)
+        if (keptRaw.Count > 0 && nonColorRaw.Count > 0)
+        {
+            double envMinX = keptRaw.Where(x => x.IsHorizontal).Select(x => x.Start).DefaultIfEmpty(0).Min();
+            double envMaxX = keptRaw.Where(x => x.IsHorizontal).Select(x => x.End).DefaultIfEmpty(w).Max();
+            double envMinY = keptRaw.Where(x => !x.IsHorizontal).Select(x => x.Start).DefaultIfEmpty(0).Min();
+            double envMaxY = keptRaw.Where(x => !x.IsHorizontal).Select(x => x.End).DefaultIfEmpty(h).Max();
+            foreach (var b in nonColorRaw)
+            {
+                if (b.Length < minRunPx * 1.6) continue;
+                var bx = b.IsHorizontal ? b.Start : b.CenterCoord;
+                var by = b.IsHorizontal ? b.CenterCoord : b.Start;
+                var bx2 = b.IsHorizontal ? b.End : b.CenterCoord;
+                var by2 = b.IsHorizontal ? b.CenterCoord : b.End;
+                // Must sit inside or within one bay of the color-filled building envelope
+                if (bx < envMinX - 18 || bx2 > envMaxX + 260 || by < envMinY - 18 || by2 > envMaxY + 18) continue;
+                bool startTouch = keptRaw.Any(k => k.IsHorizontal != b.IsHorizontal &&
+                    Math.Abs(b.Start - k.CenterCoord) <= 22 &&
+                    b.CenterCoord >= k.Start - 110 &&
+                    b.CenterCoord <= k.End + 110);
+                bool endTouch = keptRaw.Any(k => k.IsHorizontal != b.IsHorizontal &&
+                    Math.Abs(b.End - k.CenterCoord) <= 22 &&
+                    b.CenterCoord >= k.Start - 110 &&
+                    b.CenterCoord <= k.End + 110);
+                if (startTouch && endTouch)
+                {
+                    keptRaw.Add(b);
+                    droppedNotAdjacent = Math.Max(0, droppedNotAdjacent - 1);
+                }
+            }
+        }
+
         walls = MergeCollinearWalls(keptRaw.Where(b => b.Length >= minRunPx).ToList(), w, h);
         foreach (var b in walls)
         {
             var (sideAColor, sideBColor, sideAWhite, sideBWhite) = SampleFlankingSides(
                 colorRoomMask, whiteMask, w, h, b, minAdjProbe, maxAdjProbe);
-            bool isExt = (sideAWhite >= 0.55 && sideBColor >= 0.30) || (sideBWhite >= 0.55 && sideAColor >= 0.30);
+            bool isExt = (sideAWhite >= 0.55 && sideBColor >= 0.30) || (sideBWhite >= 0.55 && sideAColor >= 0.30) ||
+                         (sideAWhite >= 0.55 && sideBWhite >= 0.25 && !b.IsHorizontal && b.Length >= minRunPx * 1.8);
             if (isExt) extSet.Add(b);
         }
 
@@ -2009,6 +2049,157 @@ public static class DeterministicPlanDetector
         return n;
     }
 
+    private static List<CandidateOpening> BridgeThinLineDoorGapsAndEmitDoors(
+        List<CandidateWall> walls,
+        List<CandidateColumn> cols,
+        PlanTransform transform,
+        List<string> diag)
+    {
+        var doors = new List<CandidateOpening>();
+        int drIdx = 1;
+        bool mergedAny = true;
+        while (mergedAny)
+        {
+            mergedAny = false;
+            for (int i = 0; i < walls.Count && !mergedAny; i++)
+            {
+                var a = walls[i];
+                for (int j = i + 1; j < walls.Count; j++)
+                {
+                    var b = walls[j];
+                    if (a.Orientation != b.Orientation || a.SuggestedKind != b.SuggestedKind) continue;
+                    // Only bridge interior W2 partition doorway breaks (never bridge across exterior W1 step-backs/decks)
+                    if (a.SuggestedKind != "internal") continue;
+                    bool isH = a.Orientation == "H";
+                    double perpA = isH ? (a.StartFt.Y + a.EndFt.Y) * 0.5 : (a.StartFt.X + a.EndFt.X) * 0.5;
+                    double perpB = isH ? (b.StartFt.Y + b.EndFt.Y) * 0.5 : (b.StartFt.X + b.EndFt.X) * 0.5;
+                    if (Math.Abs(perpA - perpB) > 0.65) continue;
+
+                    double aLo = isH ? Math.Min(a.StartFt.X, a.EndFt.X) : Math.Min(a.StartFt.Y, a.EndFt.Y);
+                    double aHi = isH ? Math.Max(a.StartFt.X, a.EndFt.X) : Math.Max(a.StartFt.Y, a.EndFt.Y);
+                    double bLo = isH ? Math.Min(b.StartFt.X, b.EndFt.X) : Math.Min(b.StartFt.Y, b.EndFt.Y);
+                    double bHi = isH ? Math.Max(b.StartFt.X, b.EndFt.X) : Math.Max(b.StartFt.Y, b.EndFt.Y);
+                    double gap = Math.Max(bLo - aHi, aLo - bHi);
+                    if (gap < 1.9 || gap > 5.0) continue;
+
+                    double newLo = Math.Min(aLo, bLo);
+                    double newHi = Math.Max(aHi, bHi);
+                    double avgPerp = (perpA + perpB) * 0.5;
+                    double gapMid = aHi < bLo ? (aHi + bLo) * 0.5 : (bHi + aLo) * 0.5;
+                    var doorCenter = isH ? new Point2D(gapMid, avgPerp) : new Point2D(avgPerp, gapMid);
+
+                    // Skip if column blocks the gap midpoint
+                    if (cols.Any(c => Dist(c.CenterFt, doorCenter) < 1.35)) continue;
+
+                    var sFt = isH ? new Point2D(newLo, avgPerp) : new Point2D(avgPerp, newLo);
+                    var eFt = isH ? new Point2D(newHi, avgPerp) : new Point2D(avgPerp, newHi);
+                    var spPx = transform.WorldToImage(sFt.X, sFt.Y);
+                    var epPx = transform.WorldToImage(eFt.X, eFt.Y);
+                    var mpb = new PixelBounds(
+                        (int)Math.Round(Math.Min(spPx.X, epPx.X)), (int)Math.Round(Math.Min(spPx.Y, epPx.Y)),
+                        (int)Math.Round(Math.Max(spPx.X, epPx.X)), (int)Math.Round(Math.Max(spPx.Y, epPx.Y)));
+
+                    walls[i] = a with
+                    {
+                        StartFt = RoundPt(sFt),
+                        EndFt = RoundPt(eFt),
+                        PxBounds = mpb,
+                        PixelEvidence = a.PixelEvidence + $" + bridged {gap:0.0}ft door gap"
+                    };
+                    walls.RemoveAt(j);
+
+                    double widthIn = Math.Clamp(Math.Round(gap * 12.0), 30.0, 42.0);
+                    var dpx = transform.WorldToImage(doorCenter.X, doorCenter.Y);
+                    var dpb = new PixelBounds((int)dpx.X - 6, (int)dpx.Y - 6, (int)dpx.X + 6, (int)dpx.Y + 6);
+                    doors.Add(new CandidateOpening(
+                        $"CV-DR-{drIdx++:00}", "door", walls[i].CandidateId,
+                        RoundPt(doorCenter), widthIn, 0.86, dpb, false,
+                        $"Collinear thin-line door gap={gap:0.00}ft hosted on {walls[i].CandidateId}"));
+                    mergedAny = true;
+                    break;
+                }
+            }
+        }
+        if (doors.Count > 0)
+            diag.Add($"Thin-line door bridging: bridged={doors.Count} door gaps into hosted D2 openings");
+        return doors;
+    }
+
+    private static List<CandidateStair> DetectThinLineStairRuns(
+        RgbImage image, int w, int h, List<CandidateWall> walls, PlanTransform transform)
+    {
+        // Use low-chroma dark ink only so dark teal Hall room fills never mask crisp parallel tread lines
+        var lowChromaInk = new bool[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            int row = y * w;
+            for (int x = 0; x < w; x++)
+            {
+                var (r, g, b) = image.GetPixel(x, y);
+                int maxC = Math.Max(r, Math.Max(g, b));
+                int minC = Math.Min(r, Math.Min(g, b));
+                int lum = (r + g + b) / 3;
+                if (lum <= 145 && (maxC - minC) <= 38)
+                    lowChromaInk[row + x] = true;
+            }
+        }
+
+        double ppf = transform.PixelsPerFoot;
+        int bandW = Math.Clamp((int)Math.Round(ppf * 2.6), 24, 65);
+        var best = (Count: 0, X0: 0, X1: 0, Y0: 0, Y1: 0);
+        // Scan narrow vertical stairwell strips for repeating horizontal parallel stair tread strokes
+        int xMin = (int)(w * 0.15), xMax = (int)(w * 0.88) - bandW;
+        int yMin = (int)(h * 0.15), yMax = (int)(h * 0.78);
+        for (int x0 = xMin; x0 <= xMax; x0 += 8)
+        {
+            var rowHits = new List<int>();
+            for (int y = yMin; y <= yMax; y++)
+            {
+                int hits = 0;
+                for (int x = x0; x < x0 + bandW; x++)
+                    if (lowChromaInk[y * w + x]) hits++;
+                if (hits >= bandW * 0.65)
+                {
+                    if (rowHits.Count == 0 || y - rowHits[^1] >= 7)
+                        rowHits.Add(y);
+                }
+            }
+            if (rowHits.Count >= 4)
+            {
+                int s = 0;
+                for (int k = 1; k <= rowHits.Count; k++)
+                {
+                    bool brk = k == rowHits.Count || (rowHits[k] - rowHits[k - 1] < 9 || rowHits[k] - rowHits[k - 1] > 24);
+                    if (brk)
+                    {
+                        int cnt = k - s;
+                        if (cnt >= 4 && cnt > best.Count)
+                            best = (cnt, x0, x0 + bandW, rowHits[s], rowHits[k - 1]);
+                        s = k;
+                    }
+                }
+            }
+        }
+
+        if (best.Count < 4) return [];
+        double midX = (best.X0 + best.X1) * 0.5;
+        var stFt = transform.ImageToWorld(midX, best.Y0);
+        var endFt = transform.ImageToWorld(midX, best.Y1 + (int)Math.Round(ppf * 2.0));
+        double widthIn = Math.Clamp(Math.Round((bandW / ppf) * 12.0), 34.0, 48.0);
+        return
+        [
+            new CandidateStair(
+                "CV-STR-01",
+                RoundPt(stFt),
+                RoundPt(endFt),
+                widthIn,
+                best.Count,
+                0.86,
+                new PixelBounds(best.X0, best.Y0, best.X1, best.Y1),
+                $"Thin-line stair run {best.Count} treads px=({best.X0}..{best.X1},{best.Y0}..{best.Y1})")
+        ];
+    }
+
     private static List<CandidateOpening> DetectThinLineOpenings(
         RgbImage image,
         bool[] inkMask,
@@ -2081,7 +2272,8 @@ public static class DeterministicPlanDetector
             }
         }
 
-        // (1b) Compact dark-outlined hollow marker blobs outside exterior walls (catches hex/diamond tags missed by OCR)
+        // (1b) Compact dark-outlined hollow marker blobs strictly OUTSIDE the building perimeter (catches hex/diamond tags missed by OCR)
+        var vExtWalls = extWalls.Where(wl => wl.Orientation == "V").ToList();
         var tagComps = ExtractInkComponents(inkMask, w, h, minArea: 28, maxArea: 650);
         foreach (var tb in tagComps)
         {
@@ -2092,6 +2284,15 @@ public static class DeterministicPlanDetector
             double cx = (tb.MinX + tb.MaxX) * 0.5;
             double cy = (tb.MinY + tb.MaxY) * 0.5;
             var ptFt = transform.ImageToWorld(cx + opt.TileOffsetXPx, cy + opt.TileOffsetYPx);
+            // Skip blobs enclosed inside vertical exterior wall bounds at this Y scanline (L-shape / courtyard safe!)
+            var rowWalls = vExtWalls.Where(vw => ptFt.Y >= Math.Min(vw.StartFt.Y, vw.EndFt.Y) - 0.5 && ptFt.Y <= Math.Max(vw.StartFt.Y, vw.EndFt.Y) + 0.5).ToList();
+            if (rowWalls.Count >= 2)
+            {
+                double rowMinX = rowWalls.Min(vw => (vw.StartFt.X + vw.EndFt.X) * 0.5);
+                double rowMaxX = rowWalls.Max(vw => (vw.StartFt.X + vw.EndFt.X) * 0.5);
+                if (ptFt.X > rowMinX + 0.8 && ptFt.X < rowMaxX - 0.8)
+                    continue;
+            }
             TryAddWindow(ptFt, $"Hollow exterior tag blob px=({tb.MinX}..{tb.MaxX},{tb.MinY}..{tb.MaxY})");
         }
 

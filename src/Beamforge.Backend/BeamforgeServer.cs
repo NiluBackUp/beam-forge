@@ -1669,6 +1669,21 @@ public static class BeamforgeServer
             if (floorIds.Count == 0)
                 return Results.BadRequest(new { ok = false, error = "Provide at least one floorId returned by /api/autorun/pdf-auto-detect." });
 
+            double ResolveFootingOffsetFt(ProjectRecord prj)
+            {
+                if (!string.IsNullOrWhiteSpace(prj.ParametersJson))
+                {
+                    try
+                    {
+                        var pj = JsonNode.Parse(prj.ParametersJson) as JsonObject;
+                        if (pj?["footingTopOffsetFt"] is JsonValue fv && fv.TryGetValue<double>(out var fvd) && fvd <= -0.5)
+                            return fvd;
+                    }
+                    catch { }
+                }
+                return -4.0;
+            }
+
             var results = new List<object>();
             int totalNew = 0, totalVerified = 0, totalDisconnected = 0;
             bool allOk = true;
@@ -1714,6 +1729,7 @@ public static class BeamforgeServer
                     .Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
                 var job = BuildJobFromElements("build_floor", floor, allElems, project.TemplateName, ctx, project);
+                job.FootingTopOffsetFt = ResolveFootingOffsetFt(project);
                 job.TransactionOrder = [.. SixAgentIds.LockedBuildPhaseOrder];
                 BridgeBuildResponse buildRes;
                 try
@@ -1822,7 +1838,7 @@ public static class BeamforgeServer
             var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
             var pdfPath = body?["pdfPath"]?.GetValue<string>();
             var projectId = body?["projectId"]?.GetValue<string>();
-            double floorHeightFt = body?["floorHeightFt"] is JsonValue fh && fh.TryGetValue<double>(out var fhd) && fhd > 0 ? fhd : 10.0;
+            double? requestedFloorHt = body?["floorHeightFt"] is JsonValue fh && fh.TryGetValue<double>(out var fhd) && fhd > 0 ? fhd : null;
 
             if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
                 return Results.BadRequest(new { error = "Provide an existing pdfPath to auto-detect." });
@@ -1841,6 +1857,22 @@ public static class BeamforgeServer
                 runId, null, [pdfPath], ctx.Env.DataDir, renderPdfThumbs: true, ct,
                 batchOcrScriptPath: batchOcrScript, runOfflineOcr: true,
                 learnedRoleLookup: key => learnedLabels.TryGetValue(key, out var lr) ? lr : null);
+
+            // Extract real floor-to-floor & foundation datum heights from elevation sheets when present
+            var (elevFloorHtFt, elevFootingOffFt) = ExtractElevationDatumHeightsFt(reg.Items);
+            double floorHeightFt = requestedFloorHt ?? elevFloorHtFt ?? 10.0;
+            if (elevFootingOffFt.HasValue || elevFloorHtFt.HasValue)
+            {
+                try
+                {
+                    var pObj = string.IsNullOrWhiteSpace(project.ParametersJson) ? new JsonObject() : (JsonNode.Parse(project.ParametersJson) as JsonObject ?? new JsonObject());
+                    if (elevFootingOffFt.HasValue) pObj["footingTopOffsetFt"] = Math.Round(elevFootingOffFt.Value, 4);
+                    if (elevFloorHtFt.HasValue) pObj["floorHeightFt"] = Math.Round(elevFloorHtFt.Value, 4);
+                    project.ParametersJson = pObj.ToJsonString();
+                    ctx.Repo.UpdateProjectParameters(project.Id, project.ParametersJson);
+                }
+                catch { }
+            }
 
             var runDir = Path.Combine(ctx.Env.DataDir, "autorun", runId);
             Directory.CreateDirectory(runDir);
@@ -3283,6 +3315,33 @@ public static class BeamforgeServer
         {
             updates[envKey] = node.ToString();
         }
+    }
+
+    private static (double? FloorHeightFt, double? FootingTopOffsetFt) ExtractElevationDatumHeightsFt(IEnumerable<DrawingIntakeItem> items)
+    {
+        var floorHeightsFt = new List<double>();
+        var footingOffsetsFt = new List<double>();
+        foreach (var it in items)
+        {
+            if (it.Role is not ("elevation" or "section")) continue;
+            var txt = it.ExtractedTextSnippet ?? "";
+            if (string.IsNullOrWhiteSpace(txt)) continue;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                txt, @"(?:Level\s*2|L2)[^0-9\-]{0,12}(\d{4})\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                if (double.TryParse(m.Groups[1].Value, out var mm) && mm >= 2400 && mm <= 6000)
+                    floorHeightsFt.Add(mm / 304.8);
+            }
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(
+                txt, @"Foundation[^0-9\-]{0,12}(-\d{3,4})\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                if (double.TryParse(m.Groups[1].Value, out var mm) && mm <= -300 && mm >= -3500)
+                    footingOffsetsFt.Add(mm / 304.8);
+            }
+        }
+        double? fh = floorHeightsFt.Count > 0 ? Math.Round(floorHeightsFt.OrderBy(x => x).ElementAt(floorHeightsFt.Count / 2), 4) : null;
+        double? fo = footingOffsetsFt.Count > 0 ? Math.Round(footingOffsetsFt.OrderBy(x => x).ElementAt(footingOffsetsFt.Count / 2), 4) : null;
+        return (fh, fo);
     }
 
     private static string GuessMime(string fileName) => Path.GetExtension(fileName).ToLowerInvariant() switch
