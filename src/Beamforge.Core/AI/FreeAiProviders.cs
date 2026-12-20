@@ -49,7 +49,8 @@ public sealed record SemanticClassificationResult(
     List<SemanticOpeningClassification> Openings,
     List<SemanticRoomClassification> Rooms,
     List<SemanticBeamInference> InferredBeams,
-    List<string> Warnings);
+    List<string> Warnings,
+    string VoteType = "vision");
 
 public sealed record FallbackEvent(
     DateTimeOffset TimestampUtc,
@@ -420,7 +421,20 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
 
     private string SafeBody(string body) =>
         AiSecretRedactor.Redact(HttpGeminiClient.Truncate(body ?? "", 300),
-            _apiKey, _env.GeminiApiKey, _env.GroqApiKey, _env.OpenRouterApiKey, _env.ZaiApiKey, _env.ModelApiKey);
+            _apiKey, _env.GeminiApiKey, _env.GroqApiKey, _env.OpenRouterApiKey, _env.ZaiApiKey,
+            _env.CloudflareApiToken, _env.SambaNovaApiKey, _env.ModelApiKey);
+
+    public static bool IsTextOnlyModel(string provider, string model)
+    {
+        var m = (model ?? "").Trim().ToLowerInvariant();
+        if (m.Contains("vision") || m.Contains("-vl") || m.Contains("vl-") || m.Contains("gemma-4") ||
+            m.Contains("mistral-small-3.1") || m.Contains("qwen3.8") || m.Contains("glm-4.6v") ||
+            m.Contains("gemini-3") || m.Contains("gemini-2.5") || m.Contains("moondream"))
+            return false;
+        if (m.Contains("gpt-oss") || m.Contains("glm-5.3") || m.Contains("glm-4.7") || m.Contains("minimax"))
+            return true;
+        return provider.Equals("sambanova", StringComparison.OrdinalIgnoreCase) && !m.Contains("gemma-4") && !m.Contains("vision");
+    }
 
     public async Task<ModelCheckResult> VerifyModelAsync(CancellationToken ct = default)
     {
@@ -488,37 +502,46 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
         if (normMime == "application/pdf")
             throw new NotSupportedException($"Provider '{_provider}' requires rasterized PNG/JPEG image; convert PDF pages first.");
 
-        bool useCompact = _provider.Equals("groq", StringComparison.OrdinalIgnoreCase) ||
+        bool textOnly = IsTextOnlyModel(_provider, _model);
+        string voteType = textOnly ? "text-features" : "vision";
+        bool useCompact = textOnly ||
+                          _provider.Equals("groq", StringComparison.OrdinalIgnoreCase) ||
                           _provider.Equals("zai", StringComparison.OrdinalIgnoreCase) ||
                           _provider.Equals("cloudflare", StringComparison.OrdinalIgnoreCase) ||
                           _provider.Equals("sambanova", StringComparison.OrdinalIgnoreCase);
         var prompt = useCompact
             ? SemanticClassificationLayer.BuildCompactPrompt(cv, floorName)
             : SemanticClassificationLayer.BuildPrompt(cv, floorName, defaults);
-        var dataUrl = $"data:{normMime};base64,{Convert.ToBase64String(imageBytes)}";
+        if (textOnly)
+            prompt += "\nNOTE: TEXT-ONLY MODEL — no image attached. Classify strictly from locked CV geometry features above; do not claim image seen.";
+
+        JsonNode userContent = textOnly
+            ? JsonValue.Create(prompt)!
+            : new JsonArray
+            {
+                new JsonObject { ["type"] = "text", ["text"] = prompt },
+                new JsonObject
+                {
+                    ["type"] = "image_url",
+                    ["image_url"] = new JsonObject { ["url"] = $"data:{normMime};base64,{Convert.ToBase64String(imageBytes)}" }
+                }
+            };
         var messages = new JsonArray
         {
             new JsonObject
             {
                 ["role"] = "user",
-                ["content"] = new JsonArray
-                {
-                    new JsonObject { ["type"] = "text", ["text"] = prompt },
-                    new JsonObject
-                    {
-                        ["type"] = "image_url",
-                        ["image_url"] = new JsonObject { ["url"] = dataUrl }
-                    }
-                }
+                ["content"] = userContent
             }
         };
 
-        var raw = await SendWithRetryAsync(messages, SemanticClassificationLayer.BuildOpenAiSchema(), ct, maxTokens: 4096);
+        int classifyMaxTokens = _provider.Equals("gemini", StringComparison.OrdinalIgnoreCase) ? 8192 : 4096;
+        var raw = await SendWithRetryAsync(messages, SemanticClassificationLayer.BuildOpenAiSchema(), ct, maxTokens: classifyMaxTokens);
         if (string.IsNullOrWhiteSpace(raw))
             throw new InvalidOperationException($"{_provider} ({_model}) schema-void: empty response body (reasoning tokens or filter consumed output).");
         var (parsed, errs) = SemanticClassificationLayer.TryParseClassification(raw, _provider, _model);
         if (parsed is not null && errs.Count == 0)
-            return parsed;
+            return parsed with { VoteType = voteType };
 
         // Max 1 JSON schema repair call (critical for JSON-mode-only providers like Z.ai GLM-4.6V-Flash)
         var repairMessages = new JsonArray
@@ -534,12 +557,12 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
                     HttpGeminiClient.Truncate(raw, 12000)
             }
         };
-        var repairedRaw = await SendWithRetryAsync(repairMessages, SemanticClassificationLayer.BuildOpenAiSchema(), ct, maxTokens: 4096);
+        var repairedRaw = await SendWithRetryAsync(repairMessages, SemanticClassificationLayer.BuildOpenAiSchema(), ct, maxTokens: classifyMaxTokens);
         if (string.IsNullOrWhiteSpace(repairedRaw))
             throw new InvalidOperationException($"{_provider} ({_model}) schema-void: empty response after 1 repair attempt.");
         var (repairedParsed, repairErrs) = SemanticClassificationLayer.TryParseClassification(repairedRaw, _provider, _model);
         if (repairedParsed is not null && repairErrs.Count == 0)
-            return repairedParsed;
+            return repairedParsed with { VoteType = voteType };
 
         throw new InvalidOperationException($"{_provider} ({_model}) semantic classification invalid after 1 repair: {string.Join("; ", repairErrs)}");
     }
@@ -642,7 +665,8 @@ public sealed class OpenAiCompatibleFreeProvider : IGeminiClient, IExtractionPro
                 ? responseFormat.DeepClone()
                 : new JsonObject { ["type"] = "json_object" };
 
-        int maxRetries = Math.Max(1, _env.GeminiMaxRetries);
+        // Strictly 1 backoff retry max (2 total attempts) — prevents retry storms on free-tier 429/5xx!
+        int maxRetries = Math.Min(2, Math.Max(1, _env.GeminiMaxRetries));
         var attemptTimeout = TimeSpan.FromSeconds(Math.Max(10, _env.GeminiTimeoutSeconds));
         Exception? lastErr = null;
         for (int attempt = 1; attempt <= maxRetries; attempt++)

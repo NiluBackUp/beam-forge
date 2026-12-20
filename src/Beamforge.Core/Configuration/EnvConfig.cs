@@ -171,6 +171,8 @@ public sealed class EnvConfig
     public string ZaiModel => Get("ZAI_MODEL", "glm-4.6v-flash");
     public string ZaiTextModel => Get("ZAI_TEXT_MODEL", "glm-4.7-flash");
     public int ZaiMaxConcurrent => Math.Max(1, GetInt("ZAI_MAX_CONCURRENT", 1));
+    public int ZaiVoteDeadlineSeconds => Math.Clamp(GetInt("ZAI_VOTE_DEADLINE_SECONDS", 45), 1, 120);
+    public int AiSubstituteDeadlineSeconds => Math.Clamp(GetInt("AI_SUBSTITUTE_DEADLINE_SECONDS", 25), 1, 90);
 
     public string CloudflareAccountId => Get("CLOUDFLARE_ACCOUNT_ID");
     public string CloudflareApiToken => Get("CLOUDFLARE_API_TOKEN");
@@ -180,7 +182,7 @@ public sealed class EnvConfig
             : (!string.IsNullOrWhiteSpace(CloudflareAccountId)
                 ? $"https://api.cloudflare.com/client/v4/accounts/{CloudflareAccountId}/ai/v1"
                 : "");
-    public string CloudflareModel => Get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.2-11b-vision-instruct");
+    public string CloudflareModel => Get("CLOUDFLARE_MODEL", "@cf/mistralai/mistral-small-3.1-24b-instruct");
     public int CloudflareMaxConcurrent => Math.Max(1, GetInt("CLOUDFLARE_MAX_CONCURRENT", 1));
 
     public string SambaNovaApiKey => Get("SAMBANOVA_API_KEY");

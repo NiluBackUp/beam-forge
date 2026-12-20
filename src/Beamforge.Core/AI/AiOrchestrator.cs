@@ -321,7 +321,8 @@ public sealed record OrchestratorVoteReport(
     List<string>? HallucinatedIdsDropped = null,
     string? ReportPath = null,
     double AgreementRate = 0.0,
-    long TotalLatencyMs = 0)
+    long TotalLatencyMs = 0,
+    Dictionary<string, string>? ProviderVoteTypes = null)
 {
     public bool CanAutoApprove => SelectorItems.Count == 0;
 }
@@ -383,6 +384,9 @@ public sealed class AiOrchestratorTeam
     }
 
     public ProviderUsageTracker Usage => _usage;
+
+    public Task<string> ResolveOpenRouterModelAsync(CancellationToken ct = default) =>
+        _openRouterPicker.ResolveModelAsync(_env.OpenRouterModel, ct);
 
     /// <summary>Dry-run inspection of team roster, budgets, concurrency, and privacy labels (zero API cost).</summary>
     public OrchestratorPlanSummary BuildPlanSummary()
@@ -498,10 +502,49 @@ public sealed class AiOrchestratorTeam
                 _env.AiOrchestratorMode, false, cacheKey, [], [], [], [], [], slotEvents, 0, 0, [], logs);
         }
 
-        // Parallel across provider slots; serialized WITHIN each provider via SemaphoreSlim (Z.ai=1, Groq=1!)
-        var slotTasks = configuredVoters.Select(voter =>
-            RunSlotWithSubstitutionAsync(voter, reservedSubs, imageBytes, mimeType, cv, floorName, defaults, slotEvents, ct)).ToArray();
-        var rawResults = (await Task.WhenAll(slotTasks)).Where(r => r is not null).Select(r => r!).ToList();
+        // Routing policy:
+        // 1. Gemini + Groq run in parallel first (fast primary pair).
+        // 2. Z.ai runs ONLY as a serial tie-breaker (hard deadline 45s, late/429 void).
+        // 3. Substitutes run strictly in order: OpenRouter -> Cloudflare -> SambaNova.
+        var rawResults = new List<SemanticClassificationResult>();
+        bool useTieBreakRouting =
+            _env.AiOrchestratorMode != "single" &&
+            configuredVoters.Contains("zai", StringComparer.OrdinalIgnoreCase) &&
+            configuredVoters.Any(p => p.Equals("gemini", StringComparison.OrdinalIgnoreCase)) &&
+            configuredVoters.Any(p => p.Equals("groq", StringComparison.OrdinalIgnoreCase));
+
+        if (useTieBreakRouting)
+        {
+            var fastPrimaries = configuredVoters
+                .Where(p => !p.Equals("zai", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var fastTasks = fastPrimaries.Select(voter =>
+                RunSlotWithSubstitutionAsync(voter, reservedSubs, imageBytes, mimeType, cv, floorName, defaults, slotEvents, ct, deadlineOverrideSec: null)).ToArray();
+            rawResults.AddRange((await Task.WhenAll(fastTasks)).Where(r => r is not null).Select(r => r!));
+
+            bool needZaiTieBreak = rawResults.Count < 2 || HasAnyDisagreement(cv, rawResults);
+            if (!needZaiTieBreak)
+            {
+                lock (slotEvents)
+                    slotEvents.Add(new(DateTimeOffset.UtcNow, "zai", "zai", "skipped-unanimous",
+                        "Primary pair agreed 100%; Z.ai tie-break skipped.", 0));
+            }
+            else
+            {
+                // Run Z.ai serially with hard deadline (default 45s); on late/429/void substitute OpenRouter -> Cloudflare -> SambaNova
+                var tbRes = await RunSlotWithSubstitutionAsync(
+                    "zai", reservedSubs, imageBytes, mimeType, cv, floorName, defaults, slotEvents, ct,
+                    deadlineOverrideSec: _env.ZaiVoteDeadlineSeconds);
+                if (tbRes is not null) rawResults.Add(tbRes);
+            }
+        }
+        else
+        {
+            var slotTasks = configuredVoters.Select(voter =>
+                RunSlotWithSubstitutionAsync(voter, reservedSubs, imageBytes, mimeType, cv, floorName, defaults, slotEvents, ct,
+                    deadlineOverrideSec: voter.Equals("zai", StringComparison.OrdinalIgnoreCase) ? _env.ZaiVoteDeadlineSeconds : null)).ToArray();
+            rawResults.AddRange((await Task.WhenAll(slotTasks)).Where(r => r is not null).Select(r => r!));
+        }
 
         // Hard anti-hallucination guard: drop & log ANY candidate ID not in the locked CV set!
         var validWallIds = cv.Walls.Select(w => w.CandidateId).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -714,10 +757,14 @@ public sealed class AiOrchestratorTeam
         if (string.IsNullOrEmpty(safeFloor)) safeFloor = "floor";
         var reportPath = Path.Combine(reportDir, $"vote-report-{safeFloor}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.json");
 
+        var providerVoteTypes = results
+            .GroupBy(r => r.Provider, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last().VoteType ?? "vision", StringComparer.OrdinalIgnoreCase);
+
         var report = new OrchestratorVoteReport(
             _env.AiOrchestratorMode, false, cacheKey, results, settledWalls, settledOpenings,
             provenance, selectorItems, slotEvents, layaCalls, layaSaved, privacy, logs,
-            hallucinatedDropped, reportPath, agreementRate, runSw.ElapsedMilliseconds);
+            hallucinatedDropped, reportPath, agreementRate, runSw.ElapsedMilliseconds, providerVoteTypes);
 
         try { File.WriteAllText(reportPath, JsonSerializer.Serialize(report, JsonDefaults.Options)); } catch { }
 
@@ -764,6 +811,38 @@ public sealed class AiOrchestratorTeam
             .ToList();
     }
 
+    private static bool HasAnyDisagreement(CandidatePlanGeometry cv, IReadOnlyList<SemanticClassificationResult> results)
+    {
+        if (results.Count < 2) return true;
+        foreach (var cw in cv.Walls)
+        {
+            var labels = results
+                .Select(r => r.Walls.FirstOrDefault(w => w.CandidateId.Equals(cw.CandidateId, StringComparison.OrdinalIgnoreCase)))
+                .Where(w => w is not null)
+                .Select(w =>
+                {
+                    var code = (w!.BfCode ?? "").Trim().ToUpperInvariant();
+                    if (code == "W1") return "W1(external)";
+                    if (code == "W2") return "W2(internal)";
+                    return (w.Kind ?? "").Trim().ToLowerInvariant() == "external" ? "W1(external)" : "W2(internal)";
+                })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (labels.Count != 1) return true;
+        }
+        foreach (var co in cv.Openings)
+        {
+            var labels = results
+                .Select(r => r.Openings.FirstOrDefault(o => o.CandidateId.Equals(co.CandidateId, StringComparison.OrdinalIgnoreCase)))
+                .Where(o => o is not null)
+                .Select(o => (o!.BfCode ?? "").Trim().ToUpperInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (labels.Count != 1) return true;
+        }
+        return false;
+    }
+
     private async Task<SemanticClassificationResult?> RunSlotWithSubstitutionAsync(
         string primaryName,
         ConcurrentQueue<string> subs,
@@ -773,7 +852,8 @@ public sealed class AiOrchestratorTeam
         string floorName,
         JsonObject defaults,
         List<OrchestratorSlotEvent> slotEvents,
-        CancellationToken ct)
+        CancellationToken ct,
+        int? deadlineOverrideSec = null)
     {
         var candidate = primaryName;
         while (true)
@@ -801,18 +881,37 @@ public sealed class AiOrchestratorTeam
             var sem = _semaphores.GetOrAdd(candidate, _ => new SemaphoreSlim(Math.Max(1, caps.MaxConcurrent)));
             await sem.WaitAsync(ct);
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            int? callDeadlineSec = candidate.Equals(primaryName, StringComparison.OrdinalIgnoreCase)
+                ? deadlineOverrideSec
+                : _env.AiSubstituteDeadlineSeconds;
+            using var callCts = callDeadlineSec.HasValue
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                : null;
+            if (callCts is not null)
+                callCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, callDeadlineSec!.Value)));
+            var effectiveCt = callCts?.Token ?? ct;
             try
             {
-                var res = await InvokeSingleProviderAsync(candidate, imageBytes, mimeType, cv, floorName, defaults, ct);
+                var res = await InvokeSingleProviderAsync(candidate, imageBytes, mimeType, cv, floorName, defaults, effectiveCt);
                 sw.Stop();
                 _usage.Record(candidate, ok: true, sw.ElapsedMilliseconds);
                 lock (slotEvents)
                     slotEvents.Add(new(DateTimeOffset.UtcNow, primaryName, candidate,
                         string.Equals(primaryName, candidate, StringComparison.OrdinalIgnoreCase) ? "ok" : "substituted",
-                        $"{res.Walls.Count} walls / {res.Openings.Count} openings", sw.ElapsedMilliseconds));
+                        $"[{res.VoteType}] {res.Walls.Count} walls / {res.Openings.Count} openings", sw.ElapsedMilliseconds));
                 return res;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException)
+            {
+                sw.Stop();
+                var dMsg = $"{candidate} exceeded {callDeadlineSec}s hard deadline; vote voided & substituting.";
+                _usage.Record(candidate, ok: false, sw.ElapsedMilliseconds, is429: false, isSchemaVoid: true, isTimeout: true, lastError: dMsg);
+                lock (slotEvents)
+                    slotEvents.Add(new(DateTimeOffset.UtcNow, primaryName, candidate, "timeout-void", dMsg, sw.ElapsedMilliseconds));
+                if (!subs.TryDequeue(out var nextAfterTimeout)) return null;
+                candidate = nextAfterTimeout;
+            }
             catch (Exception ex)
             {
                 sw.Stop();
@@ -820,7 +919,9 @@ public sealed class AiOrchestratorTeam
                 bool is429 = msg.Contains("429", StringComparison.OrdinalIgnoreCase) || msg.Contains("rate limit", StringComparison.OrdinalIgnoreCase);
                 bool isSchemaVoid = msg.Contains("invalid", StringComparison.OrdinalIgnoreCase) || msg.Contains("schema", StringComparison.OrdinalIgnoreCase) || msg.Contains("empty response", StringComparison.OrdinalIgnoreCase);
                 bool isSessionFatal = msg.Contains("HTTP 401", StringComparison.OrdinalIgnoreCase) ||
+                                      msg.Contains("HTTP 402", StringComparison.OrdinalIgnoreCase) ||
                                       msg.Contains("HTTP 404", StringComparison.OrdinalIgnoreCase) ||
+                                      msg.Contains("PAYMENT_METHOD_REQUIRED", StringComparison.OrdinalIgnoreCase) ||
                                       msg.Contains("ZDR", StringComparison.OrdinalIgnoreCase) ||
                                       msg.Contains("not configured", StringComparison.OrdinalIgnoreCase);
                 bool isTimeout = msg.Contains("timeout", StringComparison.OrdinalIgnoreCase) || msg.Contains("canceled", StringComparison.OrdinalIgnoreCase);
@@ -830,7 +931,7 @@ public sealed class AiOrchestratorTeam
 
                 lock (slotEvents)
                     slotEvents.Add(new(DateTimeOffset.UtcNow, primaryName, candidate,
-                        isSessionFatal ? "disabled-session" : "failed",
+                        isSessionFatal ? "disabled-session" : (is429 ? "429-void" : "failed"),
                         HttpGeminiClient.Truncate(msg, 180), sw.ElapsedMilliseconds));
 
                 if (!subs.TryDequeue(out var nextSub)) return null;
