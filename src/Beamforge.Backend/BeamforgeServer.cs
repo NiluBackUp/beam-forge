@@ -1543,6 +1543,182 @@ public static class BeamforgeServer
         });
 
         // --- Auto-Run UI v2 Slice 2: Batch Intake & Drawing Register ---
+        // --- One-Click Autonomous PDF Detect: render -> OCR -> classify -> auto-calibrate -> CV -> 6-agent parallel plan ---
+        api.MapPost("/autorun/pdf-auto-detect", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            var pdfPath = body?["pdfPath"]?.GetValue<string>();
+            var projectId = body?["projectId"]?.GetValue<string>();
+            double floorHeightFt = body?["floorHeightFt"] is JsonValue fh && fh.TryGetValue<double>(out var fhd) && fhd > 0 ? fhd : 10.0;
+
+            if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+                return Results.BadRequest(new { error = "Provide an existing pdfPath to auto-detect." });
+
+            var project = !string.IsNullOrWhiteSpace(projectId) ? ctx.Repo.GetProject(projectId) : null;
+            project ??= ctx.Repo.ListProjects().FirstOrDefault() ?? ctx.Repo.CreateProject(Path.GetFileNameWithoutExtension(pdfPath), 2024);
+
+            var runId = $"ar_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid():N}"[..24];
+            var learnedLabels = ctx.Learning.ListSelectorLabels(500)
+                .Where(l => string.Equals(Convert.ToString(l.GetValueOrDefault("field")), "sheet_role", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(l => Convert.ToString(l.GetValueOrDefault("element_id")) ?? "", StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => Convert.ToString(g.First().GetValueOrDefault("user_choice")), StringComparer.OrdinalIgnoreCase);
+
+            var batchOcrScript = ResolveBatchOcrScript(ctx.Env.RootDirectory);
+            var reg = await DrawingIntakeClassifier.ScanAsync(
+                runId, null, [pdfPath], ctx.Env.DataDir, renderPdfThumbs: true, ct,
+                batchOcrScriptPath: batchOcrScript, runOfflineOcr: true,
+                learnedRoleLookup: key => learnedLabels.TryGetValue(key, out var lr) ? lr : null);
+
+            var runDir = Path.Combine(ctx.Env.DataDir, "autorun", runId);
+            Directory.CreateDirectory(runDir);
+            await File.WriteAllTextAsync(Path.Combine(runDir, "register.json"), JsonSerializer.Serialize(reg, JsonDefaults.Options), ct);
+            var autoRunSnap = ctx.AutoRun.CreateRunFromRegister(reg, project.Id);
+
+            var scriptPath = ResolvePixelHelperScript(ctx.Env.RootDirectory);
+            var detectedFloors = new List<object>();
+            var buildable = reg.Items
+                .Where(i => DrawingIntakeClassifier.IsBuildableRole(i.Role))
+                .OrderBy(i => i.FloorOrder)
+                .ThenBy(i => i.PageNumber)
+                .ToList();
+
+            var docSetup = ctx.SixAgentStore.GetDocumentationSetup(project.Id);
+            int seqIdx = 0;
+            foreach (var item in buildable)
+            {
+                var floorName = string.IsNullOrWhiteSpace(item.SuggestedFloorName)
+                    ? (seqIdx == 0 ? "Ground Floor" : $"Level {seqIdx + 1}")
+                    : item.SuggestedFloorName;
+                double elevFt = item.Role == "foundation" ? -4.0 : (seqIdx * floorHeightFt);
+                var floor = ctx.Repo.CreateFloor(project.Id, floorName, elevFt, floorHeightFt);
+
+                string? pngPath = item.ThumbnailPath;
+                bool calibrated = false;
+                string calReason = "No rendered PNG available.";
+                double ppf = 0, ox = 0, oy = 0;
+                int wallCount = 0, colCount = 0, opCount = 0;
+                SixAgentRunSnapshot? saSnap = null;
+
+                if (!string.IsNullOrWhiteSpace(pngPath) && File.Exists(pngPath) && scriptPath is not null)
+                {
+                    var pngBytes = await File.ReadAllBytesAsync(pngPath, ct);
+                    var pngBlob = ctx.Blobs.PutBytes(pngBytes, ".png");
+                    ctx.Repo.CreatePlanFile(project.Id, floor.Id, Path.GetFileName(pngPath), pngBlob, "image/png", 1);
+
+                    var tmpDir = Path.Combine(ctx.Env.DataDir, "tmp-cv", Guid.NewGuid().ToString("N")[..8]);
+                    Directory.CreateDirectory(tmpDir);
+                    try
+                    {
+                        var outPix = Path.Combine(tmpDir, "plan.bfpx");
+                        var outOcr = Path.Combine(tmpDir, "ocr.json");
+                        var psi = new System.Diagnostics.ProcessStartInfo("powershell",
+                            $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -ImagePath \"{pngPath}\" -OutPixels \"{outPix}\" -OutOcrJson \"{outOcr}\"")
+                        { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                        using var proc = System.Diagnostics.Process.Start(psi)!;
+                        var tOut = proc.StandardOutput.ReadToEndAsync(ct);
+                        var tErr = proc.StandardError.ReadToEndAsync(ct);
+                        await proc.WaitForExitAsync(ct);
+                        await Task.WhenAll(tOut, tErr);
+
+                        if (proc.ExitCode == 0 && File.Exists(outPix))
+                        {
+                            var rgb = RgbImage.LoadBfpx(outPix);
+                            var combinedOcr = item.ExtractedTextSnippet ?? "";
+                            if (File.Exists(outOcr))
+                            {
+                                try
+                                {
+                                    var arr = JsonNode.Parse(await File.ReadAllTextAsync(outOcr, ct)) as JsonArray;
+                                    if (arr is not null)
+                                        combinedOcr += " " + string.Join(" ", arr.OfType<JsonObject>().Select(o => o["text"]?.GetValue<string>() ?? ""));
+                                }
+                                catch { }
+                            }
+
+                            var autoCal = AutoGridCalibrator.TryCalibrate(rgb, combinedOcr, item.UnitHint ?? reg.DetectedUnitSystem);
+                            calibrated = autoCal.Ok;
+                            calReason = autoCal.Reason;
+                            if (autoCal.Ok)
+                            {
+                                ppf = autoCal.PixelsPerFoot;
+                                ox = autoCal.OriginXPx;
+                                oy = autoCal.OriginYPx;
+                                ctx.Repo.SaveFloorCalibration(new FloorCalibrationRecord
+                                {
+                                    FloorId = floor.Id,
+                                    PixelsPerFoot = ppf,
+                                    OriginXPx = ox,
+                                    OriginYPx = oy,
+                                    ImageWPx = rgb.Width,
+                                    ImageHPx = rgb.Height,
+                                    RotationDeg = 0,
+                                    CalibrationPointsJson = "[]",
+                                    Source = autoCal.Source,
+                                    Confirmed = true
+                                });
+
+                                var tf = new PlanTransform(ppf, new Point2D(ox, oy), new ImageBoundsPx(rgb.Width, rgb.Height));
+                                var cv = DeterministicPlanDetector.Detect(rgb, tf, floor.Name);
+                                wallCount = cv.Walls.Count;
+                                colCount = cv.Columns.Count;
+                                opCount = cv.Openings.Count;
+
+                                var ext = cv.ToPreliminaryExtraction(floorHeightFt);
+                                var mat = ExtractionPipeline.MaterializeElements(project.Id, floor, ext);
+                                ctx.Repo.ReplaceFloorElementsFromDraft(project.Id, floor.Id, mat);
+
+                                saSnap = await ctx.SixAgents.PlanParallelAsync(
+                                    project, floor, mat, intakeConfirmed: true, docSetup,
+                                    intakeTextHints: [combinedOcr], verifiedRevitBfIds: [], maxParallelProviderSlots: 2, ct);
+                                ctx.SixAgentStore.SaveRun(saSnap);
+                            }
+                        }
+                        else
+                        {
+                            calReason = $"Pixel helper exited {proc.ExitCode}.";
+                        }
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(tmpDir, true); } catch { }
+                    }
+                }
+
+                detectedFloors.Add(new
+                {
+                    floorId = floor.Id,
+                    floorName = floor.Name,
+                    elevationFt = elevFt,
+                    pageNumber = item.PageNumber,
+                    role = item.Role,
+                    calibrated,
+                    pixelsPerFoot = ppf,
+                    originXPx = ox,
+                    originYPx = oy,
+                    calibrationReason = calReason,
+                    walls = wallCount,
+                    columns = colCount,
+                    openings = opCount,
+                    sixAgentRun = saSnap
+                });
+                if (item.Role != "foundation") seqIdx++;
+            }
+
+            return Results.Ok(new
+            {
+                ok = true,
+                projectId = project.Id,
+                projectName = project.Name,
+                detectedUnitSystem = reg.DetectedUnitSystem,
+                register = reg,
+                run = autoRunSnap,
+                floors = detectedFloors
+            });
+        });
+
         api.MapPost("/autorun/intake", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
         {
             var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;

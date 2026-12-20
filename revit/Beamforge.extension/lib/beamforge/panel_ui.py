@@ -1812,13 +1812,15 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     ar_bar = StackPanel(); ar_bar.Orientation = Orientation.Horizontal; ar_bar.Margin = Thickness(0, 0, 0, 6)
     btn_ar_folder = _btn("Select Folder")
     btn_ar_pdf = _btn("Upload PDF")
+    btn_ar_autodetect = _btn("Auto-Detect PDF")
+    btn_ar_autodetect.FontWeight = FontWeights.SemiBold
     btn_ar_files = _btn("Select Files")
     btn_ar_save = _btn("Save Register")
     btn_ar_save.IsEnabled = False
     btn_ar_start = _btn("Start Auto Run")
     btn_ar_start.FontWeight = FontWeights.SemiBold; btn_ar_start.IsEnabled = False
     btn_ar_stop = _btn("Stop", mr=0); btn_ar_stop.IsEnabled = False
-    for b in (btn_ar_folder, btn_ar_pdf, btn_ar_files, btn_ar_save, btn_ar_start, btn_ar_stop):
+    for b in (btn_ar_folder, btn_ar_pdf, btn_ar_autodetect, btn_ar_files, btn_ar_save, btn_ar_start, btn_ar_stop):
         ar_bar.Children.Add(b)
     pg_ar.Children.Add(ar_bar)
 
@@ -2038,6 +2040,13 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             b.FontWeight = FontWeights.Bold if k == pk else FontWeights.Normal
         if pk == "csm" and not headless:
             _refresh_csm("")
+        if pk == "agents" and not headless and state.get("floorId"):
+            try:
+                sa_latest = _backend_request(env, "GET", "/api/floors/{0}/agents/latest".format(state["floorId"]), timeout_sec=5)
+                if sa_latest:
+                    ag_handles["apply_snapshot"](sa_latest)
+            except Exception:
+                pass
 
     def _update_gates():
         busy = bool(state.get("busy"))
@@ -2049,7 +2058,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
 
         btn_nav_auto.IsEnabled = not busy; btn_nav_manual.IsEnabled = not busy; btn_nav_agents.IsEnabled = not busy; btn_nav_vg.IsEnabled = not busy
         btn_nav_csm.IsEnabled = not busy; btn_nav_settings.IsEnabled = not busy
-        btn_ar_folder.IsEnabled = not busy; btn_ar_pdf.IsEnabled = not busy; btn_ar_files.IsEnabled = not busy
+        btn_ar_folder.IsEnabled = not busy; btn_ar_pdf.IsEnabled = not busy; btn_ar_autodetect.IsEnabled = not busy; btn_ar_files.IsEnabled = not busy
         btn_ar_save.IsEnabled = (not busy) and bool(state.get("autoRunId")) and bool(state.get("regRows"))
         btn_ar_stop.IsEnabled = busy
 
@@ -2245,7 +2254,57 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             try: _apply_ar_snap(_backend_request(env, "POST", "/api/autorun/runs/{0}/cancel".format(rid), {})); _log("Canceled: " + str(rid))
             except Exception as ex: _log("Cancel warning: " + str(ex))
 
-    btn_ar_folder.Click += _on_ar_folder; btn_ar_pdf.Click += _on_ar_pdf; btn_ar_files.Click += _on_ar_files
+    def _on_ar_autodetect(s, a):
+        dlg = OpenFileDialog(); dlg.Filter = "PDF Drawings|*.pdf|All Files|*.*"
+        if not dlg.ShowDialog():
+            return
+        pdf_path = str(dlg.FileName)
+        state["intakePath"] = pdf_path
+        lbl_ar_source.Text = "Auto-detecting pages, OCR, grid scale, walls & 6-agent plans from {0}...".format(os.path.basename(pdf_path))
+        _log("Auto-Detect PDF started: " + pdf_path)
+        def _bg():
+            try:
+                payload = {"pdfPath": pdf_path}
+                if state.get("projectId"): payload["projectId"] = state["projectId"]
+                res = _backend_request(env, "POST", "/api/autorun/pdf-auto-detect", payload, timeout_sec=240)
+                def _done():
+                    reg = res.get("register") or {}; snap = res.get("run") or {}
+                    state["projectId"] = res.get("projectId") or state.get("projectId")
+                    state["autoRunId"] = (snap.get("job") or {}).get("runId")
+                    state["regRows"] = list(reg.get("items") or [])
+                    _apply_ar_snap(snap); _refresh_reg_ui()
+                    flrs = res.get("floors") or []
+                    for f in flrs:
+                        _log("Auto-detected {0} (p{1}, {2}): calibrated={3} ppf={4} walls={5} cols={6} ops={7}".format(
+                            f.get("floorName"), f.get("pageNumber"), f.get("role"),
+                            f.get("calibrated"), f.get("pixelsPerFoot"), f.get("walls"), f.get("columns"), f.get("openings")))
+                    if flrs:
+                        first_f = flrs[0]
+                        state["floorId"] = first_f.get("floorId")
+                        if first_f.get("sixAgentRun"):
+                            ag_handles["apply_snapshot"](first_f["sixAgentRun"])
+                        _switch_page("agents")
+                    _update_gates()
+                if not headless and getattr(win, "Dispatcher", None) is not None:
+                    from System import Action
+                    win.Dispatcher.BeginInvoke(Action(_done))
+                else:
+                    _done()
+            except Exception as ex:
+                def _err():
+                    lbl_ar_source.Text = "Auto-Detect PDF failed: " + str(ex)
+                    _log("Auto-Detect PDF error: " + str(ex))
+                if not headless and getattr(win, "Dispatcher", None) is not None:
+                    from System import Action
+                    win.Dispatcher.BeginInvoke(Action(_err))
+                else:
+                    _err()
+        import threading as _th
+        t = _th.Thread(target=_bg)
+        t.daemon = True
+        t.start()
+
+    btn_ar_folder.Click += _on_ar_folder; btn_ar_pdf.Click += _on_ar_pdf; btn_ar_autodetect.Click += _on_ar_autodetect; btn_ar_files.Click += _on_ar_files
     btn_ar_save.Click += lambda s, a: _save_register_to_backend(env, state, _log, _apply_ar_snap)
     btn_ar_start.Click += _on_ar_start; btn_ar_stop.Click += _on_ar_stop
 

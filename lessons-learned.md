@@ -591,3 +591,12 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   4. Slice 4 — Brief archive `02–04` + this §43 entry.
 - **Verification note:** `Test 49` uses an in-memory HTTP server + mock bridge (**does NOT count as live Revit proof**). Real push gate remains: repair install → live Revit GF+L2 one-approve proof (`disconnected == 0`, second run `new == 0`, `verifiedPlacedCount` matches Revit `BF_ID` read-back) → screenshot check.
 - **Rule added:** Always sum `TotalPlannedCount` and `TotalVerifiedPlacedCount` across `Structure | Architecture | MEP` only (never include read-only Documentation sheet preview counts), always read HTTP JSON bodies without gating on `req.ContentLength > 0`, and never treat mock-bridge tests as live Revit proof.
+
+## 44. One-Click Auto-Detect PDF & Evidence-Backed AutoGridCalibrator (2026-12-21)
+- **User ask:** Hand Beamforge a PDF directly and have it detect sheets, scale, units, walls, columns, and 6-agent plans automatically — without manually clicking dropdowns or checkboxes first.
+- **Key catch during math verification:** `sampleInputData.pdf` page 6 is **A4 landscape (`297×210 mm`) printed-to-fit**, so naive `MediaBox × 1:100` gave `22.58 px/ft`, while the real sheet scale at `2200 px` wide is **`13.21 px/ft` on L1 (`130 px` bay = `3000 mm`)** and **`16.26 px/ft` on L2 (`160 px` bay = `3000 mm`)**!
+- **Solution (zero silent scale guessing!):**
+  - `AutoGridCalibrator.cs` (+ `Test 50`): derives `pixelsPerFoot` and `(originXPx, originYPx)` strictly from **both** repeated OCR bay dimensions (`3000 mm`, `10'-0"`, etc.) **and** `>= 3` matching repeating gridline peaks. Refuses to guess (`Ok=false`) if either signal is missing.
+  - `POST /api/autorun/pdf-auto-detect` (`BeamforgeServer.cs`): renders PDF → runs offline `Windows.Media.Ocr` → classifies every page → auto-calibrates each buildable floor → runs `DeterministicPlanDetector` (grey-poché or color-filled thin-line fallback) → materializes elements → runs 6-agent parallel planner (explicit approval still required before Revit mutations!).
+  - **`Auto-Detect PDF`** button in `panel_ui.py` (background `t.daemon = True`, IronPython 2.7 safe) + auto-refresh of `/agents/latest` when switching to the `Agents` tab.
+- **Rule added:** Never derive `pixelsPerFoot` from PDF `MediaBox × printed scale text` alone (printed-to-fit PDFs lie by 40–70%); always pair repeating gridline peak spacing with explicit repeated OCR bay dimensions, and refuse to guess when missing.
