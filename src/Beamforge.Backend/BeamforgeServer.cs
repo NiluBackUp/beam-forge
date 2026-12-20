@@ -12,6 +12,7 @@ using Beamforge.Core.Geometry;
 using Beamforge.Core.Models;
 using Beamforge.Core.Parameters;
 using Beamforge.Core.Pdf;
+using Beamforge.Core.Revit;
 using Beamforge.Core.Storage;
 using Beamforge.Core.Updates;
 
@@ -1766,6 +1767,239 @@ public static class BeamforgeServer
             var detailJson = body?["detail"]?.ToJsonString() ?? "{}";
             var stepId = ctx.AutoRun.RecordStep(runId, floorOrder, stageKey, title, status, summary, thumbPath, detailJson);
             return Results.Ok(new { stepId, run = ctx.AutoRun.GetRun(runId) });
+        });
+
+        // --- Prompt-driven Visibility/Graphics, Live Revit Family Fetch, Bidirectional Sync & Per-Room Slab Edits ---
+        api.MapPost("/revit/vg/parse", async (HttpRequest req, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var prompt = body?["prompt"]?.GetValue<string>() ?? "";
+            var scope = body?["scope"]?.GetValue<string>();
+            var selected = body?["selectedBfIds"]?.AsArray()?
+                .Select(x => x?.GetValue<string>() ?? "")
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .ToList() ?? [];
+
+            var patch = VisibilityCommandParser.ParsePrompt(prompt, selected, scope);
+            return Results.Ok(patch);
+        });
+
+        api.MapPost("/revit/vg/apply", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            bool confirmed = body?["confirmed"] is JsonValue cv && cv.TryGetValue<bool>(out var cb) && cb;
+            if (!confirmed)
+                return Results.BadRequest(new { error = "Explicit confirmation (confirmed=true) is required before applying VG/Sync actions to Revit." });
+
+            var patchNode = body?["patch"] ?? body;
+            VisibilityActionPatch? patch;
+            try
+            {
+                patch = patchNode.Deserialize<VisibilityActionPatch>(JsonDefaults.Options);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = $"Invalid VG action patch JSON: {ex.Message}" });
+            }
+            if (patch is null)
+                return Results.BadRequest(new { error = "VG action patch is required." });
+            if (!VisibilityAllowList.ValidatePatch(patch, out var errs))
+                return Results.BadRequest(new { error = "VG action patch rejected by allow-list.", errors = errs });
+
+            var res = await ctx.Bridge.ApplyVisibilityPatchAsync(patch, ct);
+            return res.Ok ? Results.Ok(res) : Results.UnprocessableEntity(res);
+        });
+
+        api.MapGet("/revit/live-families", async (string? category, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var res = await ctx.Bridge.GetLiveFamiliesAsync(category, ct);
+            return res.Ok ? Results.Ok(res) : Results.UnprocessableEntity(res);
+        });
+
+        api.MapPost("/floors/{floorId}/sync-from-revit", async (string floorId, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+
+            var sync = await ctx.Bridge.SyncModelFromRevitAsync(floorId, ct);
+            if (!sync.Ok)
+                return Results.UnprocessableEntity(sync);
+
+            var floorElems = ctx.Repo.ListElementsForFloor(floorId).ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase);
+            int updatedCount = 0;
+            foreach (var live in sync.Elements)
+            {
+                if (string.IsNullOrWhiteSpace(live.BfId) || !floorElems.TryGetValue(live.BfId, out var existing))
+                    continue;
+                var parms = ParameterResolver.ParseObject(existing.ParametersJson);
+                parms["pinned"] = live.Pinned;
+                parms["hiddenInActiveView"] = live.HiddenInActiveView;
+                if (live.ElevationOffsetIn.HasValue) parms["elevationOffsetIn"] = live.ElevationOffsetIn.Value;
+                if (!string.IsNullOrWhiteSpace(live.RoomName)) parms["roomName"] = live.RoomName;
+
+                var geom = ParameterResolver.ParseObject(existing.GeometryJson);
+                if (live.BoundaryFt is { Count: >= 3 })
+                {
+                    var arr = new JsonArray();
+                    foreach (var pt in live.BoundaryFt)
+                        arr.Add(new JsonObject { ["x"] = pt.X, ["y"] = pt.Y });
+                    geom["boundaryFt"] = arr;
+                }
+
+                var updated = new ElementRecord
+                {
+                    Id = existing.Id,
+                    ProjectId = existing.ProjectId,
+                    FloorId = existing.FloorId,
+                    BfCode = existing.BfCode,
+                    Category = existing.Category,
+                    FamilyName = string.IsNullOrWhiteSpace(live.FamilyName) ? existing.FamilyName : live.FamilyName,
+                    TypeName = string.IsNullOrWhiteSpace(live.TypeName) ? existing.TypeName : live.TypeName,
+                    GeometryJson = geom.ToJsonString(),
+                    ParametersJson = parms.ToJsonString(),
+                    RevitUniqueId = string.IsNullOrWhiteSpace(live.RevitUniqueId) ? existing.RevitUniqueId : live.RevitUniqueId,
+                    RevitElementId = live.RevitElementId ?? existing.RevitElementId,
+                    Status = "synced"
+                };
+                ctx.Repo.UpsertElement(updated);
+                updatedCount++;
+            }
+
+            return Results.Ok(new
+            {
+                ok = true,
+                floorId,
+                activeDocumentTitle = sync.ActiveDocumentTitle,
+                activeViewName = sync.ActiveViewName,
+                displayStyle = sync.DisplayStyle,
+                liveCount = sync.Elements.Count,
+                syncedDbElements = updatedCount,
+                elements = sync.Elements
+            });
+        });
+
+        api.MapPost("/floors/{floorId}/slabs/{elementId}/update", async (string floorId, string elementId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var el = ctx.Repo.ListElementsForFloor(floorId).FirstOrDefault(e => e.Id.Equals(elementId, StringComparison.OrdinalIgnoreCase));
+            if (el is null) return Results.NotFound(new { error = $"Slab element '{elementId}' not found on floor." });
+            if (!el.Category.Equals("slab", StringComparison.OrdinalIgnoreCase) && !el.Category.Equals("floor", StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest(new { error = $"Element '{elementId}' is category '{el.Category}', not a floor slab." });
+
+            var update = await JsonSerializer.DeserializeAsync<RoomSlabUpdateRequest>(req.Body, JsonDefaults.Options, ct);
+            if (update is null) return Results.BadRequest(new { error = "Slab update payload is required." });
+
+            var geom = ParameterResolver.ParseObject(el.GeometryJson);
+            var parms = ParameterResolver.ParseObject(el.ParametersJson);
+
+            double? prevOff = parms["elevationOffsetIn"] is JsonValue pov && pov.TryGetValue<double>(out var pod) ? pod : 0.0;
+            var prevBoundary = new List<Point2D>();
+            if (geom["boundaryFt"] is JsonArray pba)
+            {
+                foreach (var n in pba.OfType<JsonObject>())
+                {
+                    if (n["x"] is JsonValue xv && xv.TryGetValue<double>(out var px) &&
+                        n["y"] is JsonValue yv && yv.TryGetValue<double>(out var py))
+                        prevBoundary.Add(new Point2D(px, py));
+                }
+            }
+
+            if (update.BoundaryFt is { Count: > 0 and < 3 })
+                return Results.BadRequest(new { error = "Slab boundary must contain at least 3 vertices." });
+
+            var newOff = update.ElevationOffsetIn ?? prevOff;
+            var newBoundary = update.BoundaryFt is { Count: >= 3 } ? update.BoundaryFt : prevBoundary;
+            var summary = $"Slab '{el.Id}'{(string.IsNullOrWhiteSpace(update.RoomName) ? "" : $" ({update.RoomName})")}: " +
+                          $"offset {prevOff:0.##} in -> {newOff:0.##} in, boundary {prevBoundary.Count} -> {newBoundary.Count} pts.";
+
+            if (!update.Confirmed)
+            {
+                return Results.Ok(new RoomSlabUpdateResult
+                {
+                    Ok = true,
+                    ElementId = el.Id,
+                    Summary = summary + " Confirm to apply in both Revit and Beamforge.",
+                    PreviousOffsetIn = prevOff,
+                    NewOffsetIn = newOff,
+                    PreviousBoundaryFt = prevBoundary,
+                    NewBoundaryFt = newBoundary,
+                    RequiresConfirmation = true,
+                    AppliedToRevit = false
+                });
+            }
+
+            if (update.ElevationOffsetIn.HasValue) parms["elevationOffsetIn"] = update.ElevationOffsetIn.Value;
+            if (update.ThicknessIn.HasValue && update.ThicknessIn.Value > 0) parms["thicknessIn"] = update.ThicknessIn.Value;
+            if (!string.IsNullOrWhiteSpace(update.RoomName)) parms["roomName"] = update.RoomName;
+            if (update.BoundaryFt is { Count: >= 3 })
+            {
+                var arr = new JsonArray();
+                foreach (var pt in update.BoundaryFt)
+                    arr.Add(new JsonObject { ["x"] = pt.X, ["y"] = pt.Y });
+                geom["boundaryFt"] = arr;
+            }
+
+            var updatedEl = new ElementRecord
+            {
+                Id = el.Id,
+                ProjectId = el.ProjectId,
+                FloorId = el.FloorId,
+                BfCode = el.BfCode,
+                Category = el.Category,
+                FamilyName = string.IsNullOrWhiteSpace(update.TargetFamilyName) ? el.FamilyName : update.TargetFamilyName,
+                TypeName = string.IsNullOrWhiteSpace(update.TargetTypeName) ? el.TypeName : update.TargetTypeName,
+                GeometryJson = geom.ToJsonString(),
+                ParametersJson = parms.ToJsonString(),
+                RevitUniqueId = el.RevitUniqueId,
+                RevitElementId = el.RevitElementId,
+                Status = "updated"
+            };
+            ctx.Repo.UpsertElement(updatedEl);
+
+            var patch = new VisibilityActionPatch
+            {
+                Prompt = summary,
+                Scope = "active_view",
+                RequiresConfirmation = true,
+                Summary = summary,
+                Actions =
+                [
+                    new VisibilityActionItem
+                    {
+                        Action = update.BoundaryFt is { Count: >= 3 } ? "update_slab_boundary" : "set_slab_offset",
+                        Scope = "active_view",
+                        Categories = ["slabs"],
+                        TargetBfIds = [el.Id],
+                        RoomKeyword = update.RoomName,
+                        ElevationOffsetIn = newOff,
+                        BoundaryFt = update.BoundaryFt is { Count: >= 3 } ? update.BoundaryFt : null,
+                        TargetFamilyName = update.TargetFamilyName,
+                        TargetTypeName = update.TargetTypeName,
+                        Description = summary
+                    }
+                ]
+            };
+
+            bool appliedRevit = false;
+            string? revitErr = null;
+            var bridgeRes = await ctx.Bridge.ApplyVisibilityPatchAsync(patch, ct);
+            if (bridgeRes.Ok) appliedRevit = true;
+            else revitErr = bridgeRes.Error;
+
+            return Results.Ok(new RoomSlabUpdateResult
+            {
+                Ok = true,
+                ElementId = el.Id,
+                Summary = appliedRevit ? summary + " Updated in BOTH Beamforge and Revit." : summary + $" Saved in Beamforge (Revit bridge offline/note: {revitErr}).",
+                PreviousOffsetIn = prevOff,
+                NewOffsetIn = newOff,
+                PreviousBoundaryFt = prevBoundary,
+                NewBoundaryFt = newBoundary,
+                RequiresConfirmation = false,
+                AppliedToRevit = appliedRevit,
+                Error = revitErr
+            });
         });
 
         api.MapPost("/autorun/runs/{runId}/cancel", (string runId, BeamforgeAppContext ctx) =>

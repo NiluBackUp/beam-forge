@@ -95,7 +95,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("42. Editable Drawing Register & Stale Heartbeat Fix: 16 Ambiguous PDF Sheets Unblocked by Assignment, 0-Plan Approve 400", () => TestEditableRegisterAndHeartbeatFixAsync(rootDir)),
     ("43. Auto-Read Whole-PDF OCR Classifier, Scale/Unit Detection, Learned Role Memory & OpenRouter Failover", () => TestAutoReadPdfOcrAndFailoverAsync(rootDir)),
     ("44. Adversarial Stress Test: Corrupt/Empty OCR Inputs, Non-Polluting Register Memory, All Buildable Roles Resume & Concurrent CSM", () => TestAdversarialStressReviewAsync(rootDir)),
-    ("45. Visibility/Graphics Prompt Parser, AllowList Security, Pin/Unpin, Type Swap & Sunken Room Slab Offsets", () => TestVisibilityGraphicsParserAndAllowListAsync())
+    ("45. Visibility/Graphics Prompt Parser, AllowList Security, Pin/Unpin, Type Swap & Sunken Room Slab Offsets", () => TestVisibilityGraphicsParserAndAllowListAsync()),
+    ("46. Backend VG/Sync API: Confirmed Apply, Live Families, Bidirectional Sync & Per-Room Slab Boundary/Offset Update", () => TestBackendVgSyncAndSlabApiAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4321,6 +4322,111 @@ static Task TestVisibilityGraphicsParserAndAllowListAsync()
     return Task.CompletedTask;
 }
 
+static async Task TestBackendVgSyncAndSlabApiAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_vg_api_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=vg-tok
+        """);
+
+    var mem = new InMemoryTestServer();
+    var mockBridge = new MockPyRevitBridge("vg-tok");
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(mockBridge));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o, JsonDefaults.Options), Encoding.UTF8, "application/json");
+
+        var proj = ctx.Repo.CreateProject("VG Test Proj", 2024);
+        var flr = ctx.Repo.CreateFloor(proj.Id, "Second Floor", 10.0, 10.0);
+        ctx.Repo.UpsertElement(new ElementRecord
+        {
+            Id = "SF-SLB-BATH", ProjectId = proj.Id, FloorId = flr.Id, BfCode = "S1", Category = "slab",
+            FamilyName = "Floor", TypeName = "S1-5in",
+            GeometryJson = "{\"boundaryFt\":[{\"x\":0,\"y\":0},{\"x\":8,\"y\":0},{\"x\":8,\"y\":6},{\"x\":0,\"y\":6}]}",
+            ParametersJson = "{\"thicknessIn\":5,\"elevationOffsetIn\":0,\"roomName\":\"Bath\"}",
+            Status = "built"
+        });
+
+        // 1. Parse prompt
+        var parseResp = await http.PostAsync("/api/revit/vg/parse", J(new { prompt = "hide and isolate beams and columns in 3D" }));
+        parseResp.EnsureSuccessStatusCode();
+        var patchNode = JsonNode.Parse(await parseResp.Content.ReadAsStringAsync())!;
+        Assert(patchNode["scope"]!.GetValue<string>() == "3d_view", "Expected 3d_view scope");
+
+        // 2. Apply without confirmed=true MUST return 400
+        var unconf = await http.PostAsync("/api/revit/vg/apply", J(new { confirmed = false, patch = patchNode }));
+        Assert(unconf.StatusCode == HttpStatusCode.BadRequest, "Unconfirmed /vg/apply must return 400");
+
+        // 3. Apply invalid action MUST return 400
+        var badApply = await http.PostAsync("/api/revit/vg/apply", J(new { confirmed = true, patch = new { actions = new[] { new { action = "exec_py" } } } }));
+        Assert(badApply.StatusCode == HttpStatusCode.BadRequest, "Allow-list violation must return 400");
+
+        // 4. Confirmed valid apply returns 200
+        var okApply = await http.PostAsync("/api/revit/vg/apply", J(new { confirmed = true, patch = patchNode }));
+        okApply.EnsureSuccessStatusCode();
+        var okApplyJson = JsonNode.Parse(await okApply.Content.ReadAsStringAsync())!;
+        Assert(okApplyJson["ok"]!.GetValue<bool>() && okApplyJson["affectedCount"]!.GetValue<int>() >= 1, "Expected confirmed apply success");
+
+        // 5. Live families fetched directly from bridge
+        var famResp = await http.GetAsync("/api/revit/live-families?category=StructuralFraming");
+        famResp.EnsureSuccessStatusCode();
+        var famJson = JsonNode.Parse(await famResp.Content.ReadAsStringAsync())!;
+        Assert(famJson["families"]!.AsArray().Count >= 1, "Expected loaded Revit families from bridge");
+
+        // 6. Bidirectional sync updates DB element from Revit live state
+        var syncResp = await http.PostAsync($"/api/floors/{flr.Id}/sync-from-revit", J(new { }));
+        syncResp.EnsureSuccessStatusCode();
+        var syncedEl = ctx.Repo.ListElementsForFloor(flr.Id).First(e => e.Id == "SF-SLB-BATH");
+        Assert(syncedEl.TypeName == "S1-6in-Wet" && syncedEl.ParametersJson.Contains("\"pinned\":true"),
+            $"Expected DB element updated from Revit live sync, got type={syncedEl.TypeName} params={syncedEl.ParametersJson}");
+
+        // 7. Per-room slab update: preview diff when confirmed=false, apply to DB+Revit when confirmed=true
+        var slabPreview = await http.PostAsync($"/api/floors/{flr.Id}/slabs/SF-SLB-BATH/update", J(new
+        {
+            roomName = "Attached Bath",
+            elevationOffsetIn = -5.0,
+            boundaryFt = new[] { new { x = 0, y = 0 }, new { x = 10, y = 0 }, new { x = 10, y = 6 }, new { x = 0, y = 6 } },
+            confirmed = false
+        }));
+        slabPreview.EnsureSuccessStatusCode();
+        var spJson = JsonNode.Parse(await slabPreview.Content.ReadAsStringAsync())!;
+        Assert(spJson["requiresConfirmation"]!.GetValue<bool>() && !spJson["appliedToRevit"]!.GetValue<bool>(),
+            "Unconfirmed slab edit must only preview diff");
+
+        var slabCommit = await http.PostAsync($"/api/floors/{flr.Id}/slabs/SF-SLB-BATH/update", J(new
+        {
+            roomName = "Attached Bath",
+            elevationOffsetIn = -5.0,
+            boundaryFt = new[] { new { x = 0, y = 0 }, new { x = 10, y = 0 }, new { x = 10, y = 6 }, new { x = 0, y = 6 } },
+            confirmed = true
+        }));
+        slabCommit.EnsureSuccessStatusCode();
+        var scJson = JsonNode.Parse(await slabCommit.Content.ReadAsStringAsync())!;
+        Assert(scJson["appliedToRevit"]!.GetValue<bool>() && scJson["newOffsetIn"]!.GetValue<double>() == -5.0,
+            "Confirmed slab edit must apply to both Revit and Beamforge");
+        var postSlab = ctx.Repo.ListElementsForFloor(flr.Id).First(e => e.Id == "SF-SLB-BATH");
+        Assert(postSlab.ParametersJson.Contains("-5") && postSlab.GeometryJson.Contains("10"),
+            $"Expected persisted -5 in offset and updated boundary in SQLite, got {postSlab.ParametersJson} / {postSlab.GeometryJson}");
+
+        Console.WriteLine("    [VgApi46] parse=OK unconf400=OK allowList400=OK apply200=OK liveFams=OK syncFromRevit=OK slabPreviewAndCommit=OK");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
 static byte[] BuildMinimalValidPdfBytes(string text)
 {
     var safeText = text.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)");
@@ -4521,6 +4627,37 @@ sealed class MockPyRevitBridge(string token) : HttpMessageHandler
         if (path == "/beamforge/health")
         {
             responseObj = new { ok = true, revitVersion = 2024, documentOpen = true, activeDocumentTitle = "TestModel.rvt" };
+        }
+        else if (path == "/beamforge/revit/families")
+        {
+            responseObj = new
+            {
+                ok = true,
+                activeDocumentTitle = "TestModel.rvt",
+                families = new object[]
+                {
+                    new { category = "StructuralFraming", familyName = "Concrete-Rectangular Beam", typeName = "B1-15x12", typeId = 501, isActive = true },
+                    new { category = "StructuralFraming", familyName = "Dimension Lumber", typeName = "Timber-6x12", typeId = 502, isActive = false }
+                }
+            };
+        }
+        else if (path == "/beamforge/revit/model-sync")
+        {
+            responseObj = new
+            {
+                ok = true,
+                activeDocumentTitle = "TestModel.rvt",
+                activeViewName = "{3D}",
+                displayStyle = "Shading",
+                elements = new object[]
+                {
+                    new { bfId = "SF-SLB-BATH", revitUniqueId = "uid-bath", revitElementId = 9001, category = "slab", familyName = "Floor", typeName = "S1-6in-Wet", pinned = true, hiddenInActiveView = false, elevationOffsetIn = -5.0, roomName = "Bath" }
+                }
+            };
+        }
+        else if (path == "/beamforge/vg/apply")
+        {
+            responseObj = new { ok = true, activeViewName = "{3D}", displayStyle = "Shading", affectedCount = 2, appliedActions = new[] { "isolate" }, warnings = Array.Empty<string>() };
         }
         else if (path == "/beamforge/cad/extract")
         {
