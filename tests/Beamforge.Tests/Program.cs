@@ -86,7 +86,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("34. Live ElementRecord JSON Normalization Guard (No 14->1 Column Collapse, No Fake Ambiguities)", () => TestLiveElementRecordNormalizationGuardAsync(rootDir)),
     ("35. Self-Learning Loop Slice 1: Experience Store, Scoreboard, Lessons, Replay Gate, Rollback, Folder Ingest & Auto-Run", () => TestSelfLearningLoopSlice1Async(rootDir)),
     ("36. Auto-Run UI v2 Slice 1: Dark Slate Emerald Sidebar Shell (4 Nav Buttons, Collapsed Advanced/Logs, 4 Status Colors)", () => TestSidebarUiShellSlice1Async(rootDir)),
-    ("37. Auto-Run UI v2 Slice 2: Batch Intake Classifier, Floor Order, Thumb API & Traversal Guard", () => TestAutoRunIntakeSlice2Async(rootDir))
+    ("37. Auto-Run UI v2 Slice 2: Batch Intake Classifier, Floor Order, Thumb API & Traversal Guard", () => TestAutoRunIntakeSlice2Async(rootDir)),
+    ("38. Auto-Run UI v2 Slice 3-4: State Machine, Weighted Progress, Confidence Gate, No Double Run, Hash Resume & Watchdog", () => TestAutoRunOrchestratorSlice3And4Async(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3727,7 +3728,8 @@ static async Task TestAutoRunIntakeSlice2Async(string root)
         var resp = await http.PostAsync("/api/autorun/intake", new StringContent(
             JsonSerializer.Serialize(new { folderPath = intakeDir, renderPdfThumbs = false }), Encoding.UTF8, "application/json"));
         resp.EnsureSuccessStatusCode();
-        var reg = JsonSerializer.Deserialize<DrawingRegisterResult>(await resp.Content.ReadAsStringAsync(), JsonDefaults.Options)!;
+        var intakeRoot = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!;
+        var reg = intakeRoot["register"].Deserialize<DrawingRegisterResult>(JsonDefaults.Options)!;
         Assert(reg.Items.Count == 4 && reg.SkippedCount == 1 && reg.PlanCount == 2 && reg.AmbiguousCount == 1,
             $"Unexpected register counts: items={reg.Items.Count} skip={reg.SkippedCount} plans={reg.PlanCount} amb={reg.AmbiguousCount}");
         var gf = reg.Items.Single(i => i.FileName == "01_Ground_Floor.png");
@@ -3750,6 +3752,112 @@ static async Task TestAutoRunIntakeSlice2Async(string root)
         try { Directory.Delete(tmp, true); } catch { }
     }
     Console.WriteLine("    [IntakeSlice2] classify=OK floorOrder=OK sha256=OK thumbApi=OK traversalBlocked=OK");
+}
+
+static async Task TestAutoRunOrchestratorSlice3And4Async(string root)
+{
+    // 1. Computed confidence gate (deterministic, never model self-report)
+    var gPass = ConfidenceGateEvaluator.Evaluate(agreementRate: 0.92, loopClosed: true, unhostedOpenings: 0, selectorCount: 0);
+    Assert(gPass.AutoProceed && gPass.Decision == "auto_proceed" && gPass.ComputedScore >= 0.90, $"Expected auto_proceed, got {gPass}");
+    var gSel = ConfidenceGateEvaluator.Evaluate(agreementRate: 0.95, loopClosed: true, unhostedOpenings: 0, selectorCount: 2);
+    Assert(!gSel.AutoProceed && gSel.Decision == "paused_selector" && gSel.Reasons.Count > 0, $"Selector>0 must pause amber, got {gSel}");
+    var gLoop = ConfidenceGateEvaluator.Evaluate(agreementRate: 0.95, loopClosed: false, unhostedOpenings: 0, selectorCount: 0);
+    Assert(!gLoop.AutoProceed && gLoop.Decision == "paused_selector", $"Open exterior loop must pause amber, got {gLoop}");
+
+    // 2. Full SQLite state machine via API
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_s3_{Guid.NewGuid():N}");
+    var intakeDir = Path.Combine(tmp, "drawings");
+    Directory.CreateDirectory(intakeDir);
+    var tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+    var gfPath = Path.Combine(intakeDir, "01_Ground_Floor.png");
+    var l2Path = Path.Combine(intakeDir, "02_Level_2_Plan.png");
+    await File.WriteAllBytesAsync(gfPath, tinyPng);
+    await File.WriteAllBytesAsync(l2Path, tinyPng);
+
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=s3-token
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("s3-token")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8798") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o), Encoding.UTF8, "application/json");
+
+        var intake1 = JsonNode.Parse(await (await http.PostAsync("/api/autorun/intake", J(new { folderPath = intakeDir, renderPdfThumbs = false }))).Content.ReadAsStringAsync())!;
+        var run1Id = intake1["run"]!["job"]!["runId"]!.GetValue<string>();
+        Assert(intake1["run"]!["job"]!["state"]!.GetValue<string>() == "waiting_approval", "New run must start waiting_approval");
+        Assert(intake1["run"]!["job"]!["totalWeight"]!.GetValue<int>() == 200, "2 floors = 200 total weight");
+
+        // Approve run 1 -> running
+        var ap1 = await http.PostAsync($"/api/autorun/runs/{run1Id}/approve", null);
+        ap1.EnsureSuccessStatusCode();
+
+        // Double run blocked with 409 Conflict!
+        var intake2 = JsonNode.Parse(await (await http.PostAsync("/api/autorun/intake", J(new { folderPath = intakeDir, renderPdfThumbs = false }))).Content.ReadAsStringAsync())!;
+        var run2Id = intake2["run"]!["job"]!["runId"]!.GetValue<string>();
+        var ap2 = await http.PostAsync($"/api/autorun/runs/{run2Id}/approve", null);
+        Assert(ap2.StatusCode == HttpStatusCode.Conflict, $"Double active Auto-Run must return 409, got {ap2.StatusCode}");
+
+        // GF voting passes gate -> building -> done (50% progress!)
+        var items = intake1["run"]!["items"]!.AsArray();
+        var gfId = items[0]!["itemId"]!.GetValue<string>();
+        var l2Id = items[1]!["itemId"]!.GetValue<string>();
+        var gfVote = JsonNode.Parse(await (await http.PostAsync($"/api/autorun/runs/{run1Id}/item-state",
+            J(new { itemId = gfId, stage = "voting", agreementRate = 0.94, loopClosed = true, unhostedOpenings = 0, selectorCount = 0 }))).Content.ReadAsStringAsync())!;
+        Assert(gfVote["confidenceGate"]!["autoProceed"]!.GetValue<bool>(), "GF high confidence must auto-proceed");
+        var gfDone = JsonNode.Parse(await (await http.PostAsync($"/api/autorun/runs/{run1Id}/item-state",
+            J(new { itemId = gfId, stage = "done" }))).Content.ReadAsStringAsync())!;
+        Assert(Math.Abs(gfDone["run"]!["job"]!["progressPct"]!.GetValue<double>() - 50.0) < 0.2, "1/2 floors done must equal 50% weighted progress");
+
+        // L2 voting with 1 selector item -> paused_selector (amber)
+        var l2Vote = JsonNode.Parse(await (await http.PostAsync($"/api/autorun/runs/{run1Id}/item-state",
+            J(new { itemId = l2Id, stage = "voting", agreementRate = 0.90, loopClosed = true, unhostedOpenings = 0, selectorCount = 1 }))).Content.ReadAsStringAsync())!;
+        Assert(l2Vote["run"]!["job"]!["state"]!.GetValue<string>() == "paused_selector", "L2 selector>0 must transition job to paused_selector");
+
+        // Answer selector -> logs to sl_selector_labels and resumes running
+        var ans = JsonNode.Parse(await (await http.PostAsync($"/api/autorun/runs/{run1Id}/selector-answer",
+            J(new { itemId = l2Id, elementId = "CV-WN-13", field = "category", userChoice = "WIN2", options = new[] { "WIN1", "WIN2", "skip" } }))).Content.ReadAsStringAsync())!;
+        Assert(ans["job"]!["state"]!.GetValue<string>() == "running", "Answering last selector must resume running");
+        Assert(ctx.Learning.ListSelectorLabels().Any(l => Convert.ToString(l["element_id"]) == "CV-WN-13"), "Selector answer must persist to sl_selector_labels");
+
+        // Record step gallery card & complete L2
+        (await http.PostAsync($"/api/autorun/runs/{run1Id}/step",
+            J(new { floorOrder = 1, stageKey = "build_3d", title = "Level 2 3D View", status = "done", summary = "92/92 read-back OK, disc=0" }))).EnsureSuccessStatusCode();
+        var l2Done = JsonNode.Parse(await (await http.PostAsync($"/api/autorun/runs/{run1Id}/item-state",
+            J(new { itemId = l2Id, stage = "done" }))).Content.ReadAsStringAsync())!;
+        Assert(l2Done["run"]!["job"]!["state"]!.GetValue<string>() == "completed" &&
+               l2Done["run"]!["job"]!["progressPct"]!.GetValue<double>() == 100.0 &&
+               l2Done["run"]!["steps"]!.AsArray().Count >= 2,
+            "Completing both floors must reach completed @ 100% with gallery steps");
+
+        // Hash-verified resume rejects mutated completed file!
+        await File.WriteAllBytesAsync(gfPath, [.. tinyPng, 0x00]);
+        var badRes = await http.PostAsync($"/api/autorun/runs/{run1Id}/resume", J(new { retryFailedOnly = false }));
+        Assert(badRes.StatusCode == HttpStatusCode.Conflict, $"Resume after source file hash change must fail 409, got {badRes.StatusCode}");
+
+        // Stale watchdog marks expired running job as failed
+        (await http.PostAsync($"/api/autorun/runs/{run2Id}/approve", null)).EnsureSuccessStatusCode();
+        ctx.Db.ExecuteNonQuery("UPDATE autorun_jobs SET heartbeat_at=@old WHERE run_id=@rid;",
+            ("old", DateTimeOffset.UtcNow.AddSeconds(-120).ToString("O")), ("rid", run2Id));
+        var staleCount = ctx.AutoRun.FailStaleRuns(TimeSpan.FromSeconds(45));
+        Assert(staleCount == 1 && ctx.AutoRun.GetRun(run2Id)!.Job.State == "failed", "Stale watchdog must mark expired running job failed");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    Console.WriteLine("    [AutoRunSlice3-4] gate=OK doubleRun409=OK weighted50/100=OK selectorPause=OK hashResume=OK watchdog=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)

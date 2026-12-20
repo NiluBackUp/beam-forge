@@ -31,6 +31,7 @@ public sealed class BeamforgeAppContext : IDisposable
     public bool HasInjectedSingleClient { get; }
     public AiOrchestratorTeam Orchestrator { get; }
     public SelfLearningStore Learning { get; }
+    public AutoRunOrchestrator AutoRun { get; }
     public ExtractionPipeline Pipeline { get; }
     public ProgressTracker Progress { get; }
     public IReadOnlyList<string> AppliedMigrations { get; }
@@ -59,6 +60,7 @@ public sealed class BeamforgeAppContext : IDisposable
         Gemini = geminiClient ?? AiProviderFactory.Create(Env);
         Orchestrator = new AiOrchestratorTeam(Env);
         Learning = new SelfLearningStore(Db, Env.DataDir);
+        AutoRun = new AutoRunOrchestrator(Db, Learning);
         Pipeline = new ExtractionPipeline(Env, Repo, Parameters, Gemini);
         Progress = new ProgressTracker();
     }
@@ -1508,7 +1510,9 @@ public static class BeamforgeServer
                 Directory.CreateDirectory(runDir);
                 var regPath = Path.Combine(runDir, "register.json");
                 await File.WriteAllTextAsync(regPath, JsonSerializer.Serialize(reg, JsonDefaults.Options), ct);
-                return Results.Ok(reg);
+                // Persist Slice 3 SQLite job + items + intake gallery step in waiting_approval state
+                var snap = ctx.AutoRun.CreateRunFromRegister(reg, body?["projectId"]?.GetValue<string>());
+                return Results.Ok(new { register = reg, run = snap });
             }
             catch (DirectoryNotFoundException ex)
             {
@@ -1543,6 +1547,96 @@ public static class BeamforgeServer
             };
             var bytes = await File.ReadAllBytesAsync(item.ThumbnailPath, ct);
             return Results.Bytes(bytes, mime);
+        });
+
+        // --- Auto-Run UI v2 Slice 3-5: State machine, checkpoints, confidence gate, gallery & resume ---
+        api.MapGet("/autorun/runs", (BeamforgeAppContext ctx) =>
+        {
+            ctx.AutoRun.FailStaleRuns(TimeSpan.FromSeconds(45));
+            var runs = ctx.AutoRun.ListRuns(25);
+            return Results.Ok(new { count = runs.Count, runs });
+        });
+
+        api.MapGet("/autorun/runs/{runId}", (string runId, BeamforgeAppContext ctx) =>
+        {
+            ctx.AutoRun.FailStaleRuns(TimeSpan.FromSeconds(45));
+            var snap = ctx.AutoRun.GetRun(runId);
+            return snap is null ? Results.NotFound(new { error = "Auto-run not found." }) : Results.Ok(snap);
+        });
+
+        api.MapPost("/autorun/runs/{runId}/approve", (string runId, BeamforgeAppContext ctx) =>
+        {
+            var (ok, status, err, snap) = ctx.AutoRun.ApproveAndStartRun(runId);
+            return ok ? Results.Ok(snap) : Results.Json(new { error = err, run = snap }, statusCode: status);
+        });
+
+        api.MapPost("/autorun/runs/{runId}/heartbeat", async (string runId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var snap = ctx.AutoRun.Heartbeat(runId, body?["currentLabel"]?.GetValue<string>());
+            return snap is null ? Results.NotFound(new { error = "Auto-run not found." }) : Results.Ok(snap);
+        });
+
+        api.MapPost("/autorun/runs/{runId}/item-state", async (string runId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var itemId = body?["itemId"]?.GetValue<string>() ?? "";
+            var stage = body?["stage"]?.GetValue<string>() ?? "queued";
+            if (string.IsNullOrWhiteSpace(itemId))
+                return Results.BadRequest(new { error = "itemId is required." });
+            double? agr = body?["agreementRate"] is JsonValue av && av.TryGetValue<double>(out var ad) ? ad : null;
+            bool? lc = body?["loopClosed"] is JsonValue lv && lv.TryGetValue<bool>(out var lb) ? lb : null;
+            int? un = body?["unhostedOpenings"] is JsonValue uv && uv.TryGetValue<int>(out var ui) ? ui : null;
+            int? sel = body?["selectorCount"] is JsonValue sv && sv.TryGetValue<int>(out var si) ? si : null;
+            var errMsg = body?["errorMessage"]?.GetValue<string>();
+            var (snap, gate) = ctx.AutoRun.AdvanceItemCheckpoint(runId, itemId, stage, agr, lc, un, sel, errMsg);
+            return snap is null ? Results.NotFound(new { error = "Auto-run not found." }) : Results.Ok(new { run = snap, confidenceGate = gate });
+        });
+
+        api.MapPost("/autorun/runs/{runId}/selector-answer", async (string runId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var itemId = body?["itemId"]?.GetValue<string>() ?? "";
+            var elementId = body?["elementId"]?.GetValue<string>() ?? "";
+            var field = body?["field"]?.GetValue<string>() ?? "category";
+            var choice = body?["userChoice"]?.GetValue<string>() ?? "";
+            var opts = body?["options"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(x => x.Length > 0).ToList() ?? [];
+            if (string.IsNullOrWhiteSpace(itemId) || string.IsNullOrWhiteSpace(elementId) || string.IsNullOrWhiteSpace(choice))
+                return Results.BadRequest(new { error = "itemId, elementId, and userChoice are required." });
+            var snap = ctx.AutoRun.AnswerSelector(runId, itemId, elementId, field, choice, opts);
+            return snap is null ? Results.NotFound(new { error = "Auto-run not found." }) : Results.Ok(snap);
+        });
+
+        api.MapPost("/autorun/runs/{runId}/step", async (string runId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            int floorOrder = body?["floorOrder"]?.GetValue<int>() ?? -1;
+            var stageKey = body?["stageKey"]?.GetValue<string>() ?? "step";
+            var title = body?["title"]?.GetValue<string>() ?? stageKey;
+            var status = body?["status"]?.GetValue<string>() ?? "done";
+            var summary = body?["summary"]?.GetValue<string>() ?? "";
+            var thumbPath = body?["thumbPath"]?.GetValue<string>();
+            var detailJson = body?["detail"]?.ToJsonString() ?? "{}";
+            var stepId = ctx.AutoRun.RecordStep(runId, floorOrder, stageKey, title, status, summary, thumbPath, detailJson);
+            return Results.Ok(new { stepId, run = ctx.AutoRun.GetRun(runId) });
+        });
+
+        api.MapPost("/autorun/runs/{runId}/cancel", (string runId, BeamforgeAppContext ctx) =>
+        {
+            var snap = ctx.AutoRun.CancelRun(runId);
+            return snap is null ? Results.NotFound(new { error = "Auto-run not found." }) : Results.Ok(snap);
+        });
+
+        api.MapPost("/autorun/runs/{runId}/resume", async (string runId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            bool retryFailedOnly = body?["retryFailedOnly"]?.GetValue<bool>() ?? false;
+            var (ok, status, err, snap) = ctx.AutoRun.ResumeRun(runId, retryFailedOnly, path =>
+            {
+                using var fs = File.OpenRead(path);
+                return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs)).ToLowerInvariant();
+            });
+            return ok ? Results.Ok(snap) : Results.Json(new { error = err, run = snap }, statusCode: status);
         });
 
         // Token-protected multi-floor origin auto-alignment (locks Level 2+ onto Level 1 world origin (0,0))
