@@ -101,6 +101,7 @@ public sealed class InstallerEngine
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "migrations"), Path.Combine(opts.InstallDir, "migrations"));
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "contracts"), Path.Combine(opts.InstallDir, "contracts"));
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "assets"), Path.Combine(opts.InstallDir, "assets"));
+        CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "scripts"), Path.Combine(opts.InstallDir, "scripts"));
         CopyFileIfPresent(Path.Combine(opts.SourceRoot, ".env.example"), Path.Combine(opts.InstallDir, ".env.example"));
         CopyFileIfPresent(Path.Combine(opts.SourceRoot, "LICENSE"), Path.Combine(opts.InstallDir, "LICENSE"));
 

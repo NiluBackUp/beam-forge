@@ -22,7 +22,7 @@ dotnet publish (Join-Path $Root "src\Beamforge.Desktop\Beamforge.Desktop.csproj"
 dotnet publish (Join-Path $Root "src\Beamforge.Installer\Beamforge.Installer.csproj") -c $Configuration -o $OutputDir
 
 # Copy runtime payload cleanly (avoid PowerShell nesting into existing folders)
-foreach ($folder in @("config", "migrations", "contracts", "assets", "revit")) {
+foreach ($folder in @("config", "migrations", "contracts", "assets", "revit", "scripts")) {
     $dstFolder = Join-Path $OutputDir "app\$folder"
     if (Test-Path $dstFolder) {
         Remove-Item -Recurse -Force $dstFolder
