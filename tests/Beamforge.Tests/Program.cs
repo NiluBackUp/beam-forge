@@ -4209,6 +4209,33 @@ static async Task TestAdversarialStressReviewAsync(string root)
         Assert(blankCv.Walls.Count == 0 && blankCv.Columns.Count == 0,
             $"Expected 0 walls/cols on blank sheet without throwing, got {blankCv.Walls.Count}W/{blankCv.Columns.Count}C");
 
+        // 8b. Synthetic color-filled thin-line Revit sheet must extract exterior walls (zero overhang) without grey poché
+        const int tw = 400, th = 300;
+        var thinImg = new RgbImage(tw, th, new byte[tw * th * 3]);
+        Array.Fill(thinImg.Rgb, (byte)255);
+        void SetPx(int x, int y, byte r, byte g, byte b)
+        {
+            if (x < 0 || x >= tw || y < 0 || y >= th) return;
+            int idx = (y * tw + x) * 3;
+            thinImg.Rgb[idx] = r; thinImg.Rgb[idx + 1] = g; thinImg.Rgb[idx + 2] = b;
+        }
+        // Colored room interior (tan Kitchen chroma > 18) inside x=100..300, y=80..220
+        for (int y = 86; y <= 214; y++)
+            for (int x = 106; x <= 294; x++)
+                SetPx(x, y, 209, 203, 182);
+        // Double-line dark walls (6px total: 1px outer + 4px white cavity + 1px inner) around the room
+        for (int x = 100; x <= 300; x++) { SetPx(x, 80, 10, 10, 10); SetPx(x, 85, 10, 10, 10); SetPx(x, 215, 10, 10, 10); SetPx(x, 220, 10, 10, 10); }
+        for (int y = 80; y <= 220; y++) { SetPx(100, y, 10, 10, 10); SetPx(105, y, 10, 10, 10); SetPx(295, y, 10, 10, 10); SetPx(300, y, 10, 10, 10); }
+        // Empty white overhang extending left (must be trimmed away!)
+        for (int x = 30; x < 100; x++) { SetPx(x, 80, 10, 10, 10); SetPx(x, 85, 10, 10, 10); }
+        var thinTf = new PlanTransform(10.0, new Point2D(0, 0), new ImageBoundsPx(tw, th));
+        var thinCv = DeterministicPlanDetector.Detect(thinImg, thinTf, "Thin Color Test");
+        Assert(thinCv.Walls.Count >= 4 && thinCv.Walls.Count(x => x.SuggestedKind == "external") >= 4,
+            $"Color-filled thin-line fallback must detect all 4 exterior walls, got {thinCv.Walls.Count} (ext={thinCv.Walls.Count(x => x.SuggestedKind == "external")})");
+        var topWall = thinCv.Walls.FirstOrDefault(w => w.Orientation == "H" && w.PxBounds.MinY < 100);
+        Assert(topWall is not null && topWall.PxBounds.MinX >= 85,
+            $"Empty white overhang must be trimmed off top wall, got MinX={topWall?.PxBounds.MinX}");
+
         // 9. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, single-page PDF upload, safe plan_id)
         var py = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
         Assert(py.Contains("_url_quote(") && py.Contains("t.daemon = True") && !py.Contains("daemon="),
@@ -4218,7 +4245,7 @@ static async Task TestAdversarialStressReviewAsync(string root)
         Assert(py.Contains("upload_path = tp") && py.Contains("up.get(\"pages\")") && py.Contains("Upload returned no planId"),
             "panel_ui.py must upload rendered single-page PNG for PDFs and handle pages[] fallback without calling /plans/None/extract");
 
-        Console.WriteLine($"    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK pdfPng={rendered[0].PngBytes.Length}B elevDatum=OK secTitle=OK blankCv=OK uiSafety=OK");
+        Console.WriteLine($"    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK pdfPng={rendered[0].PngBytes.Length}B elevDatum=OK secTitle=OK blankCv=OK thinColorWalls={thinCv.Walls.Count} uiSafety=OK");
     }
     finally
     {

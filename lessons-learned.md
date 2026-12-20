@@ -551,3 +551,17 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - `BeamforgeServer.cs`: short-circuit with an honest `422` message when `cv.Walls.Count == 0 && cv.Columns.Count == 0` so zero AI vote tokens are wasted on empty geometry.
   - `Test 44`: added blank-sheet `DeterministicPlanDetector.Detect` regression test (`blankCv=OK`).
 - **Rule added:** Always guard LINQ `.Min()/.Max()/.Average()/.First()` against empty wall/column lists, never burn AI tokens voting on 0 detected walls, and support thin-line color-stripped wall detection as a dedicated CV upgrade for Revit color-scheme sheets.
+
+## 40. Color-Filled Thin-Line Wall Detector & Per-Sheet Calibration Mismatch Guard (2026-12-20)
+- **Goal:** Extract real walls & columns from color-filled 1:100 metric Revit sheets (`drw_006.png`, `drw_007.png` — `2200x1556 px`, thin `6–12 px` double-line black walls, zero neutral-grey poché) without regressing existing grey-poché plans.
+- **Implementation (`DeterministicPlanDetector.cs`):**
+  - Added `ExtractColorFilledThinLineWalls(...)` — **runs ONLY when primary neutral-grey poché pass yields `0` walls**.
+  - Bridges paired dark edges (`lum <= 145, chroma <= 38`) across narrow neutral cavities (`<= maxCavityPx`, scale-relative) to build a solid double-line wall mask.
+  - Filters candidate bands **before** collinear merging using room-fill adjacency (`colorRoomMask`: `chroma >= 18, 45 <= lum <= 245`, `>= 25%` adjacency on left/right) and trims overhanging white tails (`TrimNonColorOverhangs`) so `Outdoor Dining`, `Deck`, `Observation Deck`, gridlines, legends, and callouts are cleanly dropped.
+  - Labels walls `external` when one side is predominantly white (`>= 55%`) and the other is colored room fill (`>= 30%`).
+- **Calibration safety (`BeamforgeServer.cs`):** Rejects extraction with `422 calibrationMismatch=true` if saved `(imageWPx, imageHPx)` differs from the uploaded sheet by `> 2 px`.
+- **Visual proof on real `sampleInputData.pdf` (`2200x1556`):**
+  - `p6` (`Level 1`): `15` walls (`7` ext, `8` int), `8` cols, `19` non-room bands dropped, zero `Outdoor Dining`/legend/gridline noise.
+  - `p7` (`Level 2`): `31` walls (`13` ext, `18` int), `8` cols, `26` non-room bands dropped, zero `Deck`/`Observation Deck`/legend noise.
+- **Honest gap noted:** Thin-line sheets do not yet run swing-arc door detection (`doors=0` on this slice) or `<46>` window markers — keep as next focused CV upgrade.
+- **Rule added:** Always filter and trim color-room adjacency *before* collinear merging on thin-line architectural sheets, and reject mismatched `(imageWPx, imageHPx)` calibration before running CV or AI extraction.

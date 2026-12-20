@@ -557,6 +557,13 @@ public static class BeamforgeServer
                             throw new InvalidOperationException($"plan_pixels_ocr.ps1 failed ({proc.ExitCode}): {proc.StandardError.ReadToEnd()}");
 
                         var rgb = RgbImage.LoadBfpx(outPix);
+                        if (cal.ImageWPx > 0 && cal.ImageHPx > 0 &&
+                            (Math.Abs(cal.ImageWPx - rgb.Width) > 2 || Math.Abs(cal.ImageHPx - rgb.Height) > 2))
+                        {
+                            var errDim = $"Calibration mismatch: saved calibration is for {cal.ImageWPx}x{cal.ImageHPx} px, but this sheet is {rgb.Width}x{rgb.Height} px. Recalibrate Origin & Pixels/ft for this sheet (or use a fresh floor) before extracting.";
+                            ctx.Progress.Complete(floor.Id, errDim, "failed-with-reason");
+                            return Results.UnprocessableEntity(new { error = errDim, calibrationMismatch = true, expectedW = cal.ImageWPx, expectedH = cal.ImageHPx, actualW = rgb.Width, actualH = rgb.Height });
+                        }
                         var tf = new PlanTransform(cal.PixelsPerFoot, new Point2D(cal.OriginXPx, cal.OriginYPx), new ImageBoundsPx(rgb.Width, rgb.Height));
                         var ocrTokens = new List<OcrToken>();
                         if (File.Exists(outOcr))

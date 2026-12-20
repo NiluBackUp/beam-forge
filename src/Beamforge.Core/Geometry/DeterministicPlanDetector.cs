@@ -360,34 +360,55 @@ public static class DeterministicPlanDetector
         rawWalls.AddRange(ExtractWallBandsByThicknessCenter(vClosedMask, rawWallOrGlaze, grayMask, w, h, isHorizontal: false, opt));
         var mergedWalls = MergeCollinearWalls(rawWalls, w, h);
 
+        // 3b. Color-filled thin-line architectural sheet fallback (e.g. Revit Room Legend PDFs):
+        // ONLY runs when primary neutral-grey poché pass found 0 walls, so grey-poché plans stay bit-for-bit unchanged.
+        bool usedColorThinLine = false;
+        HashSet<RawWallBand>? thinLineExterior = null;
+        if (mergedWalls.Count == 0)
+        {
+            var (thinWalls, thinExt, thinDiag) = ExtractColorFilledThinLineWalls(image, titleZones, w, h);
+            diag.Add(thinDiag);
+            if (thinWalls.Count > 0)
+            {
+                usedColorThinLine = true;
+                mergedWalls = thinWalls;
+                thinLineExterior = thinExt;
+            }
+        }
+
         // Extract isolated compact poché blocks (e.g. NE terrace overhang column, central pier)
-        var isolatedBlocks = ExtractIsolatedBlocks(grayMask, mergedWalls, w, h, opt);
+        var isolatedBlocks = usedColorThinLine ? new List<PixelBounds>() : ExtractIsolatedBlocks(grayMask, mergedWalls, w, h, opt);
         // Drop short isolated pier blocks (e.g. central pier GF-COL-07 36x12px) so they remain columns, not extra walls!
-        mergedWalls = mergedWalls.Where(mw => !IsShortPierBlock(mw, mergedWalls)).ToList();
+        if (!usedColorThinLine)
+            mergedWalls = mergedWalls.Where(mw => !IsShortPierBlock(mw, mergedWalls)).ToList();
 
         // Detect door openings directly along EVERY wall axis (including short jambs & gap between wall segments)
-        var rawDoorGaps = FindDoorGapsBetweenWallSegments(mergedWalls, hClosedMask, vClosedMask, grayMask, blueMask, inkMask, w, h, opt);
+        var rawDoorGaps = usedColorThinLine
+            ? new List<RawDoorGap>()
+            : FindDoorGapsBetweenWallSegments(mergedWalls, hClosedMask, vClosedMask, grayMask, blueMask, inkMask, w, h, opt);
         // Merge bridged segments across door gaps (keeping exact door gaps separately!)
-        var unifiedWalls = BridgeWallsAcrossDoorGaps(mergedWalls, rawDoorGaps);
+        var unifiedWalls = usedColorThinLine ? mergedWalls : BridgeWallsAcrossDoorGaps(mergedWalls, rawDoorGaps);
         unifiedWalls = DeduplicateWallBands(unifiedWalls);
         // Bridge aligned wall fragments across windows/small step gaps (<= 16px)
         unifiedWalls = MergeCollinearWalls(unifiedWalls, w, h);
 
         // Filter out non-wall thin noise bands and any floating short pier block (< 45px with no connected walls)
-        unifiedWalls = unifiedWalls.Where(wl => (wl.FillRatio >= 0.55 || wl.Length >= 40) && !IsShortPierBlock(wl, unifiedWalls)).ToList();
-        // Recompute median local thickness from rawWallOrGlaze away from corners so exterior (15") vs interior (7.5") is exact
-        foreach (var mw in unifiedWalls)
+        if (!usedColorThinLine)
         {
-            mw.AvgThicknessPx = MeasureMedianThickness(rawWallOrGlaze, w, h, mw);
-        }
+            unifiedWalls = unifiedWalls.Where(wl => (wl.FillRatio >= 0.55 || wl.Length >= 40) && !IsShortPierBlock(wl, unifiedWalls)).ToList();
+            // Recompute median local thickness from rawWallOrGlaze away from corners so exterior (15") vs interior (7.5") is exact
+            foreach (var mw in unifiedWalls)
+            {
+                mw.AvgThicknessPx = MeasureMedianThickness(rawWallOrGlaze, w, h, mw);
+            }
 
-        // Targeted evidence-based wall recoveries (zero blanket threshold loosening!):
-        // (a) Corner-step return bridge (recovers GF-WL-E07 & GF-WL-E09 where perpendicular walls widen thickness > maxT)
-        var stepReturns = RecoverSolidGrayCornerStepWalls(unifiedWalls, grayMask, w, h, transform);
-        unifiedWalls.AddRange(stepReturns);
-        // (b) Split-jamb partition extension along verified door openings (recovers GF-WL-I09 around Foyer-Garage door)
-        RecoverDoorJambPartitions(unifiedWalls, rawDoorGaps, grayMask, w, h);
-        // Note: GF-WL-I11 is a 1px porch threshold line in source image (grayFill=0.23) — intentionally NOT chased.
+            // Targeted evidence-based wall recoveries (zero blanket threshold loosening!):
+            // (a) Corner-step return bridge (recovers GF-WL-E07 & GF-WL-E09 where perpendicular walls widen thickness > maxT)
+            var stepReturns = RecoverSolidGrayCornerStepWalls(unifiedWalls, grayMask, w, h, transform);
+            unifiedWalls.AddRange(stepReturns);
+            // (b) Split-jamb partition extension along verified door openings (recovers GF-WL-I09 around Foyer-Garage door)
+            RecoverDoorJambPartitions(unifiedWalls, rawDoorGaps, grayMask, w, h);
+        }
 
         // Refine wall thickness classification (use calibrated pixelsPerFoot)
         var wallCandidates = new List<CandidateWall>();
@@ -395,7 +416,13 @@ public static class DeterministicPlanDetector
         foreach (var mw in unifiedWalls.OrderBy(x => x.IsHorizontal ? 0 : 1).ThenBy(x => x.CenterCoord).ThenBy(x => x.Start))
         {
             double thickIn = (mw.AvgThicknessPx / transform.PixelsPerFoot) * 12.0;
-            bool isExt = thickIn >= opt.ExteriorThresholdIn;
+            bool isExt = usedColorThinLine && thinLineExterior is not null
+                ? thinLineExterior.Any(e => e.IsHorizontal == mw.IsHorizontal
+                    && Math.Abs(e.CenterCoord - mw.CenterCoord) <= 6.0
+                    && Math.Min(e.End, mw.End) >= Math.Max(e.Start, mw.Start))
+                : thickIn >= opt.ExteriorThresholdIn;
+            if (usedColorThinLine)
+                thickIn = Math.Clamp(thickIn, isExt ? 7.5 : 4.0, isExt ? 15.0 : 9.0);
             if (opt.SnapToUnifiedThickness)
                 thickIn = isExt ? opt.SnapExteriorThicknessIn : opt.SnapInteriorThicknessIn;
 
@@ -1679,6 +1706,257 @@ public static class DeterministicPlanDetector
         if (len2 <= 1e-9) return Dist(p, a);
         double t = Math.Clamp(((p.X - a.X) * vx + (p.Y - a.Y) * vy) / len2, 0.0, 1.0);
         return Dist(p, new Point2D(a.X + t * vx, a.Y + t * vy));
+    }
+
+    /// <summary>
+    /// Color-filled thin-line architectural sheet fallback (e.g. Revit Room Legend PDFs).
+    /// Builds a double-line wall mask by bridging narrow neutral cavities between paired dark edges,
+    /// extracts straight H/V bands with scale-relative tolerances, and keeps only bands adjacent to
+    /// saturated colored room fills (eliminating gridlines, callouts, legends, and roof overhangs).
+    /// </summary>
+    private static (List<RawWallBand> Walls, HashSet<RawWallBand> ExteriorSet, string Diag)
+        ExtractColorFilledThinLineWalls(RgbImage image, List<PixelBounds> titleZones, int w, int h)
+    {
+        var walls = new List<RawWallBand>();
+        var extSet = new HashSet<RawWallBand>();
+        int totalPx = w * h;
+        var colorRoomMask = new bool[totalPx];
+        var darkLineMask = new bool[totalPx];
+        var neutralMask = new bool[totalPx];
+        var whiteMask = new bool[totalPx];
+
+        int colorCount = 0;
+        for (int y = 0; y < h; y++)
+        {
+            int row = y * w;
+            for (int x = 0; x < w; x++)
+            {
+                var (r, g, b) = image.GetPixel(x, y);
+                int maxC = Math.Max(r, Math.Max(g, b));
+                int minC = Math.Min(r, Math.Min(g, b));
+                int chroma = maxC - minC;
+                int lum = (r + g + b) / 3;
+                int idx = row + x;
+
+                if (chroma >= 18 && lum >= 45 && lum <= 245)
+                {
+                    colorRoomMask[idx] = true;
+                    colorCount++;
+                }
+                if (lum <= 145 && chroma <= 38)
+                    darkLineMask[idx] = true;
+                if (chroma <= 26)
+                    neutralMask[idx] = true;
+                if (lum >= 242 && chroma <= 12)
+                    whiteMask[idx] = true;
+            }
+        }
+
+        int minColorPx = Math.Max(4000, totalPx / 450);
+        if (colorCount < minColorPx)
+            return (walls, extSet, $"Thin-line fallback skipped: colorRoomPx={colorCount} < {minColorPx}");
+
+        foreach (var tz in titleZones)
+        {
+            int x0 = Math.Max(0, tz.MinX - 4), x1 = Math.Min(w - 1, tz.MaxX + 4);
+            int y0 = Math.Max(0, tz.MinY - 4), y1 = Math.Min(h - 1, tz.MaxY + 4);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                    darkLineMask[y * w + x] = false;
+        }
+
+        int maxDim = Math.Max(w, h);
+        int maxWallPx = Math.Clamp(maxDim / 110, 12, 22);
+        int maxCavityPx = Math.Clamp(maxDim / 180, 6, 14);
+        int minRunPx = Math.Max(36, maxDim / 48);
+
+        var hWallMask = BuildDoubleLineSandwichMask(darkLineMask, neutralMask, w, h, isHorizontal: true, maxCavityPx, maxWallPx);
+        var vWallMask = BuildDoubleLineSandwichMask(darkLineMask, neutralMask, w, h, isHorizontal: false, maxCavityPx, maxWallPx);
+
+        var hClosed = MorphClose1D(hWallMask, w, h, isHorizontal: true, radius: 4);
+        var vClosed = MorphClose1D(vWallMask, w, h, isHorizontal: false, radius: 4);
+
+        var thinOpt = new DetectorOptions(
+            MinRunLengthPx: minRunPx,
+            MinWallThicknessPx: 3,
+            MaxWallThicknessPx: maxWallPx);
+
+        var rawCandidates = new List<RawWallBand>();
+        rawCandidates.AddRange(ExtractWallBandsByThicknessCenter(hClosed, hWallMask, hWallMask, w, h, isHorizontal: true, thinOpt));
+        rawCandidates.AddRange(ExtractWallBandsByThicknessCenter(vClosed, vWallMask, vWallMask, w, h, isHorizontal: false, thinOpt));
+
+        // Filter BEFORE merging collinear bands so empty white overhangs (Outdoor Dining, Deck, Roof eaves)
+        // never get pulled onto real room-adjacent walls.
+        int droppedNotAdjacent = 0;
+        int minAdjProbe = Math.Max(4, maxWallPx / 3);
+        int maxAdjProbe = Math.Max(14, maxWallPx);
+        var keptRaw = new List<RawWallBand>();
+        foreach (var b in rawCandidates)
+        {
+            if (b.Length < minRunPx) continue;
+            var (sideAColor, sideBColor, sideAWhite, sideBWhite) = SampleFlankingSides(
+                colorRoomMask, whiteMask, w, h, b, minAdjProbe, maxAdjProbe);
+            double maxColor = Math.Max(sideAColor, sideBColor);
+            if (maxColor < 0.25)
+            {
+                droppedNotAdjacent++;
+                continue;
+            }
+            keptRaw.Add(b);
+        }
+
+        // Trim any non-room-adjacent overhanging tail from each kept wall band (keeps Outdoor Dining/Deck overhangs out)
+        foreach (var b in keptRaw)
+        {
+            TrimNonColorOverhangs(b, colorRoomMask, w, h, minAdjProbe, maxAdjProbe);
+        }
+
+        walls = MergeCollinearWalls(keptRaw.Where(b => b.Length >= minRunPx).ToList(), w, h);
+        foreach (var b in walls)
+        {
+            var (sideAColor, sideBColor, sideAWhite, sideBWhite) = SampleFlankingSides(
+                colorRoomMask, whiteMask, w, h, b, minAdjProbe, maxAdjProbe);
+            bool isExt = (sideAWhite >= 0.55 && sideBColor >= 0.30) || (sideBWhite >= 0.55 && sideAColor >= 0.30);
+            if (isExt) extSet.Add(b);
+        }
+
+        return (walls, extSet,
+            $"Thin-line color-stripped fallback: colorRoomPx={colorCount}, rawBands={rawCandidates.Count}, kept={walls.Count} (ext={extSet.Count}), droppedNonRoom={droppedNotAdjacent}");
+    }
+
+    private static void TrimNonColorOverhangs(
+        RawWallBand b, bool[] colorRoomMask, int w, int h, int minProbe, int maxProbe)
+    {
+        int pLen = b.IsHorizontal ? w : h;
+        int qLen = b.IsHorizontal ? h : w;
+        int loBase = (int)Math.Floor(b.MinPerp);
+        int hiBase = (int)Math.Ceiling(b.MaxPerp);
+        int start = Math.Clamp((int)Math.Floor(b.Start), 0, pLen - 1);
+        int end = Math.Clamp((int)Math.Ceiling(b.End), 0, pLen - 1);
+
+        bool TouchesColor(int p)
+        {
+            for (int d = minProbe; d <= maxProbe; d++)
+            {
+                int qa = loBase - d;
+                if (qa >= 0 && qa < qLen && colorRoomMask[b.IsHorizontal ? qa * w + p : p * w + qa]) return true;
+                int qb = hiBase + d;
+                if (qb >= 0 && qb < qLen && colorRoomMask[b.IsHorizontal ? qb * w + p : p * w + qb]) return true;
+            }
+            return false;
+        }
+
+        int firstCol = -1, lastCol = -1;
+        for (int p = start; p <= end; p += 2)
+        {
+            if (TouchesColor(p))
+            {
+                if (firstCol < 0) firstCol = p;
+                lastCol = p;
+            }
+        }
+        if (firstCol >= 0 && lastCol > firstCol)
+        {
+            // Keep a small wall-thickness corner allowance so perpendicular exterior corners still close cleanly
+            int pad = Math.Max(8, maxProbe / 2);
+            b.Start = Math.Max(start, firstCol - pad);
+            b.End = Math.Min(end, lastCol + pad);
+        }
+    }
+
+    private static bool[] BuildDoubleLineSandwichMask(
+        bool[] darkMask, bool[] neutralMask, int w, int h, bool isHorizontal, int maxCavityPx, int maxWallPx)
+    {
+        var outMask = new bool[w * h];
+        int pLen = isHorizontal ? w : h;
+        int qLen = isHorizontal ? h : w;
+
+        for (int p = 0; p < pLen; p++)
+        {
+            int q = 0;
+            while (q < qLen)
+            {
+                int idx = isHorizontal ? q * w + p : p * w + q;
+                if (!darkMask[idx]) { q++; continue; }
+
+                int s1 = q;
+                while (q < qLen && darkMask[isHorizontal ? q * w + p : p * w + q]) q++;
+                int e1 = q - 1;
+                int run1Len = e1 - s1 + 1;
+
+                // Keep thick solid dark wall segments directly
+                if (run1Len >= 3 && run1Len <= maxWallPx)
+                {
+                    for (int k = s1; k <= e1; k++)
+                        outMask[isHorizontal ? k * w + p : p * w + k] = true;
+                }
+
+                // Look ahead across a narrow neutral cavity for the paired opposite dark wall line
+                int cavStart = q;
+                int cavEnd = cavStart;
+                while (cavEnd < qLen && cavEnd - cavStart <= maxCavityPx)
+                {
+                    int cIdx = isHorizontal ? cavEnd * w + p : p * w + cavEnd;
+                    if (darkMask[cIdx]) break;
+                    if (!neutralMask[cIdx]) { cavEnd = qLen; break; }
+                    cavEnd++;
+                }
+                if (cavEnd < qLen && cavEnd - cavStart >= 1 && cavEnd - cavStart <= maxCavityPx)
+                {
+                    int s2 = cavEnd;
+                    int e2 = s2;
+                    while (e2 + 1 < qLen && darkMask[isHorizontal ? (e2 + 1) * w + p : p * w + (e2 + 1)]) e2++;
+                    int totalSpan = e2 - s1 + 1;
+                    if (totalSpan >= 4 && totalSpan <= maxWallPx)
+                    {
+                        for (int k = s1; k <= e2; k++)
+                            outMask[isHorizontal ? k * w + p : p * w + k] = true;
+                    }
+                }
+            }
+        }
+        return outMask;
+    }
+
+    private static (double SideAColor, double SideBColor, double SideAWhite, double SideBWhite) SampleFlankingSides(
+        bool[] colorRoomMask, bool[] whiteMask, int w, int h, RawWallBand b, int minProbe, int maxProbe)
+    {
+        int samples = 0, aCol = 0, bCol = 0, aWht = 0, bWht = 0;
+        int start = (int)Math.Ceiling(b.Start) + 4;
+        int end = (int)Math.Floor(b.End) - 4;
+        if (end <= start) return (0, 0, 0, 0);
+        int step = Math.Max(2, (end - start) / 40);
+
+        for (int p = start; p <= end; p += step)
+        {
+            samples++;
+            bool foundACol = false, foundBCol = false, foundAWht = true, foundBWht = true;
+            int loBase = (int)Math.Floor(b.MinPerp);
+            int hiBase = (int)Math.Ceiling(b.MaxPerp);
+            for (int d = minProbe; d <= maxProbe; d++)
+            {
+                int qa = loBase - d;
+                if (qa >= 0 && qa < (b.IsHorizontal ? h : w))
+                {
+                    int idxA = b.IsHorizontal ? qa * w + p : p * w + qa;
+                    if (colorRoomMask[idxA]) foundACol = true;
+                    if (!whiteMask[idxA] && d <= minProbe + 6) foundAWht = false;
+                }
+                int qb = hiBase + d;
+                if (qb >= 0 && qb < (b.IsHorizontal ? h : w))
+                {
+                    int idxB = b.IsHorizontal ? qb * w + p : p * w + qb;
+                    if (colorRoomMask[idxB]) foundBCol = true;
+                    if (!whiteMask[idxB] && d <= minProbe + 6) foundBWht = false;
+                }
+            }
+            if (foundACol) aCol++;
+            if (foundBCol) bCol++;
+            if (foundAWht && !foundACol) aWht++;
+            if (foundBWht && !foundBCol) bWht++;
+        }
+        if (samples == 0) return (0, 0, 0, 0);
+        return ((double)aCol / samples, (double)bCol / samples, (double)aWht / samples, (double)bWht / samples);
     }
 
     private static int CountTrue(bool[] arr)
