@@ -268,6 +268,36 @@ public static class DeterministicPlanDetector
         int h = image.Height;
         var diag = new List<string>();
 
+        // Detect dominant gray poché peak (robust across darker/lighter CAD exports; keeps lum~148 plans unchanged)
+        int effMinLum = opt.MinWallGrayLum;
+        int effMaxLum = opt.MaxWallGrayLum;
+        var lumHist = new int[256];
+        for (int y = 0; y < h; y += 2)
+        {
+            for (int x = 0; x < w; x += 2)
+            {
+                var (r, g, b) = image.GetPixel(x, y);
+                int maxC = Math.Max(r, Math.Max(g, b));
+                int minC = Math.Min(r, Math.Min(g, b));
+                if (maxC - minC <= opt.MaxGrayChroma)
+                {
+                    int lum = (r + g + b) / 3;
+                    if (lum >= 100 && lum <= 195) lumHist[lum]++;
+                }
+            }
+        }
+        int peakLum = -1, peakCount = 0, totalGray = 0;
+        for (int l = 100; l <= 195; l++)
+        {
+            totalGray += lumHist[l];
+            if (lumHist[l] > peakCount) { peakCount = lumHist[l]; peakLum = l; }
+        }
+        if (peakLum >= 110 && peakLum <= 180 && totalGray > 500 && peakCount * 12 >= totalGray)
+        {
+            if (peakLum < effMinLum + 10) effMinLum = Math.Max(105, Math.Min(effMinLum, peakLum - 12));
+            if (peakLum > effMaxLum - 10) effMaxLum = Math.Min(195, Math.Max(effMaxLum, peakLum + 12));
+        }
+
         // 1. Segment solid gray poché mask, blue glazing mask, and dark ink mask
         var rawGray = new bool[w * h];
         var blueMask = new bool[w * h];
@@ -286,10 +316,10 @@ public static class DeterministicPlanDetector
 
                 if (b - r >= opt.MinBlueLeadOverRed && b - g >= opt.MinBlueLeadOverGreen && b >= 145)
                     blueMask[idx] = true;
-                else if (chroma <= opt.MaxGrayChroma && lum >= opt.MinWallGrayLum && lum <= opt.MaxWallGrayLum)
+                else if (chroma <= opt.MaxGrayChroma && lum >= effMinLum && lum <= effMaxLum)
                     rawGray[idx] = true;
 
-                if (lum < 115)
+                if (lum < Math.Min(115, effMinLum - 2))
                     inkMask[idx] = true;
             }
         }
@@ -1213,7 +1243,7 @@ public static class DeterministicPlanDetector
             var match = merged.FirstOrDefault(m =>
                 m.IsHorizontal == b.IsHorizontal &&
                 Math.Abs(m.CenterCoord - b.CenterCoord) <= 8.0 &&
-                Math.Abs(m.AvgThicknessPx - b.AvgThicknessPx) <= 6.5 &&
+                Math.Abs(m.AvgThicknessPx - b.AvgThicknessPx) <= Math.Min(6.5, Math.Max(2.5, 0.35 * Math.Max(m.AvgThicknessPx, b.AvgThicknessPx))) &&
                 b.Start <= m.End + 8.0 && b.End >= m.Start - 8.0);
             if (match is not null)
             {

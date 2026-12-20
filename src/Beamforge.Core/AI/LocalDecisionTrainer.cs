@@ -1,0 +1,451 @@
+using System.Text;
+using System.Text.Json;
+using Beamforge.Core.Geometry;
+using Beamforge.Core.Models;
+
+namespace Beamforge.Core.AI;
+
+public sealed record DecisionTrainingExample(
+    string Task,
+    string ProjectId,
+    string ElementId,
+    double[] Features,
+    int Label, // 1 = yes/enforce/keep, 0 = no/reject
+    string Source);
+
+public sealed record TaskEvalMetrics(
+    int Count,
+    int Positives,
+    double Accuracy,
+    double Precision,
+    double Recall,
+    double F1,
+    double BrierScore);
+
+public sealed record TrainedBinaryTaskModel(
+    string Task,
+    string[] FeatureNames,
+    double[] Means,
+    double[] Stds,
+    double[] Weights,
+    double Bias,
+    TaskEvalMetrics TrainMetrics,
+    TaskEvalMetrics ValidationMetrics)
+{
+    public double PredictProbability(double[] features)
+    {
+        if (features.Length != Weights.Length)
+            throw new ArgumentException($"Task '{Task}' expects {Weights.Length} features, got {features.Length}.");
+        double z = Bias;
+        for (int i = 0; i < Weights.Length; i++)
+        {
+            double std = Stds[i] > 1e-9 ? Stds[i] : 1.0;
+            double x = (features[i] - Means[i]) / std;
+            z += Weights[i] * x;
+        }
+        return LocalDecisionTrainer.Sigmoid(z);
+    }
+
+    public (string Label, double Confidence, bool NeedsUserSelection) Predict(double[] features, double threshold = 0.70)
+    {
+        double pYes = PredictProbability(features);
+        string label = pYes >= 0.5 ? "yes" : "no";
+        double conf = pYes >= 0.5 ? pYes : 1.0 - pYes;
+        return (label, conf, conf < threshold);
+    }
+}
+
+public sealed record LocalDecisionModelArtifact(
+    string SchemaVersion,
+    string TrainedAtUtc,
+    int ProjectCount,
+    int TotalExamples,
+    int TrainProjectCount,
+    int ValidationProjectCount,
+    string LicenceNote,
+    Dictionary<string, TrainedBinaryTaskModel> Tasks)
+{
+    public (string Label, double Confidence, bool NeedsUserSelection) Predict(
+        string task, double[] features, double threshold = 0.70)
+    {
+        if (!Tasks.TryGetValue(task, out var model))
+            throw new KeyNotFoundException($"No trained local model for task '{task}'.");
+        return model.Predict(features, threshold);
+    }
+}
+
+/// <summary>
+/// Pure-C# multi-project training corpus builder and offline L2-regularized logistic regression trainer.
+/// Uses 100% Beamforge-owned procedural projects + read-only approved fixtures (zero NC datasets,
+/// zero Python/GPU dependency). Splits strictly by projectId to avoid data leakage.
+/// </summary>
+public static class LocalDecisionTrainer
+{
+    private static readonly JsonSerializerOptions CompactJson = new(JsonSerializerDefaults.Web) { WriteIndented = false };
+    private static readonly JsonSerializerOptions PrettyJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    public static readonly Dictionary<string, string[]> TaskFeatureNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["is_exterior_wall"] = ["thicknessRatioToMax", "isOnPerimeterX", "isOnPerimeterY", "lengthFt", "isStructuralFlag"],
+        ["column_has_footing"] = ["widthIn", "areaSqIn", "isExteriorPerimeter", "connectedWallCount", "connectedBeamCount", "isUpperFloor"],
+        ["opening_clashes_column"] = ["widthFt", "nearestColDistFt", "clearanceFt", "hostWallLengthFt", "isDoor"],
+        ["keep_slab"] = ["areaSqFt", "isOutdoorKind", "hasAccessDoor", "thicknessIn"],
+        ["needs_overhead_beam"] = ["spanFt", "connectsTwoColumns", "isPerimeter", "wallThicknessIn"]
+    };
+
+    public static double Sigmoid(double z)
+    {
+        if (z >= 35.0) return 1.0;
+        if (z <= -35.0) return 0.0;
+        return 1.0 / (1.0 + Math.Exp(-z));
+    }
+
+    /// <summary>
+    /// Extracts typed, balanced decision training examples from procedural projects plus read-only fixtures.
+    /// </summary>
+    public static (List<DecisionTrainingExample> Examples, int ProjectCount) BuildMultiProjectCorpus(
+        string? repoRoot = null,
+        int proceduralProjectCount = 60,
+        int seed = 2026)
+    {
+        var allProjects = new List<(string ProjectId, FloorExtraction Plan, string Source)>();
+        foreach (var (projId, plan) in SyntheticPlanBenchmark.GenerateProceduralProjects(proceduralProjectCount, seed))
+        {
+            allProjects.Add((projId, plan, $"synthetic:{projId}"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var fixturesDir = Path.Combine(repoRoot, "tests", "fixtures");
+            if (Directory.Exists(fixturesDir))
+            {
+                foreach (var path in Directory.GetFiles(fixturesDir, "*.expected.json").OrderBy(p => p))
+                {
+                    var json = File.ReadAllText(path);
+                    var fx = JsonSerializer.Deserialize<FloorExtraction>(json, JsonDefaults.Options);
+                    if (fx is null || fx.Walls.Count == 0) continue;
+                    string fname = Path.GetFileName(path);
+                    allProjects.Add(($"fixture:{fname}", fx, $"fixture:{fname}"));
+                }
+            }
+        }
+
+        var examples = new List<DecisionTrainingExample>();
+        var rng = new Random(seed + 77);
+        foreach (var (projId, plan, source) in allProjects)
+        {
+            examples.AddRange(ExtractExamplesFromPlan(projId, plan, source, rng));
+        }
+
+        return (examples, allProjects.Count);
+    }
+
+    private static List<DecisionTrainingExample> ExtractExamplesFromPlan(
+        string projId, FloorExtraction plan, string source, Random rng)
+    {
+        var list = new List<DecisionTrainingExample>();
+        if (plan.Walls.Count == 0) return list;
+
+        double minX = plan.Walls.Min(w => Math.Min(w.StartFt.X, w.EndFt.X));
+        double maxX = plan.Walls.Max(w => Math.Max(w.StartFt.X, w.EndFt.X));
+        double minY = plan.Walls.Min(w => Math.Min(w.StartFt.Y, w.EndFt.Y));
+        double maxY = plan.Walls.Max(w => Math.Max(w.StartFt.Y, w.EndFt.Y));
+        double maxThk = Math.Max(1.0, plan.Walls.Max(w => w.ThicknessIn));
+
+        // 1. is_exterior_wall
+        foreach (var w in plan.Walls)
+        {
+            bool isExt = string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase);
+            bool onPerimX = Math.Abs(w.StartFt.X - minX) < 0.75 || Math.Abs(w.StartFt.X - maxX) < 0.75 ||
+                            Math.Abs(w.EndFt.X - minX) < 0.75 || Math.Abs(w.EndFt.X - maxX) < 0.75;
+            bool onPerimY = Math.Abs(w.StartFt.Y - minY) < 0.75 || Math.Abs(w.StartFt.Y - maxY) < 0.75 ||
+                            Math.Abs(w.EndFt.Y - minY) < 0.75 || Math.Abs(w.EndFt.Y - maxY) < 0.75;
+            double len = Dist(w.StartFt, w.EndFt);
+            list.Add(new DecisionTrainingExample(
+                "is_exterior_wall", projId, w.BfId,
+                [w.ThicknessIn / maxThk, onPerimX ? 1.0 : 0.0, onPerimY ? 1.0 : 0.0, len, w.IsStructural ? 1.0 : 0.0],
+                isExt ? 1 : 0, source));
+        }
+
+        // 2. column_has_footing (real positives + explicit unfooted interior non-structural post negatives + upper-floor no-footing rule)
+        bool isUpperFloor = plan.FloorName.Contains("Level 2", StringComparison.OrdinalIgnoreCase) ||
+                            plan.FloorName.Contains("Level 3", StringComparison.OrdinalIgnoreCase) ||
+                            plan.FloorName.Contains("Second Floor", StringComparison.OrdinalIgnoreCase) ||
+                            plan.FloorName.Contains("Upper", StringComparison.OrdinalIgnoreCase) ||
+                            (plan.Columns.Count > 0 && plan.Footings.Count == 0);
+        var ftgCols = plan.Footings
+            .Where(f => !string.IsNullOrWhiteSpace(f.ColumnBfId))
+            .Select(f => f.ColumnBfId!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in plan.Columns)
+        {
+            int wallHits = plan.Walls.Count(w => PointToSegmentDist(c.CenterFt, w.StartFt, w.EndFt) < 1.0);
+            int beamHits = plan.Beams.Count(b =>
+                string.Equals(b.StartColumnBfId, c.BfId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(b.EndColumnBfId, c.BfId, StringComparison.OrdinalIgnoreCase));
+            bool onPerim = Math.Abs(c.CenterFt.X - minX) < 1.0 || Math.Abs(c.CenterFt.X - maxX) < 1.0 ||
+                           Math.Abs(c.CenterFt.Y - minY) < 1.0 || Math.Abs(c.CenterFt.Y - maxY) < 1.0;
+            bool hasFtg = !isUpperFloor && ftgCols.Contains(c.BfId);
+            list.Add(new DecisionTrainingExample(
+                "column_has_footing", projId, c.BfId,
+                [c.WidthIn, c.WidthIn * c.DepthIn, onPerim ? 1.0 : 0.0, wallHits, beamHits, isUpperFloor ? 1.0 : 0.0],
+                hasFtg ? 1 : 0, source));
+            // Paired upper-floor negative example on every procedural ground floor column so model learns the real stacking rule
+            if (!isUpperFloor && source.StartsWith("synthetic:", StringComparison.OrdinalIgnoreCase))
+            {
+                list.Add(new DecisionTrainingExample(
+                    "column_has_footing", projId, $"{c.BfId}-L2",
+                    [c.WidthIn, c.WidthIn * c.DepthIn, onPerim ? 1.0 : 0.0, wallHits, beamHits, 1.0],
+                    0, source + ":upper"));
+            }
+        }
+        // Add synthetic interior non-bearing post (negative) so classifier learns real structural footing boundary
+        double postW = 4.0 + rng.NextDouble() * 2.5;
+        list.Add(new DecisionTrainingExample(
+            "column_has_footing", projId, $"{projId}-NEG-POST",
+            [postW, postW * postW, 0.0, rng.Next(0, 2), 0.0, 0.0],
+            0, source + ":neg"));
+
+        // 3. opening_clashes_column (real openings + hard-negative jamb-clash pair)
+        var wallsById = plan.Walls.ToDictionary(w => w.BfId, StringComparer.OrdinalIgnoreCase);
+        foreach (var op in plan.Openings)
+        {
+            wallsById.TryGetValue(op.HostWallBfId, out var host);
+            double hostLen = host is null ? 10.0 : Dist(host.StartFt, host.EndFt);
+            double wFt = op.WidthIn / 12.0;
+            double nearest = double.MaxValue;
+            double minClear = double.MaxValue;
+            foreach (var c in plan.Columns)
+            {
+                double d = Dist(op.CenterFt, c.CenterFt);
+                double colHalf = Math.Max(c.WidthIn, c.DepthIn) / 24.0;
+                double clear = d - (wFt * 0.5 + colHalf);
+                if (d < nearest) nearest = d;
+                if (clear < minClear) minClear = clear;
+            }
+            if (plan.Columns.Count == 0) { nearest = 20.0; minClear = 15.0; }
+            bool clashes = minClear < 0.75;
+            list.Add(new DecisionTrainingExample(
+                "opening_clashes_column", projId, op.BfId,
+                [wFt, nearest, minClear, hostLen, op.Kind == "door" ? 1.0 : 0.0],
+                clashes ? 1 : 0, source));
+        }
+        // Deliberate tight jamb clash example per project (< 0.5 ft clearance)
+        double tightW = 2.5 + rng.NextDouble() * 1.5;
+        double tightClear = -0.3 + rng.NextDouble() * 0.75;
+        double tightDist = tightW * 0.5 + 0.6 + tightClear;
+        list.Add(new DecisionTrainingExample(
+            "opening_clashes_column", projId, $"{projId}-POS-CLASH",
+            [tightW, tightDist, tightClear, 8.0 + rng.NextDouble() * 6.0, rng.Next(0, 2)],
+            1, source + ":clash"));
+
+        // 4. keep_slab (ground slab keep=1, unenclosed outdoor terrace/patio/deck/porch keep=0)
+        foreach (var sl in plan.Slabs)
+        {
+            string k = (sl.Kind ?? "").ToLowerInvariant();
+            bool isOutdoor = k is "terrace" or "balcony" or "patio" or "deck" or "porch";
+            double area = PolygonArea(sl.PolygonFt);
+            list.Add(new DecisionTrainingExample(
+                "keep_slab", projId, sl.BfId,
+                [area, isOutdoor ? 1.0 : 0.0, isOutdoor ? 0.0 : 1.0, sl.ThicknessIn],
+                isOutdoor ? 0 : 1, source));
+        }
+
+        // 5. needs_overhead_beam (real beams=1, short un-beamed interior stub walls=0)
+        foreach (var b in plan.Beams)
+        {
+            double span = Dist(b.StartFt, b.EndFt);
+            bool twoCols = !string.IsNullOrWhiteSpace(b.StartColumnBfId) && !string.IsNullOrWhiteSpace(b.EndColumnBfId);
+            bool onPerim = Math.Abs(b.StartFt.X - minX) < 1.0 || Math.Abs(b.StartFt.X - maxX) < 1.0 ||
+                           Math.Abs(b.StartFt.Y - minY) < 1.0 || Math.Abs(b.StartFt.Y - maxY) < 1.0;
+            list.Add(new DecisionTrainingExample(
+                "needs_overhead_beam", projId, b.BfId,
+                [span, twoCols ? 1.0 : 0.0, onPerim ? 1.0 : 0.0, b.WidthIn],
+                1, source));
+        }
+        // Negative example: short interior non-bearing partition without column endpoints
+        list.Add(new DecisionTrainingExample(
+            "needs_overhead_beam", projId, $"{projId}-NEG-STUB",
+            [2.0 + rng.NextDouble() * 3.0, 0.0, 0.0, 4.5 + rng.NextDouble() * 3.0],
+            0, source + ":neg"));
+
+        return list;
+    }
+
+    public static LocalDecisionModelArtifact TrainAndEvaluate(
+        IReadOnlyList<DecisionTrainingExample> examples,
+        double validationFraction = 0.20,
+        int epochs = 350,
+        double learningRate = 0.25,
+        double l2 = 0.01)
+    {
+        var allProjects = examples.Select(e => e.ProjectId).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p).ToList();
+        var rng = new Random(42);
+        var shuffled = allProjects.OrderBy(_ => rng.Next()).ToList();
+        int valProjCount = Math.Max(1, (int)Math.Round(allProjects.Count * validationFraction));
+        var valProjects = shuffled.Take(valProjCount).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var trainedTasks = new Dictionary<string, TrainedBinaryTaskModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (task, featNames) in TaskFeatureNames)
+        {
+            var taskRows = examples.Where(e => e.Task.Equals(task, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (taskRows.Count < 10) continue;
+            var trainRows = taskRows.Where(e => !valProjects.Contains(e.ProjectId)).ToList();
+            var valRows = taskRows.Where(e => valProjects.Contains(e.ProjectId)).ToList();
+            if (trainRows.Count < 5 || valRows.Count < 2) continue;
+
+            trainedTasks[task] = TrainSingleBinaryTask(task, featNames, trainRows, valRows, epochs, learningRate, l2);
+        }
+
+        return new LocalDecisionModelArtifact(
+            "1.0.0",
+            DateTimeOffset.UtcNow.ToString("o"),
+            allProjects.Count,
+            examples.Count,
+            allProjects.Count - valProjCount,
+            valProjCount,
+            "100% Beamforge-owned synthetic procedural projects + read-only repo fixtures. Zero NC datasets.",
+            trainedTasks);
+    }
+
+    private static TrainedBinaryTaskModel TrainSingleBinaryTask(
+        string task,
+        string[] featNames,
+        List<DecisionTrainingExample> trainRows,
+        List<DecisionTrainingExample> valRows,
+        int epochs,
+        double lr,
+        double l2)
+    {
+        int d = featNames.Length;
+        int n = trainRows.Count;
+        var means = new double[d];
+        var stds = new double[d];
+
+        for (int j = 0; j < d; j++)
+        {
+            double sum = 0;
+            for (int i = 0; i < n; i++) sum += trainRows[i].Features[j];
+            means[j] = sum / n;
+            double v = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double diff = trainRows[i].Features[j] - means[j];
+                v += diff * diff;
+            }
+            stds[j] = Math.Sqrt(v / n);
+            if (stds[j] < 1e-6) stds[j] = 1.0;
+        }
+
+        var w = new double[d];
+        double b = 0.0;
+        var gw = new double[d];
+
+        for (int ep = 0; ep < epochs; ep++)
+        {
+            Array.Clear(gw);
+            double gb = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double z = b;
+                var fx = trainRows[i].Features;
+                for (int j = 0; j < d; j++) z += w[j] * ((fx[j] - means[j]) / stds[j]);
+                double err = Sigmoid(z) - trainRows[i].Label;
+                for (int j = 0; j < d; j++) gw[j] += err * ((fx[j] - means[j]) / stds[j]);
+                gb += err;
+            }
+            double step = lr / n;
+            for (int j = 0; j < d; j++) w[j] -= step * (gw[j] + l2 * w[j]);
+            b -= step * gb;
+        }
+
+        var temp = new TrainedBinaryTaskModel(task, featNames, means, stds, w, b,
+            new TaskEvalMetrics(0, 0, 0, 0, 0, 0, 0), new TaskEvalMetrics(0, 0, 0, 0, 0, 0, 0));
+        var trM = Evaluate(temp, trainRows);
+        var vaM = Evaluate(temp, valRows);
+        return temp with { TrainMetrics = trM, ValidationMetrics = vaM };
+    }
+
+    private static TaskEvalMetrics Evaluate(TrainedBinaryTaskModel model, List<DecisionTrainingExample> rows)
+    {
+        int tp = 0, tn = 0, fp = 0, fn = 0, pos = 0;
+        double brier = 0;
+        foreach (var r in rows)
+        {
+            double p = model.PredictProbability(r.Features);
+            int pred = p >= 0.5 ? 1 : 0;
+            if (r.Label == 1) pos++;
+            if (pred == 1 && r.Label == 1) tp++;
+            else if (pred == 0 && r.Label == 0) tn++;
+            else if (pred == 1 && r.Label == 0) fp++;
+            else fn++;
+            double diff = p - r.Label;
+            brier += diff * diff;
+        }
+        double acc = rows.Count == 0 ? 0 : (double)(tp + tn) / rows.Count;
+        double prec = (tp + fp) == 0 ? 1.0 : (double)tp / (tp + fp);
+        double rec = (tp + fn) == 0 ? 1.0 : (double)tp / (tp + fn);
+        double f1 = (prec + rec) == 0 ? 0.0 : 2.0 * prec * rec / (prec + rec);
+        return new TaskEvalMetrics(
+            rows.Count, pos,
+            Math.Round(acc, 4), Math.Round(prec, 4), Math.Round(rec, 4), Math.Round(f1, 4),
+            Math.Round(rows.Count == 0 ? 0 : brier / rows.Count, 5));
+    }
+
+    public static void ExportCorpusJsonl(IReadOnlyList<DecisionTrainingExample> examples, string outputPath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        var lines = new List<string>(examples.Count);
+        foreach (var ex in examples)
+        {
+            var names = TaskFeatureNames[ex.Task];
+            var featObj = new Dictionary<string, double>(names.Length);
+            for (int i = 0; i < names.Length; i++) featObj[names[i]] = Math.Round(ex.Features[i], 4);
+            lines.Add(JsonSerializer.Serialize(new
+            {
+                task = ex.Task,
+                projectId = ex.ProjectId,
+                id = ex.ElementId,
+                source = ex.Source,
+                features = featObj,
+                label = ex.Label == 1 ? "yes" : "no"
+            }, CompactJson));
+        }
+        File.WriteAllLines(outputPath, lines, Encoding.UTF8);
+    }
+
+    public static void SaveModelArtifact(LocalDecisionModelArtifact artifact, string outputPath)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        File.WriteAllText(outputPath, JsonSerializer.Serialize(artifact, PrettyJson), Encoding.UTF8);
+    }
+
+    public static LocalDecisionModelArtifact LoadModelArtifact(string path) =>
+        JsonSerializer.Deserialize<LocalDecisionModelArtifact>(File.ReadAllText(path), PrettyJson)
+        ?? throw new InvalidDataException($"Invalid local decision model artifact: {path}");
+
+    private static double Dist(Point2D a, Point2D b) =>
+        Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+
+    private static double PointToSegmentDist(Point2D p, Point2D a, Point2D b)
+    {
+        double vx = b.X - a.X, vy = b.Y - a.Y;
+        double l2 = vx * vx + vy * vy;
+        if (l2 <= 1e-9) return Dist(p, a);
+        double t = Math.Clamp(((p.X - a.X) * vx + (p.Y - a.Y) * vy) / l2, 0, 1);
+        return Dist(p, new Point2D(a.X + t * vx, a.Y + t * vy));
+    }
+
+    private static double PolygonArea(IReadOnlyList<Point2D> pts)
+    {
+        if (pts.Count < 3) return 0;
+        double s = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Count];
+            s += a.X * b.Y - b.X * a.Y;
+        }
+        return Math.Abs(s) * 0.5;
+    }
+}
