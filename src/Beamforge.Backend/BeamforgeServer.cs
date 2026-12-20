@@ -585,6 +585,15 @@ public static class BeamforgeServer
                         try { Directory.Delete(tmpDir, true); } catch { }
                     }
 
+                    if (cv.Walls.Count == 0 && cv.Columns.Count == 0)
+                    {
+                        var errEmptyCv =
+                            "Deterministic CV found 0 poché walls on this sheet (it may be a color-filled or thin-line architectural PDF, or the saved calibration may belong to a different image). " +
+                            "No AI vote tokens were spent. Recalibrate Origin/Scale for this sheet or provide an AutoCAD DXF/DWG or dark-poché raster plan.";
+                        ctx.Progress.Complete(floor.Id, errEmptyCv, "failed-with-reason");
+                        return Results.UnprocessableEntity(new { error = errEmptyCv, zeroWallsDetected = true });
+                    }
+
                     ctx.Progress.Advance(floor.Id, "Running 5-agent team (Gemini + Z.ai + Groq -> OpenRouter sub -> Laya tie-only)...", 55);
                     var defaults = ctx.Parameters.ResolveForFloor(ctx.Repo, project, floor);
                     var voteReport = await ctx.Orchestrator.ClassifyWithTeamAsync(fileBytes, plan.MimeType, cv, floor.Name, defaults, ct);

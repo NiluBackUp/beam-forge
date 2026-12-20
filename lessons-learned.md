@@ -539,3 +539,15 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - `panel_ui.py`: for `.pdf` items with a non-empty rendered `thumbPath`, upload that exact single-page PNG; add `pages[]` fallback + explicit missing-`planId` guard so `/api/plans/None/extract` can never be called.
   - `DrawingIntakeClassifier.cs`: added `hasExplicitSectionTitle` check (`building/cross/longitudinal/wall/stair section`) ahead of `scorePlanPhrase` when neither `"floor plan"` nor `"room legend"` appears (`16/16` accurate on `sampleInputData.pdf`).
 - **Rule added:** Always extract the exact single rendered sheet PNG during multi-page PDF Auto-Run dispatch, handle both `{plan}` and `{pages[]}` upload responses, and check explicit section titles before generic level/room keyword scoring.
+
+## 39. Empty-Wall `Sequence contains no elements` Crash on Thin-Line Color-Filled PDFs (2026-12-20)
+- **Symptom:** Running Auto Run on `sampleInputData.pdf` uploaded `drw_006.png` (`p6`, Level 1) cleanly, then crashed with `AUTO-RUN FAILED: Sequence contains no elements`.
+- **Root cause:**
+  1. `drw_006.png` is a color-filled 1:100 metric Revit sheet with ultra-thin black line walls (2–4 px at 1100 px) — not thick neutral-grey poché — so `DeterministicPlanDetector` returned `walls.Count == 0`.
+  2. `DeterministicPlanDetector.InferStructuralColumns` called `walls.Min(...)` / `walls.Max(...)` with no `walls.Count == 0` guard, throwing `InvalidOperationException: Sequence contains no elements`.
+  3. Notice also: `flr_741e8517db63` still carried calibration from the earlier `709x1050` raster plan while extracting the `1100x778` PDF sheet.
+- **Fixes:**
+  - `DeterministicPlanDetector.cs`: guard `if (walls.Count == 0) return (inferred, selectors);` at the top of `InferStructuralColumns`.
+  - `BeamforgeServer.cs`: short-circuit with an honest `422` message when `cv.Walls.Count == 0 && cv.Columns.Count == 0` so zero AI vote tokens are wasted on empty geometry.
+  - `Test 44`: added blank-sheet `DeterministicPlanDetector.Detect` regression test (`blankCv=OK`).
+- **Rule added:** Always guard LINQ `.Min()/.Max()/.Average()/.First()` against empty wall/column lists, never burn AI tokens voting on 0 detected walls, and support thin-line color-stripped wall detection as a dedicated CV upgrade for Revit color-scheme sheets.

@@ -1102,6 +1102,9 @@ public static class DeterministicPlanDetector
         var allCols = new List<CandidateColumn>(existingCols);
         int nextIdx = existingCols.Count + 1;
 
+        if (walls.Count == 0)
+            return (inferred, selectors);
+
         const double dedupFt = 1.05;
         var hWalls = walls.Where(w => w.Orientation == "H").ToList();
         var vWalls = walls.Where(w => w.Orientation == "V").ToList();

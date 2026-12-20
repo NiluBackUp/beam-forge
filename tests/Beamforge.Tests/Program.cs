@@ -4201,7 +4201,15 @@ static async Task TestAdversarialStressReviewAsync(string root)
         Assert(bldgSec.Role == "section" && !DrawingIntakeClassifier.IsBuildableRole(bldgSec.Role),
             $"Building section misclassified: {bldgSec}");
 
-        // 8. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, single-page PDF upload, safe plan_id)
+        // 8. DeterministicPlanDetector must NEVER crash with 'Sequence contains no elements' when a sheet yields 0 walls
+        var blankRgb = new RgbImage(200, 150, new byte[200 * 150 * 3]);
+        Array.Fill(blankRgb.Rgb, (byte)255);
+        var blankTf = new PlanTransform(16.5, new Point2D(0, 0), new ImageBoundsPx(200, 150));
+        var blankCv = DeterministicPlanDetector.Detect(blankRgb, blankTf, "Blank Test");
+        Assert(blankCv.Walls.Count == 0 && blankCv.Columns.Count == 0,
+            $"Expected 0 walls/cols on blank sheet without throwing, got {blankCv.Walls.Count}W/{blankCv.Columns.Count}C");
+
+        // 9. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, single-page PDF upload, safe plan_id)
         var py = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
         Assert(py.Contains("_url_quote(") && py.Contains("t.daemon = True") && !py.Contains("daemon="),
             "panel_ui.py must URL-encode CSM search and use IronPython-safe background threading");
@@ -4210,7 +4218,7 @@ static async Task TestAdversarialStressReviewAsync(string root)
         Assert(py.Contains("upload_path = tp") && py.Contains("up.get(\"pages\")") && py.Contains("Upload returned no planId"),
             "panel_ui.py must upload rendered single-page PNG for PDFs and handle pages[] fallback without calling /plans/None/extract");
 
-        Console.WriteLine($"    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK pdfPng={rendered[0].PngBytes.Length}B elevDatum=OK secTitle=OK uiSafety=OK");
+        Console.WriteLine($"    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK pdfPng={rendered[0].PngBytes.Length}B elevDatum=OK secTitle=OK blankCv=OK uiSafety=OK");
     }
     finally
     {
