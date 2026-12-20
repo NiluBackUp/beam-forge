@@ -746,8 +746,23 @@ def _ar_dispatch_step(dctx):
             r_ext = _backend_request(env, "POST", "/api/autorun/runs/{0}/item-state".format(rid), {"itemId": item_id, "stage": "extracting"})
             _safe_snap(r_ext.get("run"))
 
-            up = _upload_plan_file(env, flr_id, src_path)
+            upload_path = src_path
+            tp = cur_item.get("thumbPath") or ""
+            if src_path.lower().endswith(".pdf") and tp and os.path.isfile(tp) and os.path.getsize(tp) > 0:
+                upload_path = tp
+            _safe_log("{0}: uploading sheet '{1}'".format(floor_name, os.path.basename(upload_path)))
+            up = _upload_plan_file(env, flr_id, upload_path)
             plan_id = (up.get("plan") or {}).get("id")
+            if not plan_id:
+                pgs = up.get("pages") or []
+                pg_idx = max(0, int(cur_item.get("pageNumber") or 1) - 1)
+                if pg_idx < len(pgs):
+                    plan_id = (pgs[pg_idx] or {}).get("id")
+                elif pgs:
+                    plan_id = (pgs[0] or {}).get("id")
+            if not plan_id:
+                _ui_call(lambda: _finish_fail(item_id, "Upload returned no planId for " + os.path.basename(upload_path)))
+                return
             ext_res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(plan_id), {}, timeout_sec=180)
             elems = [builder.normalize_element_record(e) for e in (ext_res.get("elements") or [])]
             if not elems:

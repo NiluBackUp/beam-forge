@@ -199,6 +199,8 @@ public static partial class DrawingIntakeClassifier
         int scorePlanPhrase = Hits(lower, "floor plan", "ground floor", "first floor", "second floor", "level 1 plan", "level 2 plan", "typical floor", "room legend", "observation deck");
         bool hasElevationDatumStack = (lower.Contains("roof line") || lower.Contains("ceiling"))
             && (lower.Contains("foundation") || lower.Contains("level 2") || lower.Contains("living rm"));
+        bool hasExplicitSectionTitle = lower.Contains("building section") || lower.Contains("cross section")
+            || lower.Contains("longitudinal section") || lower.Contains("wall section") || lower.Contains("stair section");
 
         if (scoreTitle >= 2)
             return ("reference", 0.88, "ocr_title_block", false, null);
@@ -208,7 +210,9 @@ public static partial class DrawingIntakeClassifier
             return ("schedule", 0.86, "ocr_schedule", false, null);
         if (scoreSite >= 1 && scorePlanPhrase == 0 && scoreRoomLegend <= 1)
             return ("reference", 0.84, "ocr_site_plan", false, null);
-        if (hasElevationDatumStack && scorePlanPhrase == 0 && scoreRoomLegend <= 1 && !lower.Contains("building section") && !lower.Contains("longitudinal section") && !lower.Contains("stair section"))
+        if (hasExplicitSectionTitle && !lower.Contains("floor plan") && !lower.Contains("room legend"))
+            return ("section", 0.88, "ocr_section", false, null);
+        if (hasElevationDatumStack && scorePlanPhrase == 0 && scoreRoomLegend <= 1 && !hasExplicitSectionTitle)
             return ("elevation", 0.84, "ocr_elevation_datum", false, null);
         if (scoreFoundation >= 1)
             return ("foundation", 0.86, "ocr_foundation", false, 0);

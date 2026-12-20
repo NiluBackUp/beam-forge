@@ -528,3 +528,14 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - `DrawingIntakeClassifier.cs`: added `hasElevationDatumStack` guard (`("roof line"|"ceiling") && ("foundation"|"level 2"|"living rm")`) before `scoreFoundation` → classifies elevation datum sheets as `elevation`.
   - `Test 44`: added end-to-end `LocalPdfRenderer` test using an in-memory valid PDF (asserts non-zero bytes + PNG magic header `89 50 4E 47`) and elevation-datum regression check.
 - **Rule added:** Always set `$ErrorActionPreference = "Stop"` in generated PowerShell WinRT helpers, use `AwaitAction` for `IAsyncAction` and `[System.IO.WindowsRuntimeStreamExtensions]` for streams, reject 0-byte rendered images immediately, and test PDF renderers against real PDF bytes (never mock PNGs alone).
+
+## 38. Auto-Run PDF `Plan file not found` Bug & `p15` Building Section Precedence (2026-12-20)
+- **Symptom:** After `d1650e5`, all 16 real PDF thumbnails rendered and auto-classified inside Revit 2024, but clicking **Start Auto Run** failed immediately with `0/3 floor(s) built | Plan file not found`.
+- **Root cause:**
+  1. `POST /api/floors/{floorId}/plans` returns `{ "renderedFromPdf": true, "pages": [...] }` (no top-level `"plan"` key) for PDFs. `panel_ui.py` read `(up.get("plan") or {}).get("id")` -> `None` and called `POST /api/plans/None/extract` (`404 Plan file not found`).
+  2. Even if `plan_id` had resolved, uploading the full 16-page `sourcePath` PDF for every floor would extract page 1 (3D cover) instead of the assigned sheet PNG (`drw_006.png` / `drw_007.png`).
+  3. On `sampleInputData.pdf` page 15 (`West 1 : 100 Building Section`), multiple level/room words caused `ocr_floor_plan` to beat `scoreSection`.
+- **Fixes:**
+  - `panel_ui.py`: for `.pdf` items with a non-empty rendered `thumbPath`, upload that exact single-page PNG; add `pages[]` fallback + explicit missing-`planId` guard so `/api/plans/None/extract` can never be called.
+  - `DrawingIntakeClassifier.cs`: added `hasExplicitSectionTitle` check (`building/cross/longitudinal/wall/stair section`) ahead of `scorePlanPhrase` when neither `"floor plan"` nor `"room legend"` appears (`16/16` accurate on `sampleInputData.pdf`).
+- **Rule added:** Always extract the exact single rendered sheet PNG during multi-page PDF Auto-Run dispatch, handle both `{plan}` and `{pages[]}` upload responses, and check explicit section titles before generic level/room keyword scoring.

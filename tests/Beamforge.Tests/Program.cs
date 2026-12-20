@@ -4193,19 +4193,24 @@ static async Task TestAdversarialStressReviewAsync(string root)
                rendered[0].PngBytes[2] == 0x4E && rendered[0].PngBytes[3] == 0x47,
             $"LocalPdfRenderer must output valid non-zero PNG bytes, got count={rendered.Count}, len={(rendered.Count > 0 ? rendered[0].PngBytes.Length : 0)}");
 
-        // 7. Elevation vertical datum stack must NOT be misclassified as a buildable 'foundation' plan
+        // 7. Elevation vertical datum stack & explicit Building Section must NOT become buildable floor plans
         var elevDatum = DrawingIntakeClassifier.Classify("sample p2.pdf", 2, "Roof Line 6000 Level 2 3000 Ceiling 2700 Living Rm -550 Foundation -800");
         Assert(elevDatum.Role == "elevation" && !DrawingIntakeClassifier.IsBuildableRole(elevDatum.Role),
             $"Elevation datum stack misclassified: {elevDatum}");
+        var bldgSec = DrawingIntakeClassifier.Classify("sample p15.pdf", 15, "West 1 : 100 Building Section Typical Wall Roof Connection Level 2 Level 1 Living Rm Hall Bath");
+        Assert(bldgSec.Role == "section" && !DrawingIntakeClassifier.IsBuildableRole(bldgSec.Role),
+            $"Building section misclassified: {bldgSec}");
 
-        // 8. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, restored handlers)
+        // 8. panel_ui.py safety invariants (URL quote, background thread without daemon= kwarg, single-page PDF upload, safe plan_id)
         var py = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
         Assert(py.Contains("_url_quote(") && py.Contains("t.daemon = True") && !py.Contains("daemon="),
             "panel_ui.py must URL-encode CSM search and use IronPython-safe background threading");
         Assert(py.Contains("interpret-instruction") && py.Contains("delete_detail_lines_confirmed") && py.Contains("MouseLeftButtonDown"),
             "panel_ui.py must keep working instruction patch, confirmed detail-line delete, and 2-pt canvas click");
+        Assert(py.Contains("upload_path = tp") && py.Contains("up.get(\"pages\")") && py.Contains("Upload returned no planId"),
+            "panel_ui.py must upload rendered single-page PNG for PDFs and handle pages[] fallback without calling /plans/None/extract");
 
-        Console.WriteLine($"    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK pdfPng={rendered[0].PngBytes.Length}B elevDatum=OK uiSafety=OK");
+        Console.WriteLine($"    [Stress44] corruptOcr=OK spacesPath=OK nonPollutingMemory=OK learnedRecall=OK allRolesResume=OK csm8Threads=OK pdfPng={rendered[0].PngBytes.Length}B elevDatum=OK secTitle=OK uiSafety=OK");
     }
     finally
     {
