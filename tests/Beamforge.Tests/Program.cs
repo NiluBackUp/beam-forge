@@ -13,6 +13,7 @@ using Beamforge.Core.Families;
 using Beamforge.Core.Geometry;
 using Beamforge.Core.Models;
 using Beamforge.Core.Parameters;
+using Beamforge.Core.Revit;
 using Beamforge.Core.Storage;
 using Beamforge.Installer;
 using Microsoft.AspNetCore.Builder;
@@ -93,7 +94,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("41. CSM Content Manager Library: Sample 82-Family Seed, SHA-256 Dedupe Import, Search, Missing Report & Rules", () => TestCsmLibraryAsync(rootDir)),
     ("42. Editable Drawing Register & Stale Heartbeat Fix: 16 Ambiguous PDF Sheets Unblocked by Assignment, 0-Plan Approve 400", () => TestEditableRegisterAndHeartbeatFixAsync(rootDir)),
     ("43. Auto-Read Whole-PDF OCR Classifier, Scale/Unit Detection, Learned Role Memory & OpenRouter Failover", () => TestAutoReadPdfOcrAndFailoverAsync(rootDir)),
-    ("44. Adversarial Stress Test: Corrupt/Empty OCR Inputs, Non-Polluting Register Memory, All Buildable Roles Resume & Concurrent CSM", () => TestAdversarialStressReviewAsync(rootDir))
+    ("44. Adversarial Stress Test: Corrupt/Empty OCR Inputs, Non-Polluting Register Memory, All Buildable Roles Resume & Concurrent CSM", () => TestAdversarialStressReviewAsync(rootDir)),
+    ("45. Visibility/Graphics Prompt Parser, AllowList Security, Pin/Unpin, Type Swap & Sunken Room Slab Offsets", () => TestVisibilityGraphicsParserAndAllowListAsync())
 };
 
 int passed = 0, failed = 0;
@@ -4252,6 +4254,71 @@ static async Task TestAdversarialStressReviewAsync(string root)
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static Task TestVisibilityGraphicsParserAndAllowListAsync()
+{
+    // 1. Combined hide + isolate in 3D view
+    var p1 = VisibilityCommandParser.ParsePrompt("hide and isolate all beams and columns in 3D");
+    Assert(p1.Scope == "3d_view" && p1.RequiresConfirmation && p1.Actions.Count == 1 &&
+           p1.Actions[0].Action == "isolate" && p1.Actions[0].Categories.Contains("beams") && p1.Actions[0].Categories.Contains("columns"),
+        $"Expected isolate beams+columns in 3D, got {JsonSerializer.Serialize(p1)}");
+    Assert(VisibilityAllowList.ValidatePatch(p1, out var e1), $"Valid patch rejected: {string.Join(";", e1)}");
+
+    // 2. Display styles: Shaded, Consistent Colors, Hidden Line
+    var pShade = VisibilityCommandParser.ParsePrompt("I want to see the view in a shaded view");
+    Assert(pShade.Actions.Any(a => a.Action == "set_display_style" && a.DisplayStyle == "Shading"),
+        $"Expected Shading style, got {JsonSerializer.Serialize(pShade)}");
+    var pCC = VisibilityCommandParser.ParsePrompt("change from hidden line to consistent colors");
+    Assert(pCC.Actions.Any(a => a.Action == "set_display_style" && a.DisplayStyle == "ConsistentColors"),
+        $"Expected ConsistentColors style, got {JsonSerializer.Serialize(pCC)}");
+    var pHL = VisibilityCommandParser.ParsePrompt("switch to hidden line");
+    Assert(pHL.Actions.Any(a => a.Action == "set_display_style" && a.DisplayStyle == "HiddenLine"),
+        $"Expected HiddenLine style, got {JsonSerializer.Serialize(pHL)}");
+
+    // 3. Pin / unpin grids & levels
+    var pPin = VisibilityCommandParser.ParsePrompt("pin grids and levels");
+    Assert(pPin.Actions.Any(a => a.Action == "pin" && a.Categories.Contains("grids") && a.Categories.Contains("levels")),
+        $"Expected pin grids+levels, got {JsonSerializer.Serialize(pPin)}");
+    var pUnpin = VisibilityCommandParser.ParsePrompt("unpin grids");
+    Assert(pUnpin.Actions.Any(a => a.Action == "unpin" && a.Categories.Contains("grids")),
+        $"Expected unpin grids, got {JsonSerializer.Serialize(pUnpin)}");
+
+    // 4. Family/type swap with selected foundations/beams (never invents code!)
+    var pSwap = VisibilityCommandParser.ParsePrompt("replace beam with timber beam", ["BM-01", "BM-02"]);
+    Assert(pSwap.Destructive && pSwap.Actions.Any(a => a.Action == "swap_type" && a.Categories.Contains("beams") &&
+           a.TargetBfIds.Contains("BM-01") && a.TargetTypeName!.Contains("timber", StringComparison.OrdinalIgnoreCase)),
+        $"Expected swap_type timber beam, got {JsonSerializer.Serialize(pSwap)}");
+
+    // 5. Per-room sunken slab offset (-5 in attached bath below bedroom)
+    var pSlab = VisibilityCommandParser.ParsePrompt("set attached bath slab 5 inches below bedroom slab");
+    Assert(pSlab.Actions.Any(a => a.Action == "set_slab_offset" && a.ElevationOffsetIn == -5.0 && a.RoomKeyword == "attached bath"),
+        $"Expected -5 in attached bath slab offset, got {JsonSerializer.Serialize(pSlab)}");
+
+    // 6. Remove detail lines flagged destructive + confirmation required
+    var pDel = VisibilityCommandParser.ParsePrompt("remove all detail lines");
+    Assert(pDel.Destructive && pDel.RequiresConfirmation && pDel.Actions.Any(a => a.Action == "remove_detail_lines"),
+        $"Expected destructive remove_detail_lines, got {JsonSerializer.Serialize(pDel)}");
+
+    // 7. Arbitrary code injection blocked cleanly
+    var pEvil = VisibilityCommandParser.ParsePrompt("import os; os.system('rm -rf /')");
+    Assert(pEvil.Actions.Count == 0 && pEvil.Warnings.Count > 0, "Code injection must yield 0 actions + warning");
+
+    // 8. AllowList rejects unsupported action, category, style, and <3 boundary vertices
+    var bad = new VisibilityActionPatch
+    {
+        Actions =
+        [
+            new() { Action = "run_python", Categories = ["curtain_wall"] },
+            new() { Action = "set_display_style", DisplayStyle = "NeonGlow" },
+            new() { Action = "update_slab_boundary", BoundaryFt = [new(0, 0), new(5, 0)] }
+        ]
+    };
+    Assert(!VisibilityAllowList.ValidatePatch(bad, out var badErrs) && badErrs.Count >= 4,
+        $"AllowList must reject invalid actions/categories/styles/boundaries, got {badErrs.Count} errors");
+
+    Console.WriteLine("    [VgParser45] isolate3d=OK styles=OK pinUnpin=OK swapType=OK bathSlabMinus5=OK detailDel=OK injectionBlocked=OK allowList=OK");
+    return Task.CompletedTask;
 }
 
 static byte[] BuildMinimalValidPdfBytes(string text)

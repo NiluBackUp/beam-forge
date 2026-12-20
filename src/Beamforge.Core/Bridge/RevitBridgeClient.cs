@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Beamforge.Core.Configuration;
 using Beamforge.Core.Models;
+using Beamforge.Core.Revit;
 
 namespace Beamforge.Core.Bridge;
 
@@ -131,6 +132,65 @@ public sealed class RevitBridgeClient(EnvConfig env, HttpClient? httpClient = nu
         catch (Exception ex)
         {
             return (false, null, ex.Message);
+        }
+    }
+
+    public async Task<BridgeVgApplyResponse> ApplyVisibilityPatchAsync(VisibilityActionPatch patch, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, "/beamforge/vg/apply");
+            req.Content = new StringContent(JsonSerializer.Serialize(patch, JsonDefaults.Options), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return new BridgeVgApplyResponse { Ok = false, Error = $"Bridge HTTP {(int)resp.StatusCode}: {body}" };
+            return JsonSerializer.Deserialize<BridgeVgApplyResponse>(body, JsonDefaults.Options)
+                ?? new BridgeVgApplyResponse { Ok = false, Error = "Empty VG apply response." };
+        }
+        catch (Exception ex)
+        {
+            return new BridgeVgApplyResponse { Ok = false, Error = ex.Message };
+        }
+    }
+
+    public async Task<BridgeLiveFamiliesResponse> GetLiveFamiliesAsync(string? categoryFilter = null, CancellationToken ct = default)
+    {
+        try
+        {
+            var route = string.IsNullOrWhiteSpace(categoryFilter)
+                ? "/beamforge/revit/families"
+                : $"/beamforge/revit/families?category={Uri.EscapeDataString(categoryFilter)}";
+            using var req = CreateRequest(HttpMethod.Get, route);
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return new BridgeLiveFamiliesResponse { Ok = false, Error = $"Bridge HTTP {(int)resp.StatusCode}: {body}" };
+            return JsonSerializer.Deserialize<BridgeLiveFamiliesResponse>(body, JsonDefaults.Options)
+                ?? new BridgeLiveFamiliesResponse { Ok = false, Error = "Empty live families response." };
+        }
+        catch (Exception ex)
+        {
+            return new BridgeLiveFamiliesResponse { Ok = false, Error = ex.Message };
+        }
+    }
+
+    public async Task<BridgeLiveModelSyncResponse> SyncModelFromRevitAsync(string? floorId = null, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, "/beamforge/revit/model-sync");
+            req.Content = new StringContent(JsonSerializer.Serialize(new { floorId = floorId ?? "" }, JsonDefaults.Options), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return new BridgeLiveModelSyncResponse { Ok = false, Error = $"Bridge HTTP {(int)resp.StatusCode}: {body}" };
+            return JsonSerializer.Deserialize<BridgeLiveModelSyncResponse>(body, JsonDefaults.Options)
+                ?? new BridgeLiveModelSyncResponse { Ok = false, Error = "Empty model sync response." };
+        }
+        catch (Exception ex)
+        {
+            return new BridgeLiveModelSyncResponse { Ok = false, Error = ex.Message };
         }
     }
 
