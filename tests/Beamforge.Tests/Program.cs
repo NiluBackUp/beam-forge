@@ -99,7 +99,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("46. Backend VG/Sync API: Confirmed Apply, Live Families, Bidirectional Sync & Per-Room Slab Boundary/Offset Update", () => TestBackendVgSyncAndSlabApiAsync(rootDir)),
     ("47. Brand-New-Device Autonomous Guide Loader, Generalized Phase 3 Validator & Zero-PDF-Knowledge Check", () => TestBrandNewDeviceAutonomousGuideAsync(rootDir)),
     ("48. Six-Agent Parallel Planner: Intake Guard, MEP No-Input, Validator Locks, Separate Counters & Doc Preview", () => TestSixAgentParallelPlannerAsync(rootDir)),
-    ("49. Six-Agent Backend API: Doc Setup Lock, Unconfirmed Intake 409, Validator 409, Serial Build & 0-New Rerun", () => TestSixAgentBackendApiAsync(rootDir))
+    ("49. Six-Agent Backend API: Doc Setup Lock, Unconfirmed Intake 409, Validator 409, Serial Build & 0-New Rerun", () => TestSixAgentBackendApiAsync(rootDir)),
+    ("50. AutoGridCalibrator: OCR Bay Dimension + Repeating Gridlines Scale Proof & No-Guess Fallback", () => TestAutoGridCalibratorAsync())
 };
 
 int passed = 0, failed = 0;
@@ -4633,6 +4634,46 @@ static async Task TestSixAgentBackendApiAsync(string root)
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static Task TestAutoGridCalibratorAsync()
+{
+    const int w = 1400, h = 900;
+    var rgb = new RgbImage(w, h, new byte[w * h * 3]);
+    Array.Fill(rgb.Rgb, (byte)255);
+    void DarkPx(int x, int y)
+    {
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        int i = (y * w + x) * 3;
+        rgb.Rgb[i] = 20; rgb.Rgb[i + 1] = 20; rgb.Rgb[i + 2] = 20;
+    }
+    // Draw 7 vertical gridlines starting at x=200 spaced 130px apart (3000mm bays -> 13.208 px/ft)
+    for (int g = 0; g < 7; g++)
+    {
+        int gx = 200 + g * 130;
+        for (int y = 120; y < 560; y++) { DarkPx(gx, y); DarkPx(gx + 1, y); }
+    }
+    // Draw 3 horizontal gridlines starting at y=220 spaced 130px apart
+    for (int r = 0; r < 3; r++)
+    {
+        int gy = 220 + r * 130;
+        for (int x = 180; x < 1020; x++) { DarkPx(x, gy); DarkPx(x, gy + 1); }
+    }
+
+    var ok = AutoGridCalibrator.TryCalibrate(rgb, "3000 3000 3000 3000 3000 3000 1:100", "metric-mm");
+    Assert(ok.Ok && ok.MatchedBays >= 5 && Math.Abs(ok.PixelsPerFoot - 13.208) < 0.35 && Math.Abs(ok.OriginXPx - 200) <= 3,
+        $"AutoGridCalibrator metric proof failed: {ok}");
+
+    // Must NEVER invent silent scale defaults when OCR text is missing
+    var noOcr = AutoGridCalibrator.TryCalibrate(rgb, "", null);
+    Assert(!noOcr.Ok && noOcr.PixelsPerFoot == 0, $"AutoGridCalibrator must refuse to guess without OCR dims, got {noOcr}");
+
+    // Imperial repeated dimension proof (10'-0" bays)
+    var imp = AutoGridCalibrator.TryCalibrate(rgb, "10'-0\" 10'-0\" 10'-0\"", "imperial-ft");
+    Assert(imp.Ok && Math.Abs(imp.PixelsPerFoot - 13.0) < 0.35, $"AutoGridCalibrator imperial proof failed: {imp}");
+
+    Console.WriteLine($"    [AutoCal50] metricPpf={ok.PixelsPerFoot:0.00} bays={ok.MatchedBays} origin=({ok.OriginXPx},{ok.OriginYPx}) noOcrRefused=OK impPpf={imp.PixelsPerFoot:0.00}");
+    return Task.CompletedTask;
 }
 
 static byte[] BuildMinimalValidPdfBytes(string text)
