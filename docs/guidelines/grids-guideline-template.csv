@@ -1,0 +1,4 @@
+Axis,LabelSequence,HostRule,SnapToleranceFt,ClusterToleranceFt,SpanExtensionFt,CrossSheetCheck,Notes
+X,A..Z,"Column-hosting structural axes ONLY (zero orphan grids, zero extra columns at empty intersections)",0.75,2.20,5.00,"Verify bay spacing in Plans + Sections","Sort ascending left-to-right; keep bump-out axes distinct only when real corner columns exist"
+Y,1..N,"Column-hosting structural axes ONLY (zero orphan grids, zero extra columns at empty intersections)",0.75,2.20,5.00,"Verify bay spacing in Plans + Sections","Sort ascending top-to-bottom (or north-to-south); convert metric mm bays to ft-in explicitly"
+Z,Levels,"Use levels-guideline-template.csv for vertical datums",0.01,0.10,0.00,"Verify elevations in Elevations + Sections","Never assume uniform floor-to-floor height or flat ground slab (check split-level drops)"
