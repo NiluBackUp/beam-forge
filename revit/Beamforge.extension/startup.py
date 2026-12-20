@@ -83,6 +83,16 @@ def _register_routes_or_server():
                     res = _DISPATCHER.dispatch("health", {}, _ENV, timeout_sec=15)
                     self._send_json(200, res)
                     return
+                if path == "/beamforge/revit/families":
+                    cat_q = ""
+                    if "?" in (self.path or ""):
+                        qs = (self.path or "").split("?", 1)[1]
+                        for part in qs.split("&"):
+                            if part.startswith("category="):
+                                cat_q = part.split("=", 1)[1]
+                    res = _DISPATCHER.dispatch("live_families", {"category": cat_q}, _ENV, timeout_sec=30)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
                 self._send_json(404, {"error": "Not found"})
             except Exception as ex:
                 _bridge_log("GET {0} error: {1}\n{2}".format(path, ex, traceback.format_exc()))
@@ -116,6 +126,14 @@ def _register_routes_or_server():
                     return
                 if path == "/beamforge/cad/extract":
                     res = _DISPATCHER.dispatch("cad_extract", payload, _ENV, timeout_sec=120)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
+                if path == "/beamforge/vg/apply":
+                    res = _DISPATCHER.dispatch("vg_apply", payload, _ENV, timeout_sec=60)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
+                if path == "/beamforge/revit/model-sync":
+                    res = _DISPATCHER.dispatch("model_sync", payload, _ENV, timeout_sec=30)
                     self._send_json(200 if res.get("ok") else 422, res)
                     return
                 self._send_json(404, {"error": "Not found"})

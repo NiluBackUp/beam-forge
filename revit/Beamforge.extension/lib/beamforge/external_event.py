@@ -6,6 +6,7 @@ except ImportError:
     import queue as Queue
 import threading
 from beamforge import builder
+from beamforge import vg_sync
 
 try:
     from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
@@ -54,6 +55,12 @@ if HAS_UI:
                         item.result = builder.sync_elements(doc, item.payload.get("expectedUniqueIds", []))
                     elif item.kind == "cad_extract":
                         item.result = builder.extract_cad_entities(doc, item.payload.get("filePath"))
+                    elif item.kind == "vg_apply":
+                        item.result = vg_sync.apply_visibility_patch(doc, item.payload)
+                    elif item.kind == "live_families":
+                        item.result = vg_sync.get_live_families(doc, item.payload.get("category"))
+                    elif item.kind == "model_sync":
+                        item.result = vg_sync.sync_model_elements(doc, item.payload.get("floorId"))
                     else:
                         item.result = builder.execute_job(doc, item.env, item.payload)
                 except Exception as ex:
