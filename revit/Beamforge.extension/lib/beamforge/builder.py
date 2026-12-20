@@ -150,11 +150,23 @@ def ensure_level(doc, name, elevation_ft, prefer_existing_at_elev=True):
         for lvl in levels:
             if abs(lvl.Elevation - elev) < 1e-3:
                 return lvl
+    by_name = {}
     for lvl in levels:
-        if _get_element_name(lvl) == target_name:
+        lname = _get_element_name(lvl)
+        if lname:
+            by_name[lname] = lvl
+        if lname == target_name and abs(lvl.Elevation - elev) < 0.1:
             return lvl
+    # Never reuse a same-named level at a DIFFERENT elevation (e.g. Level 2 @ 10ft vs roof @ 20ft!)
+    unique_name = target_name
+    if unique_name in by_name:
+        unique_name = "{0} ({1:g} ft)".format(target_name, elev)
+        n = 2
+        while unique_name in by_name:
+            unique_name = "{0} ({1})".format(target_name, n)
+            n += 1
     lvl = Level.Create(doc, elev)
-    _set_element_name(lvl, target_name)
+    _set_element_name(lvl, unique_name)
     return lvl
 
 
@@ -2307,29 +2319,49 @@ def execute_job(doc, env, job):
     ctx_columns = [e for e in context_elements if (e.get("category") or "").lower() == "column"]
     ctx_footings = [e for e in context_elements if (e.get("category") or "").lower() == "footing"]
     ctx_beams = [e for e in context_elements if (e.get("category") or "").lower() == "beam"]
+    ctx_walls = [e for e in context_elements if (e.get("category") or "").lower() == "wall"]
     # Use explicit pre-slice closed exterior footprint polygon when supplied (sliced walls have column gaps!)
     ctx_poly = job.get("footprintPoly") or build_exterior_footprint_polygon(context_elements)
     ctx_centroid = job.get("centroid") or footprint_centroid(context_elements)
     has_footings = len(ctx_footings) > 0
     footing_depth_offset_ft = float(job.get("footingTopOffsetFt", -4.0))
-    top_level_name = job.get("topLevelName", "Level 2")
+    top_elev = level_elev + (floor_ht if floor_ht > 0 else 10.0)
+    if abs(level_elev) <= 0.1:
+        default_top_name = "Level 2"
+    else:
+        step_num = max(3, int(round(top_elev / max(floor_ht, 1.0))) + 1)
+        default_top_name = "Level {0}".format(step_num)
+    top_level_name = job.get("topLevelName") or default_top_name
     tof_level_name = job.get("topOfFootingLevelName", "Top of Footing")
 
-    # Auto-add missing footings & full interconnecting beam grid only when not already pre-normalized
+    # Run full pre-build normalization (same pipeline as Manual mode!) when not already pre-normalized:
+    # deduplicates/unifies columns, drops stray posts, slices walls around column faces, synthesizes
+    # ground-floor footings + closed slab band, drops open-air overhang beams & dangling stubs,
+    # matches beam widths to columns, connects abrupt beam ends, and derives column-hosting datum grids.
     id_prefix = _derive_floor_id_prefix(context_elements, floor_name=floor_name)
-    if not job.get("preNormalized", False):
-        if "foundation" in order and len(ctx_columns) > 0:
-            s_ftgs = synthesize_missing_column_footings(ctx_columns, ctx_footings, id_prefix=id_prefix)
-            if s_ftgs:
-                elements = list(elements) + s_ftgs
-                ctx_footings = list(ctx_footings) + s_ftgs
-        if "beams" in order and job.get("synthesizeColumnBeams", True) and len(ctx_columns) >= 2:
-            existing_beam_pool = list(ctx_beams)
-            ctx_walls = [e for e in context_elements if (e.get("category") or "").lower() == "wall"]
-            synth_beams = synthesize_full_beam_system(ctx_columns, ctx_walls, existing_beam_pool, id_prefix=id_prefix)
-            if synth_beams:
-                elements = list(elements) + synth_beams
-                ctx_beams = existing_beam_pool + synth_beams
+    datum_to_use = job.get("datum")
+    pre_stats = {}
+    if not job.get("preNormalized", False) and (not job.get("contextElements")) and (len(ctx_columns) > 0 or len(ctx_walls) > 0):
+        pre = prepare_floor_elements_for_build(
+            context_elements,
+            existing_grids=(datum_to_use or {}).get("grids") if datum_to_use else None,
+            is_upper_floor=(level_elev > 0.1),
+            floor_prefix=id_prefix,
+            drop_open_air_beams=True,
+        )
+        elements = pre["elements"]
+        context_elements = pre["elements"]
+        pre_stats = pre.get("stats") or {}
+        if not job.get("footprintPoly") and pre.get("footprintPoly"):
+            ctx_poly = pre["footprintPoly"]
+        if not job.get("centroid") and pre.get("centroid"):
+            ctx_centroid = pre["centroid"]
+        if not datum_to_use and pre.get("grids"):
+            datum_to_use = {"grids": pre["grids"]}
+        ctx_columns = [e for e in context_elements if (e.get("category") or "").lower() == "column"]
+        ctx_footings = [e for e in context_elements if (e.get("category") or "").lower() == "footing"]
+        ctx_beams = [e for e in context_elements if (e.get("category") or "").lower() == "beam"]
+        has_footings = len(ctx_footings) > 0
 
     ext_wall_ids = set(
         e.get("id") for e in context_elements
@@ -2389,8 +2421,8 @@ def execute_job(doc, env, job):
             tof_level = ensure_level(doc, tof_level_name, level_elev + footing_depth_offset_ft)
             level_cache[round(float(tof_level.Elevation), 3)] = tof_level
             geom_ctx["tofLevel"] = tof_level
-        if job.get("datum"):
-            datum_stats = ensure_datum_levels_and_grids(doc, job.get("datum"), floor_name=floor_name)
+        if datum_to_use:
+            datum_stats = ensure_datum_levels_and_grids(doc, datum_to_use, floor_name=floor_name)
         # Ensure exact S1 FloorType exists & sync slabThicknessIn BEFORE walls/beams are placed!
         _ft, _actual_slab_ft = _resolve_floor_type(doc, "S1", geom_ctx.get("slabThicknessIn", 5.0))
         if _ft is not None and _actual_slab_ft > 0.0:
@@ -2589,15 +2621,16 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         if top_level is not None and (gctx.get("beams") or []):
             top_off_ft = compute_interior_wall_top_offset_ft(
                 el, gctx.get("beams") or [], slab_thickness_in=gctx.get("slabThicknessIn", 5.0))
-            try:
-                p_top_lvl = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
-                if p_top_lvl is not None and not p_top_lvl.IsReadOnly:
-                    p_top_lvl.Set(top_level.Id)
-                p_top_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
-                if p_top_off is not None and not p_top_off.IsReadOnly:
-                    p_top_off.Set(float(top_off_ft))
-            except Exception:
-                pass
+            if float(top_level.Elevation) + float(top_off_ft) > float(level.Elevation) + float(base_off) + 0.5:
+                try:
+                    p_top_lvl = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
+                    if p_top_lvl is not None and not p_top_lvl.IsReadOnly:
+                        p_top_lvl.Set(top_level.Id)
+                    p_top_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
+                    if p_top_off is not None and not p_top_off.IsReadOnly:
+                        p_top_off.Set(float(top_off_ft))
+                except Exception:
+                    pass
         return wall
 
     if cat in ("door", "window"):
@@ -2611,13 +2644,21 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
             raise ValueError("Host element '{0}' is not a Revit Wall.".format(host_id))
         c = geom.get("centerFt", {})
         pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), z)
-        half_w_ft = float(parms.get("widthIn") or 30.0) / 24.0
-        win_ht_ft = float(parms.get("heightIn") or 48.0) / 12.0
+        eff_parms = dict(parms)
+        eff_w_in = float(eff_parms.get("widthIn") or 30.0)
+        win_ht_ft = float(eff_parms.get("heightIn") or 48.0) / 12.0
         if host.Location is not None and hasattr(host.Location, "Curve") and host.Location.Curve is not None:
             wc = host.Location.Curve
             pt = _project_point_on_wall_curve(wc, pt, z)
-            # Clamp insertion strictly inside live host wall span so WIN/D never fails "Can't cut instance"
             wlen = float(wc.Length)
+            if wlen < 1.8:
+                raise ValueError("Host wall '{0}' is too short ({1:.2f} ft) to cut {2}.".format(host_id, wlen, cat))
+            # Clamp opening width to live host wall length so Revit never pops "Can't cut instance"
+            max_w_in = (wlen - 0.5) * 12.0
+            if eff_w_in > max_w_in:
+                eff_w_in = round(max(18.0, max_w_in), 1)
+                eff_parms["widthIn"] = eff_w_in
+            half_w_ft = eff_w_in / 24.0
             p0 = wc.GetEndPoint(0)
             p1 = wc.GetEndPoint(1)
             dvec = (p1 - p0).Normalize()
@@ -2628,10 +2669,10 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
             else:
                 t_clamped = wlen * 0.5
             pt = XYZ(p0.X + dvec.X * t_clamped, p0.Y + dvec.Y * t_clamped, z)
-        sized_type = _sized_type_name(typ_name or bf_code, cat, parms)
+        sized_type = _sized_type_name(typ_name or bf_code, cat, eff_parms)
         sym = family_loader.find_or_load_symbol(
             doc, env, bf_code, fam_name, sized_type,
-            parms.get("widthIn"), parms.get("heightIn"),
+            eff_parms.get("widthIn"), eff_parms.get("heightIn"),
             category=cat, diag_out=diag,
         )
         if sym is None:

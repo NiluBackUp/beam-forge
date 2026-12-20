@@ -4472,9 +4472,10 @@ static Task TestBrandNewDeviceAutonomousGuideAsync(string root)
         new() { Id = "U-SLB-BATH", Category = "slab", BfCode = "S1", GeometryJson = "{}", ParametersJson = "{\"roomName\":\"Attached Bath\",\"elevationOffsetIn\":0}" },
     };
     var rep = loader.RunPhaseValidationGate(unseenUpper, unseenElements);
-    Assert(!rep.Ok && rep.ErrorCount == 1 && rep.WarningCount == 3,
-        $"Expected 1 error + 3 warnings on unseen floor, got ok={rep.Ok} err={rep.ErrorCount} warn={rep.WarningCount}");
+    Assert(!rep.Ok && rep.ErrorCount == 2 && rep.WarningCount == 3,
+        $"Expected 2 errors + 3 warnings on unseen floor, got ok={rep.Ok} err={rep.ErrorCount} warn={rep.WarningCount}");
     Assert(rep.Issues.Any(i => i.Code == "UPPER_FLOOR_FOOTING"), "Must flag upper-floor footing");
+    Assert(rep.Issues.Any(i => i.Code == "UNHOSTED_OPENING"), "Must flag unhosted opening missing hostWallBfId");
     Assert(rep.Issues.Any(i => i.Code == "WALL_THICKNESS_HIERARCHY"), "Must flag W2 >= W1");
     Assert(rep.Issues.Any(i => i.Code == "OPENING_JAMB_TOO_CLOSE"), "Must flag opening jamb < 0.90 ft from column");
     Assert(rep.Issues.Any(i => i.Code == "WET_SLAB_NOT_SUNKEN"), "Must flag unsunken bath slab");
@@ -4510,7 +4511,7 @@ static async Task TestSixAgentParallelPlannerAsync(string root)
         new() { Id = "F1-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "F1", Category = "footing", GeometryJson = "{\"centerFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{}" },
         new() { Id = "W1-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":10,\"isExterior\":true}" },
         new() { Id = "W2-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W2", Category = "wall", GeometryJson = "{}", ParametersJson = "{\"thicknessIn\":5,\"isExterior\":false}" },
-        new() { Id = "WIN-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "WIN1", Category = "window", TypeName = "WIN1-36x48", GeometryJson = "{\"centerFt\":{\"x\":10,\"y\":0}}", ParametersJson = "{\"widthIn\":36}", RevitUniqueId = "uid-win-1" },
+        new() { Id = "WIN-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "WIN1", Category = "window", TypeName = "WIN1-36x48", GeometryJson = "{\"centerFt\":{\"x\":10,\"y\":0},\"hostWallBfId\":\"W1-01\"}", ParametersJson = "{\"widthIn\":36}", RevitUniqueId = "uid-win-1" },
     };
 
     // 1. Intake NOT confirmed -> MUST block planning
@@ -4519,6 +4520,8 @@ static async Task TestSixAgentParallelPlannerAsync(string root)
         "Planning without confirmed Intake must stay blocked in needs_user");
 
     // 2. Parallel run on clean GF with NO MEP input
+    Assert(SixAgentIds.LockedBuildPhaseOrder.Contains("foundation") && SixAgentIds.LockedBuildPhaseOrder.Contains("slabs") && SixAgentIds.LockedBuildPhaseOrder.Contains("stairs") && !SixAgentIds.LockedBuildPhaseOrder.Contains("foundations"),
+        "LockedBuildPhaseOrder must match builder.py GROUP_CATEGORY_MAP keys (foundation, slabs, stairs)");
     var snap = await planner.PlanParallelAsync(proj, gf, elems, intakeConfirmed: true, verifiedRevitBfIds: ["WIN-01"]);
     Assert(snap.Agents.Count == 6 && snap.MaxParallelProviderSlots <= 2, "Expected 6 agents and provider cap <= 2");
     var mep = snap.Agents.First(a => a.AgentId == SixAgentIds.Mep);

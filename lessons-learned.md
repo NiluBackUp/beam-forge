@@ -600,3 +600,51 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - `POST /api/autorun/pdf-auto-detect` (`BeamforgeServer.cs`): renders PDF → runs offline `Windows.Media.Ocr` → classifies every page → auto-calibrates each buildable floor → runs `DeterministicPlanDetector` (grey-poché or color-filled thin-line fallback) → materializes elements → runs 6-agent parallel planner (explicit approval still required before Revit mutations!).
   - **`Auto-Detect PDF`** button in `panel_ui.py` (background `t.daemon = True`, IronPython 2.7 safe) + auto-refresh of `/agents/latest` when switching to the `Agents` tab.
 - **Rule added:** Never derive `pixelsPerFoot` from PDF `MediaBox × printed scale text` alone (printed-to-fit PDFs lie by 40–70%); always pair repeating gridline peak spacing with explicit repeated OCR bay dimensions, and refuse to guess when missing.
+
+## 45. Live Auto-Detect PDF Revit 2024 Build Audit: 4 Root-Cause Fixes (2026-12-21)
+- **Live Revit 2024 result before fix:** `Auto-Detect PDF` auto-calibrated both `p6` (`13.208 px/ft`) and `p7` (`16.2763 px/ft`) and placed **39 real Revit elements** (`8` cols, `16` beams, `7` `W1`, `8` `W2`), then stopped with HTTP `422` on **`CV-WN-01` & `CV-WN-02`: `Missing hostWallBfId for window`**, reported `verified=0 new=0`, created `0` footings, and showed `Start Auto Run` failing with `Calibration required before 5-agent extraction`.
+- **Root causes found & fixed:**
+  1. **Unhosted CV windows/doors:** `DeterministicPlanDetector.cs` emitted `CV-WN-*`/`CV-DR-*` with `HostWallId = null` when a blue box sat slightly off-axis/beyond `1.25 ft`. Fixed with orientation-matched search (`2.5 ft` on thin-line) + any-orientation fallback (`2.0 ft`) + skip unhosted artifacts (logged in `diag`), AND added `UNHOSTED_OPENING` **error** in `AutonomousGuideLoader.RunPhaseValidationGate` so unhosted openings block *before* Revit ever starts a transaction.
+  2. **Status `"new"` vs `"built"` mismatch:** `builder.py` returns `"status": "new"`, whereas `BeamforgeServer.cs` (`build-detected-floors` & `agents/apply-serial`) only recognized `"built"|"created"|"updated"|"skipped"|"existing"`, causing honest builds to report `verified=0 new=0`. Fixed both endpoints to accept `"new"`, and persisted any already-placed `RevitUniqueId` outcomes even if a later item errors.
+  3. **Plural `"foundations"` phase key bug:** `SixAgentIds.LockedBuildPhaseOrder` sent `"foundations"` (and omitted `"slabs"`, `"stairs"`), while `builder.py` `GROUP_CATEGORY_MAP` expects `"foundation"` (singular) — silently skipping all footings, slabs, and stairs! Fixed to match `GROUP_CATEGORY_MAP` exactly.
+  4. **Missing auto-calibration on `Start Auto Run` + verbose 422 JSON + random thin-line wall thicknesses:** Added `POST /api/floors/{floorId}/auto-calibrate` and wired `panel_ui.py` `_ar_dispatch_step` to auto-calibrate before `/extract`; parsed `errors[]` in `RevitBridgeClient.SendJobAsync` so 422 messages stay readable instead of dumping raw `outcomes[]` JSON; snapped thin-line `W1`/`W2` walls to standard nominal `10.0 in` / `5.0 in` instead of `12.72IN`/`14.54IN`/`7.5IN`/`11.81IN`.
+- **Rule added:** Always validate `hostWallBfId` existence in `RunPhaseValidationGate` before any Revit transaction, keep `SixAgentIds.LockedBuildPhaseOrder` keys strictly synchronized with `builder.py`'s `GROUP_CATEGORY_MAP`, and treat `"new"` as a valid created outcome from `builder.py`.
+
+## 46. Live Revit "Can't Cut Instance" Fix: Oversized Thin-Line Window Guard (2026-12-21)
+- **Live Revit error:** `Can't cut instance of 114" x 48"-114.5x48 out of Wall.` — a bogus `114.5 in` (`9.54 ft`) blue-box window candidate on a shorter wall triggered Revit's blocking modal dialog.
+- **Root causes & fixes:**
+  1. `DeterministicPlanDetector.cs` had no upper width sanity bound or host-wall-length check on `rawWindows` (unlike `rawDoorGaps`). Now rejects windows outside `16..108 in` or wider than `hostLenFt - 0.5 ft` (logged in `diag`).
+  2. `builder.py` clamped insertion `t_clamped` inside the host wall but never checked `wlen < 1.8 ft` or clamped `eff_w_in` to `(wlen - 0.5) * 12.0` before calling `find_or_load_symbol` + `NewFamilyInstance`. Added both live-curve guards so Revit's `"Can't cut instance"` modal cannot trigger.
+  3. **Follow-up visual inspection of `p6_thin_overlay.png` + 3D Revit view:** On color-filled Room Legend PDFs, entire rooms (`Hall`, `Master Bedroom`, `Linen`, `Bedroom`) are painted blue, so `rawWindows` mistook blue room fills for windows. Now clears `rawWindows` when `usedColorThinLine == true`, and drops tiny thin-line interior `W2` stubs shorter than `2.5 ft` (tables/counters/curbs).
+- **Rule added:** Never place a hosted window/door whose width exceeds `hostWallLength - 0.5 ft` (check both in CV candidate detection and against live Revit `wall.Location.Curve.Length`), and never run blue-pixel glazing detection on color-filled Room Legend sheets.
+
+## 47. Full Pre-Build Normalization in `execute_job` for Auto-Detect PDF Builds (2026-12-21)
+- **Root cause of messy beams/slabs/grids on `Auto-Detect PDF`:** `BeamforgeServer.cs` `build-detected-floors` sent raw elements with `preNormalized=False`, and `builder.py` `execute_job` only called bare `synthesize_full_beam_system` — bypassing `prepare_floor_elements_for_build`'s open-air overhang beam pruning, dangling stub dropping, beam-width matching, column-face wall slicing, closed floor slab polygon, stray post filtering, and column-hosting datum grids.
+- **Fix:** Wired `execute_job` (when `not job.get("preNormalized", False)` and `not job.get("contextElements")`) directly through the existing `prepare_floor_elements_for_build(..., drop_open_air_beams=True)` pipeline so Auto-Detect PDF, Manual, and `agents/apply-serial` all share identical structural normalization (zero duplicated logic!).
+- **Rule added:** Never maintain a separate stripped-down normalization branch in `execute_job`; always reuse `prepare_floor_elements_for_build` so every build path gets open-air beam pruning, wall slicing, closed slabs, datum grids, and plinth-grounded exterior walls.
+
+## 48. Live Revit Multi-Floor `ensure_level` Collision Fix (2026-12-21)
+- **Live Revit error on `Default-Multi-discipline.rte` (`p6` passed cleanly, `p7` Level 2 failed):** `The top of the Wall is lower than the base of the Wall` on all `36` Level 2 walls (`W1` + `W2`).
+- **Root cause:** `BridgeJob` omitted `topLevelName`, so `builder.py` defaulted `top_level_name = "Level 2"` on *every* floor — including `Level 2` (`10'-0"`, top `20'-0"`). Then `ensure_level(doc, "Level 2", 20.0)` matched the already-existing `"Level 2"` at `10'-0"` by name despite a `10 ft` elevation mismatch, and set `WALL_HEIGHT_TYPE = Level 2 (10')` + `WALL_TOP_OFFSET = -1.42 ft`, placing wall tops at `8.58 ft` below their `10'-0"` base!
+- **Fixes:**
+  1. `ensure_level` now never reuses a same-named level at a different elevation (`abs(lvl.Elevation - elev) >= 0.1`); disambiguates name if needed.
+  2. `execute_job` defaults `top_level_name` dynamically by target elevation (`Level 2` for GF, `Level 3+` for upper floors).
+  3. Wall creation guards `top_level.Elevation + top_off_ft > level.Elevation + base_off + 0.5` before setting `WALL_HEIGHT_TYPE`.
+  4. `BeamforgeServer.cs` `build-detected-floors` catches bridge timeouts cleanly instead of returning HTTP `500`.
+- **Rule added:** `ensure_level` must match both elevation and name safely — never match by name alone across floors at different elevations, and always assert `topZ > baseZ + 0.5` before constraining wall top level.
+
+## 49. Live `sampleInputData.pdf` Full Multi-Floor Proof: L1/L2 Alignment + Thin-Line Openings (2026-12-21)
+- **Root causes fixed:**
+  1. `AutoGridCalibrator.cs` previously picked `hPeaks[0]` indiscriminately for `originY`, sometimes anchoring on a floating dimension line rather than the horizontal grid bay series (`p6 originY=238` vs true grid A `417`, `p7 originY=269` vs `354`). Fixed `FindHorizontalGridOrigin` to match horizontal peaks separated by `1x` or `2x` `vBayPx`.
+  2. `BeamforgeServer.cs` `pdf-auto-detect` calibrated each floor independently without locking Level 2's West/North `W1` envelope onto Ground Floor (`L1`). Added envelope delta alignment (`dxFt, dyFt`) + calibration re-save before finalizing upper-floor coordinates, bringing both `L1` and `L2` flush to `X_min = -0.45 ft, Y_min = 0.49 ft`.
+  3. Added generic `DetectThinLineOpenings` in `DeterministicPlanDetector.cs` using OCR exterior window markers (`46`, `W*`, `WIN*`) + compact hollow marker blobs (distance/jamb-clamped) and wall-gap door break detection.
+- **Verified live Revit 2024 proof (`Default-Multi-discipline.rte`, `proj_07556d0a059`):**
+  - **Run 1 (`p6` + `p7`):** `ok=True`, `floors=2`, `verified=67`, `new=118`, `disconnected=0` (`Ground Floor`: `51` new, `9` windows; `Level 2`: `67` new, `5` windows), zero blocking Revit dialogs.
+  - **Live Revit `model-sync`:** `56` walls (`20` GF + `36` L2), `15` columns, `26` beams, `14` windows, `7` footings (`F1-60x60`), `8` grids, `5` levels.
+  - **Run 2 (idempotent rerun):** `ok=True`, `verified=67`, `new=0`, `disconnected=0`.
+- **Rule added:** Always align upper-floor calibrated origins onto the Ground Floor exterior `W1` envelope during multi-page PDF intake, and pair OCR/marker window detection with column-jamb clearance bounds on color-filled thin-line sheets.
+
+
+
+
+

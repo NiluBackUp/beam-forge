@@ -764,6 +764,19 @@ def _ar_dispatch_step(dctx):
             if not plan_id:
                 _ui_call(lambda: _finish_fail(item_id, "Upload returned no planId for " + os.path.basename(upload_path)))
                 return
+            # Auto-calibrate from OCR bay dimensions & repeating gridlines before /extract (no manual Step 2 detour)
+            try:
+                cal_chk = _backend_request(env, "GET", "/api/floors/{0}/calibration".format(flr_id))
+                if not (cal_chk.get("calibrated") and cal_chk.get("calibration")):
+                    ac = _backend_request(env, "POST", "/api/floors/{0}/auto-calibrate".format(flr_id),
+                        {"ocrHint": cur_item.get("extractedTextSnippet") or ""}, timeout_sec=60)
+                    if ac.get("calibrated"):
+                        _safe_log("{0}: auto-calibrated @ {1:.3f} px/ft origin=({2},{3})".format(
+                            floor_name, float(ac.get("pixelsPerFoot") or 0), ac.get("originXPx"), ac.get("originYPx")))
+                    else:
+                        _safe_log("{0}: auto-calibrate skipped ({1})".format(floor_name, ac.get("reason") or "no grid scale"))
+            except Exception as ex_ac:
+                _safe_log("{0}: auto-calibrate note: {1}".format(floor_name, ex_ac))
             ext_res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(plan_id), {}, timeout_sec=180)
             elems = [builder.normalize_element_record(e) for e in (ext_res.get("elements") or [])]
             if not elems:
@@ -1794,8 +1807,14 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     btn_nav_csm = _nav_btn("CSM Library")
     btn_nav_settings = _nav_btn("Settings")
     btn_nav_exit = _nav_btn("Exit")
-    for nb in (btn_nav_auto, btn_nav_manual, btn_nav_agents, btn_nav_vg, btn_nav_csm, btn_nav_settings, btn_nav_exit):
+    for nb in (btn_nav_auto, btn_nav_manual, btn_nav_csm, btn_nav_settings):
         nav_sp.Children.Add(nb)
+    nav_more = Expander(); nav_more.Header = "More"; nav_more.IsExpanded = False; nav_more.FontSize = 11.0; nav_more.Margin = Thickness(0, 2, 0, 6)
+    nav_more_sp = StackPanel(); nav_more_sp.Margin = Thickness(2, 4, 0, 0)
+    nav_more_sp.Children.Add(btn_nav_agents); nav_more_sp.Children.Add(btn_nav_vg)
+    nav_more.Content = nav_more_sp
+    nav_sp.Children.Add(nav_more)
+    nav_sp.Children.Add(btn_nav_exit)
     nav_border.Child = nav_sp
     outer.Children.Add(nav_border)
 
@@ -1804,33 +1823,50 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     outer.Children.Add(pages_host)
 
     # ============================================================
-    # PAGE 1 — AUTO RUN (Editable Drawing Register + Progress + Gallery)
+    # PAGE 1 — AUTO RUN (Simple 1-button default + collapsible Manual Register)
     # ============================================================
     pg_ar_scroll = ScrollViewer(); pg_ar_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     pg_ar = StackPanel(); pg_ar_scroll.Content = pg_ar
 
     ar_bar = StackPanel(); ar_bar.Orientation = Orientation.Horizontal; ar_bar.Margin = Thickness(0, 0, 0, 6)
-    btn_ar_folder = _btn("Select Folder")
-    btn_ar_pdf = _btn("Upload PDF")
-    btn_ar_autodetect = _btn("Auto-Detect PDF")
+    btn_ar_autodetect = _btn("Upload PDF & Build", w=140)
     btn_ar_autodetect.FontWeight = FontWeights.SemiBold
-    btn_ar_files = _btn("Select Files")
-    btn_ar_save = _btn("Save Register")
-    btn_ar_save.IsEnabled = False
-    btn_ar_start = _btn("Start Auto Run")
-    btn_ar_start.FontWeight = FontWeights.SemiBold; btn_ar_start.IsEnabled = False
-    btn_ar_stop = _btn("Stop", mr=6); btn_ar_stop.IsEnabled = False
+    btn_ar_autodetect.Height = 28
+    btn_ar_stop = _btn("Stop", mr=8)
+    btn_ar_stop.IsEnabled = False; btn_ar_stop.Height = 28
     chk_ar_full = CheckBox(); chk_ar_full.Content = "Auto-Run After Upload (1 confirm)"
     chk_ar_full.IsChecked = True; chk_ar_full.VerticalAlignment = VerticalAlignment.Center
     chk_ar_full.FontSize = 10.5; chk_ar_full.Margin = Thickness(2, 0, 0, 4)
-    for b in (btn_ar_folder, btn_ar_pdf, btn_ar_autodetect, btn_ar_files, btn_ar_save, btn_ar_start, btn_ar_stop, chk_ar_full):
+    for b in (btn_ar_autodetect, btn_ar_stop, chk_ar_full):
         ar_bar.Children.Add(b)
     pg_ar.Children.Add(ar_bar)
 
-    lbl_ar_source = _lbl("Load a folder, multi-page PDF, or drawing files to assign every sheet below.", fg=pal["muted"], size=11.0)
-    lbl_ar_source.Margin = Thickness(0, 0, 0, 6); pg_ar.Children.Add(lbl_ar_source)
+    lbl_ar_source = _lbl("Click 'Upload PDF & Build' to auto-detect floors, scale, walls & build in Revit (1 confirm).", fg=pal["muted"], size=11.0)
+    lbl_ar_source.Margin = Thickness(0, 0, 0, 8); pg_ar.Children.Add(lbl_ar_source)
 
-    reg_gb = GroupBox(); reg_gb.Header = "Drawing Register — Assign Every File / Page Before Building"; reg_gb.Margin = Thickness(0, 0, 0, 8)
+    ar_prog_lbl = _lbl("0%  —  Idle", fg=pal["muted"], size=11.0)
+    ar_prog_lbl.Margin = Thickness(0, 0, 0, 3); pg_ar.Children.Add(ar_prog_lbl)
+    ar_prog = ProgressBar(); ar_prog.Height = 16; ar_prog.Minimum = 0; ar_prog.Maximum = 100; ar_prog.Margin = Thickness(0, 0, 0, 8)
+    pg_ar.Children.Add(ar_prog)
+
+    ar_gallery_slot = StackPanel(); ar_gallery_slot.Visibility = Visibility.Collapsed
+    pg_ar.Children.Add(ar_gallery_slot)
+
+    exp_ar_more = Expander(); exp_ar_more.Header = "More Options — Folder, Multi-File & Manual Sheet Register"
+    exp_ar_more.IsExpanded = False; exp_ar_more.Margin = Thickness(0, 4, 0, 8); exp_ar_more.FontSize = 11.0
+    ar_more_sp = StackPanel(); ar_more_sp.Margin = Thickness(0, 6, 0, 0)
+
+    ar_more_bar = StackPanel(); ar_more_bar.Orientation = Orientation.Horizontal; ar_more_bar.Margin = Thickness(0, 0, 0, 6)
+    btn_ar_folder = _btn("Select Folder")
+    btn_ar_pdf = _btn("Upload PDF")
+    btn_ar_files = _btn("Select Files")
+    btn_ar_save = _btn("Save Register"); btn_ar_save.IsEnabled = False
+    btn_ar_start = _btn("Start Auto Run"); btn_ar_start.FontWeight = FontWeights.SemiBold; btn_ar_start.IsEnabled = False
+    for b in (btn_ar_folder, btn_ar_pdf, btn_ar_files, btn_ar_save, btn_ar_start):
+        ar_more_bar.Children.Add(b)
+    ar_more_sp.Children.Add(ar_more_bar)
+
+    reg_gb = GroupBox(); reg_gb.Header = "Drawing Register — Assign Every File / Page Before Building"; reg_gb.Margin = Thickness(0, 0, 0, 4)
     reg_outer = StackPanel()
     hdr_b = Border(); hdr_b.Background = _hex_brush("#E6E6E6"); hdr_b.BorderBrush = _hex_brush("#C8C8C8"); hdr_b.BorderThickness = Thickness(0, 0, 0, 1); hdr_b.Padding = Thickness(6, 3, 6, 3)
     hg = Grid()
@@ -1845,15 +1881,10 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     reg_scroll = ScrollViewer(); reg_scroll.MaxHeight = 260; reg_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     reg_rows_panel = StackPanel(); reg_rows_panel.Background = Brushes.White
     reg_scroll.Content = reg_rows_panel; reg_outer.Children.Add(reg_scroll)
-    reg_gb.Content = reg_outer; pg_ar.Children.Add(reg_gb)
+    reg_gb.Content = reg_outer; ar_more_sp.Children.Add(reg_gb)
 
-    ar_prog_lbl = _lbl("0%  —  Idle", fg=pal["muted"], size=11.0)
-    ar_prog_lbl.Margin = Thickness(0, 0, 0, 3); pg_ar.Children.Add(ar_prog_lbl)
-    ar_prog = ProgressBar(); ar_prog.Height = 16; ar_prog.Minimum = 0; ar_prog.Maximum = 100; ar_prog.Margin = Thickness(0, 0, 0, 8)
-    pg_ar.Children.Add(ar_prog)
-
-    ar_gallery_slot = StackPanel(); ar_gallery_slot.Visibility = Visibility.Collapsed
-    pg_ar.Children.Add(ar_gallery_slot)
+    exp_ar_more.Content = ar_more_sp
+    pg_ar.Children.Add(exp_ar_more)
     pages_host.Children.Add(pg_ar_scroll)
 
     # ============================================================
@@ -2200,6 +2231,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             state["autoRunId"] = (snap.get("job") or {}).get("runId")
             state["regRows"] = list(reg.get("items") or [])
             _apply_ar_snap(snap); _refresh_reg_ui(); _update_gates()
+            exp_ar_more.IsExpanded = True
             _log("Intake indexed {0} sheet(s) ({1} auto-suggested, {2} ready for dropdown assignment).".format(
                 len(state["regRows"]), reg.get("planCount", 0), reg.get("ambiguousCount", 0)))
         except Exception as ex: _log("Intake failed: " + str(ex))
