@@ -343,3 +343,34 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   1. Always use `BuildCompactPrompt()` for tight-TPM free providers (`groq`, `zai`, `cloudflare`, `sambanova`).
   2. Always canonicalize semantic vote labels before tallying (`W1 -> W1(external)`, `W2 -> W2(internal)`) so formatting variance never creates false ties.
   3. Always session-disable OpenRouter on ZDR `404` (no retry loop) and keep `visual-review` strictly advisory.
+
+## 26. Phase A Repair Parity, True 3-Voter Live Proof (`95%` GF), Shared Parameter Binder & `BeamPipelineV2` (`B1–B7`) (2026-12-20)
+- **Phase A (repair install & SHA-256 parity, Revit closed):**
+  - `scripts/build-release.ps1` succeeded (`0 Warning(s), 0 Error(s)`); `BeamforgeSetup.exe --repair --silent` exited `0`.
+  - Installed `%LOCALAPPDATA%\Programs\Beamforge` matched repo SHA-256 prefixes across all core binaries/scripts (`builder.py`: `595E32CA2686`, `panel_ui.py`: `AB76430D4911`, `family_loader.py`: `6ED9F873524C`, `visual_review.py`: `80F15FF60505`, `Beamforge.Backend.dll`: `9563A602B319`, `Beamforge.Core.dll`: `83030420FBC8`, `families.json`: `38CEB94F1537`, `32` curated `.rfa` files).
+- **Phase B (manual `.env` & OpenRouter ZDR audit — `.env` untouched):**
+  - Repo `.env` and `%LOCALAPPDATA%\Beamforge\.env` still set `GEMINI_MODEL=gemini-3.5-flash-lite` (user action: switch to `gemini-3-flash-preview` and keep `AI_DAILY_BUDGET_GEMINI=20`).
+  - OpenRouter live probe returned `HTTP 404` (`ZDR violation` account setting) — user must relax strict Zero Data Retention in OpenRouter Settings → Privacy to enable `:free` vision substitution.
+- **Phase C (Revit 2024 GUI rebuild status):**
+  - Revit 2024 remained closed during this session; interactive Revit 3D rebuild/read-back comparison is pending manual user launch (never auto-launch or close Revit).
+- **Phase D (true 3-voter live proof via `--orchestrator-proof`, stale Ground Floor cache cleared):**
+  - **Ground Floor (`ground-floor-plan.jpg`, `25W/17C/9WIN/8D`) — 3/3 LIVE VOTERS PASSED:**
+    - `gemini` (`gemini-3.5-flash-lite`): `ok` in `6,368 ms` (`25W/17O`)
+    - `groq` (`qwen/qwen3.8-27b`): `ok` in `7,050 ms` (`25W/17O`)
+    - `zai` (`glm-4.6v-flash`, `thinking: disabled`): `ok` in `93,306 ms` (`20W/17O`)
+    - Result: **`agreement=95%`** (up from `86%` with 2 voters), `settled=25W/15O`, `layaSaved=40`, `layaCalls=2` (offline → selector), **`selectors=2` (`4.8%`, down from `6`/`14.3%`)**, `hallucDropped=0`.
+    - Cache Run 2: `cacheHit=True, latencyMs=0, newApiCalls=0`.
+  - **Level 2 (`level-2-plan.jpg`, `29W/18C/13WIN/4D`) — 2/3 live + honest Z.ai timeout & OpenRouter ZDR disable:**
+    - `groq`: `ok` in `9,165 ms` (`29W/17O`), `gemini`: `ok` in `9,235 ms` (`29W/17O`).
+    - `zai`: `failed` at `100,016 ms` (`HttpClient.Timeout` of `100s` elapsing) → substituted `openrouter` → `disabled-session` in `1,083 ms` (`ZDR HTTP 404`, zero retry loop).
+    - Result: `agreement=78%`, `settled=29W/7O`, `layaSaved=36`, `selectors=10` (`21.7%`), `hallucDropped=0`.
+    - Cache Run 2: `cacheHit=True, latencyMs=0, newApiCalls=0`.
+- **Phase E (`SharedParameterBinder` + `BeamPipelineV2` invariants `B1–B7` + `docs/references/`):**
+  - Added read-only Revit Shared Parameter `.txt` parser (`src/Beamforge.Core/Models/SharedParameterBinder.cs`) that parses `*META/*GROUP/*PARAM`, flags missing definitions (including `BF_ID`) without mutating user files, and maps Dada window tags (`W1/W2/W3 -> WIN1/WIN2/WIN3`).
+  - Added pure staged beam/column pipeline (`src/Beamforge.Core/Geometry/BeamPipelineV2.cs`) enforcing invariants `B1–B7` with an auditable per-beam decision log: corner-protected `1.33 ft` bump-out column dedup (`B1`), stub/counter wall beam skip (`B2`), orthogonal-only beams (`B3`), zero overhang outside footprint (`B4`), flush vertical stack offsets tied to `slabThicknessIn` (`B5`), floor-scoped `BF_ID`s (`B6`), and collinear overlap trimming (`B7`).
+  - Added reference specs under `docs/references/` (`08-DADA-STRUCTURAL-WORKFLOW-SPEC.md`, `11-DADA-PHASE2-ARCHITECTURE-SPEC.md`, `nsmv-general-arrangement-implementation.md`).
+  - Added `Test 31` in `tests/Beamforge.Tests/Program.cs` — full suite: **`31 passed, 0 failed`** (`0 Warning(s), 0 Error(s)`).
+- **Rules added:**
+  1. Never collapse two adjacent exterior corner columns (`>= 0.90 ft` apart) during deduplication — stepped bump-outs (e.g., `32.64` vs `33.97 ft`, `1.33 ft` step) require both columns.
+  2. Never synthesize overhead tie beams on `counter`, `parapet`, or `low_stub` walls (`heightClass != "full"` or `!frameBeam`).
+  3. Expect Z.ai `glm-4.6v-flash` free tier to take ~90–100s on full floor-plan classification (raising consensus from `86%` to `95%` when it completes), so treat timeouts strictly as graceful substitution triggers.

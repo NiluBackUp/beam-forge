@@ -79,7 +79,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("27. Level 2 Auto-Align Origin, Vertical Load Path & Think-Before-Execute Gate", () => TestLevel2AlignmentAndThinkGateAsync(rootDir)),
     ("28. Extend ONLY Exterior L1 Columns Upward (Skip Internal Pier/Canopy & Keep L2 Openings)", () => TestExtendExteriorColumnsRuleAsync(rootDir)),
     ("29. Online 3-Model AI Orchestrator: .env.local, Free Guardrail, Majority-3, Substitution, Cache & Laya Tie-Only", () => TestAiOrchestratorTeamAsync(rootDir)),
-    ("30. Grid & Level Guidelines Spreadsheet Export (Rules-Only Template, Metric/Imperial & Upper Zero Footings)", () => TestGridLevelGuidelinesExportAsync(rootDir))
+    ("30. Grid & Level Guidelines Spreadsheet Export (Rules-Only Template, Metric/Imperial & Upper Zero Footings)", () => TestGridLevelGuidelinesExportAsync(rootDir)),
+    ("31. Shared Parameter Read-Only Binder & BeamPipelineV2 Invariants B1-B7", () => TestSharedParamsAndBeamPipelineV2Async(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3216,6 +3217,131 @@ static Task TestGridLevelGuidelinesExportAsync(string root)
     {
         try { Directory.Delete(tmp, true); } catch { }
     }
+    return Task.CompletedTask;
+}
+
+static Task TestSharedParamsAndBeamPipelineV2Async(string root)
+{
+    // 1. Reference docs copied into docs/references/
+    var refDir = Path.Combine(root, "docs", "references");
+    foreach (var doc in new[]
+    {
+        "08-DADA-STRUCTURAL-WORKFLOW-SPEC.md",
+        "11-DADA-PHASE2-ARCHITECTURE-SPEC.md",
+        "nsmv-general-arrangement-implementation.md"
+    })
+    {
+        Assert(File.Exists(Path.Combine(refDir, doc)), $"Missing reference doc: docs/references/{doc}");
+    }
+
+    // 2. SharedParameterBinder read-only parser (*META / *GROUP / *PARAM)
+    var spText = string.Join("\r\n", new[]
+    {
+        "# Read-only Revit Shared Parameter fixture",
+        "*META\tVERSION\tMINVERSION",
+        "META\t2\t1",
+        "*GROUP\tID\tNAME",
+        "GROUP\t1\tBeamforge Identity",
+        "GROUP\t2\tStructural Specs",
+        "*PARAM\tGUID\tNAME\tDATATYPE\tDATACATEGORY\tGROUP\tVISIBLE\tDESCRIPTION\tUSERMODIFIABLE",
+        "PARAM\t11111111-1111-1111-1111-111111111111\tType Mark\tTEXT\t\t1\t1\tShort code\t1",
+        "PARAM\t22222222-2222-2222-2222-222222222222\tGrade\tTEXT\t\t2\t1\tConcrete grade\t1",
+        "PARAM\t33333333-3333-3333-3333-333333333333\tRebar_Note\tTEXT\t\t2\t0\tInternal note\t0"
+    });
+    var catalog = SharedParameterBinder.ParseContent(spText, "dada-test.txt");
+    Assert(catalog.SourceFileName == "dada-test.txt", "SourceFileName mismatch");
+    Assert(catalog.Groups.Count == 2 && catalog.Groups["1"] == "Beamforge Identity", "GROUP parsing failed");
+    Assert(catalog.Parameters.Count == 3, $"Expected 3 PARAM entries, got {catalog.Parameters.Count}");
+    var hiddenParam = catalog.Parameters.Single(p => p.Name == "Rebar_Note");
+    Assert(!hiddenParam.Visible && !hiddenParam.UserModifiable && hiddenParam.GroupName == "Structural Specs",
+        "PARAM visibility/userModifiable/groupName parsing failed");
+    Assert(catalog.Warnings.Any(w => w.Contains("BF_ID", StringComparison.OrdinalIgnoreCase)),
+        "Missing BF_ID must emit explicit warning");
+
+    var gaps = SharedParameterBinder.FindMissingBindings(catalog, new[]
+    {
+        ("Structural Columns", "Type Mark"),
+        ("Structural Columns", "BF_ID"),
+        ("Structural Framing", "Mix_Grade")
+    });
+    Assert(gaps.Count == 2 && gaps.Any(g => g.InputParameterName == "BF_ID") && gaps.Any(g => g.InputParameterName == "Mix_Grade"),
+        $"Expected 2 missing bindings (BF_ID, Mix_Grade), got {gaps.Count}");
+
+    // Opening code mapping preserves locked Beamforge wall/window distinction
+    Assert(SharedParameterBinder.MapDadaOpeningCode("w1") == "WIN1", "W1 must map to WIN1");
+    Assert(SharedParameterBinder.MapDadaOpeningCode("W2") == "WIN2", "W2 must map to WIN2");
+    Assert(SharedParameterBinder.MapDadaOpeningCode("W3") == "WIN3", "W3 must map to WIN3");
+    Assert(SharedParameterBinder.MapDadaOpeningCode("D1") == "D1", "D1 must stay D1");
+
+    // 3. BeamPipelineV2 invariants B1-B7
+    var footprint = new List<Point2D>
+    {
+        new(0, 0), new(40, 0), new(40, 30), new(0, 30)
+    };
+    var rawCols = new List<BeamPipelineColumn>
+    {
+        // Stepped exterior bump-out pair (1.33 ft apart) — MUST both be kept (B1)
+        new("GF-COL-B1", 32.64, 0.0, 15, 15, IsExteriorCorner: true),
+        new("GF-COL-B2", 33.97, 0.0, 15, 15, IsExteriorCorner: true),
+        // Non-corner duplicate within 2.8 ft — MUST be dropped (B1)
+        new("GF-COL-I1", 10.0, 15.0, 15, 15, IsExteriorCorner: false),
+        new("GF-COL-I2", 11.2, 15.0, 15, 15, IsExteriorCorner: false)
+    };
+    var walls = new List<BeamPipelineWall>
+    {
+        // Full wall partially covered by existing beam EX-BM-01 (0..12) -> remaining 12..28 synthesized (B6, B7)
+        new("GF-WL-01", "external", 0, 0, 28, 0, 15, HeightClass: "full", LoadBearing: true, FrameBeam: true),
+        // Full wall completely covered by EX-BM-01 -> skipped (B7)
+        new("GF-WL-02", "external", 0, 0, 10, 0, 15, HeightClass: "full", LoadBearing: true, FrameBeam: true),
+        // Counter/stub wall -> skipped (B2)
+        new("GF-WL-CTR", "internal", 15, 10, 22, 10, 7.5, HeightClass: "counter", LoadBearing: false, FrameBeam: false),
+        // Full interior wall -> synthesized with floor prefix (B6)
+        new("GF-WL-I01", "internal", 10, 5, 10, 25, 7.5, HeightClass: "full", LoadBearing: false, FrameBeam: true)
+    };
+    var existingBeams = new List<BeamPipelineSegment>
+    {
+        new("EX-BM-01", 0, 0, 12, 0, 15, 12, Synthesized: false),
+        // Diagonal beam -> dropped (B3)
+        new("EX-BM-DIAG", 0, 0, 15, 15, 12, 12, Synthesized: false),
+        // Open-air overhang outside footprint with no wall below -> dropped (B4)
+        new("EX-BM-OH", 45, 5, 55, 5, 12, 12, Synthesized: false)
+    };
+
+    var res = BeamPipelineV2.Run("GF", rawCols, walls, existingBeams, footprint, slabThicknessIn: 5.0, defaultBeamDepthIn: 12.0);
+    Assert(res.AllInvariantsPassed && res.InvariantViolations.Count == 0,
+        $"BeamPipelineV2 violations: {string.Join("; ", res.InvariantViolations)}");
+
+    // B1 check
+    Assert(res.KeptColumns.Any(c => c.Id == "GF-COL-B1") && res.KeptColumns.Any(c => c.Id == "GF-COL-B2"),
+        "B1 failed: stepped exterior bump-out pair (32.64 & 33.97) must both be kept");
+    Assert(res.DroppedColumnIds.Contains("GF-COL-I2"),
+        "B1 failed: duplicate internal column GF-COL-I2 must be dropped");
+
+    // B2 check
+    Assert(!res.Beams.Any(b => b.SourceWallId == "GF-WL-CTR"),
+        "B2 failed: counter/stub wall must not spawn overhead beam");
+    Assert(res.Decisions.Any(d => d.BeamId == "GF-WL-CTR" && d.Action == "dropped" && d.Invariant == "B2"),
+        "B2 failed: decision log must record skipped counter wall");
+
+    // B3 & B4 check
+    Assert(!res.Beams.Any(b => b.Id == "EX-BM-DIAG"), "B3 failed: diagonal beam must be dropped");
+    Assert(!res.Beams.Any(b => b.Id == "EX-BM-OH"), "B4 failed: open-air overhang beam must be dropped");
+
+    // B5 check
+    Assert(Math.Abs(res.BeamTopOffsetFt - (-0.4167)) < 1e-4, $"B5 failed: expected beam offset -0.4167, got {res.BeamTopOffsetFt}");
+    Assert(Math.Abs(res.WallTopOffsetFt - (-1.4167)) < 1e-4, $"B5 failed: expected wall offset -1.4167, got {res.WallTopOffsetFt}");
+
+    // B6 & B7 check
+    var trimmed = res.Beams.Single(b => b.SourceWallId == "GF-WL-01");
+    Assert(trimmed.Id.StartsWith("GF-AUTO-BM-", StringComparison.OrdinalIgnoreCase), $"B6 failed: got '{trimmed.Id}'");
+    Assert(Math.Abs(trimmed.X1 - 12.0) < 1e-6 && Math.Abs(trimmed.X2 - 28.0) < 1e-6,
+        $"B7 failed: expected trimmed span 12..28, got {trimmed.X1}..{trimmed.X2}");
+    Assert(!res.Beams.Any(b => b.SourceWallId == "GF-WL-02"),
+        "B7 failed: fully covered wall GF-WL-02 must not spawn duplicate beam");
+    var intBm = res.Beams.Single(b => b.SourceWallId == "GF-WL-I01");
+    Assert(intBm.Id.StartsWith("GF-AUTO-BM-", StringComparison.OrdinalIgnoreCase), $"B6 failed: got '{intBm.Id}'");
+
+    Console.WriteLine($"    [BeamV2] keptCols={res.KeptColumns.Count} droppedCols={res.DroppedColumnIds.Count} beams={res.Beams.Count} decisions={res.Decisions.Count} stack=({res.BeamTopOffsetFt}, {res.WallTopOffsetFt})");
     return Task.CompletedTask;
 }
 
