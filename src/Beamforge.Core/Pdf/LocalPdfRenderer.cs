@@ -10,7 +10,7 @@ public sealed record RenderedPage(int PageNumber, byte[] PngBytes);
 /// </summary>
 public static class LocalPdfRenderer
 {
-    public static async Task<List<RenderedPage>> RenderPdfToPngPagesAsync(string pdfFilePath, string workDir, CancellationToken ct = default)
+    public static async Task<List<RenderedPage>> RenderPdfToPngPagesAsync(string pdfFilePath, string workDir, CancellationToken ct = default, uint? destinationWidthOverride = null)
     {
         var fullPdf = Path.GetFullPath(pdfFilePath);
         if (!File.Exists(fullPdf))
@@ -22,7 +22,10 @@ public static class LocalPdfRenderer
         try
         {
             var scriptPath = Path.Combine(outDir, "render.ps1");
-            var psScript = """
+            var widthExpr = destinationWidthOverride.HasValue && destinationWidthOverride.Value > 0
+                ? $"[uint32]{destinationWidthOverride.Value}"
+                : "[uint32]([Math]::Min(3200, [Math]::Max(1600, $page.Size.Width * 2)))";
+            var psScript = $$"""
                 param([string]$PdfPath, [string]$OutDir)
                 Add-Type -AssemblyName System.Runtime.WindowsRuntime
                 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
@@ -43,12 +46,12 @@ public static class LocalPdfRenderer
                     $page = $pdf.GetPage($i)
                     $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
                     $opts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-                    $opts.DestinationWidth = [uint32]([Math]::Min(3200, [Math]::Max(1600, $page.Size.Width * 2)))
+                    $opts.DestinationWidth = {{widthExpr}}
                     $renderTask = $page.RenderToStreamAsync($stream, $opts)
                     $renderTask.AsTask().Wait()
                     $outPath = Join-Path $OutDir ("page_" + ($i + 1) + ".png")
                     $fs = [System.IO.File]::Create($outPath)
-                    $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                    $netStream = [System.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
                     $netStream.Position = 0
                     $netStream.CopyTo($fs)
                     $fs.Dispose()

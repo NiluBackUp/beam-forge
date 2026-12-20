@@ -1486,6 +1486,65 @@ public static class BeamforgeServer
             return Results.Ok(res);
         });
 
+        // --- Auto-Run UI v2 Slice 2: Batch Intake & Drawing Register ---
+        api.MapPost("/autorun/intake", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var folderPath = body?["folderPath"]?.GetValue<string>();
+            var filePaths = body?["filePaths"]?.AsArray()
+                ?.Select(n => n?.GetValue<string>() ?? "")
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToList();
+            bool renderPdfThumbs = body?["renderPdfThumbs"]?.GetValue<bool>() ?? true;
+
+            if (string.IsNullOrWhiteSpace(folderPath) && (filePaths is null || filePaths.Count == 0))
+                return Results.BadRequest(new { error = "Provide either folderPath or filePaths." });
+
+            var runId = $"ar_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid():N}"[..24];
+            try
+            {
+                var reg = await DrawingIntakeClassifier.ScanAsync(runId, folderPath, filePaths, ctx.Env.DataDir, renderPdfThumbs, ct);
+                var runDir = Path.Combine(ctx.Env.DataDir, "autorun", runId);
+                Directory.CreateDirectory(runDir);
+                var regPath = Path.Combine(runDir, "register.json");
+                await File.WriteAllTextAsync(regPath, JsonSerializer.Serialize(reg, JsonDefaults.Options), ct);
+                return Results.Ok(reg);
+            }
+            catch (DirectoryNotFoundException ex)
+            {
+                return Results.NotFound(new { error = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, statusCode: 422);
+            }
+        });
+
+        api.MapGet("/autorun/runs/{runId}/thumb/{itemId}", async (string runId, string itemId, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(runId) || runId.Contains("..") || runId.Contains('/') || runId.Contains('\\'))
+                return Results.BadRequest(new { error = "Invalid runId." });
+            if (string.IsNullOrWhiteSpace(itemId) || itemId.Contains("..") || itemId.Contains('/') || itemId.Contains('\\'))
+                return Results.BadRequest(new { error = "Invalid itemId." });
+            var regPath = Path.Combine(ctx.Env.DataDir, "autorun", runId, "register.json");
+            if (!File.Exists(regPath))
+                return Results.NotFound(new { error = "Auto-run register not found." });
+            var reg = JsonSerializer.Deserialize<DrawingRegisterResult>(await File.ReadAllTextAsync(regPath, ct), JsonDefaults.Options);
+            var item = reg?.Items.FirstOrDefault(i => string.Equals(i.ItemId, itemId, StringComparison.OrdinalIgnoreCase));
+            if (item is null || string.IsNullOrWhiteSpace(item.ThumbnailPath) || !File.Exists(item.ThumbnailPath))
+                return Results.NotFound(new { error = "Thumbnail not available for this item." });
+            var ext = Path.GetExtension(item.ThumbnailPath).ToLowerInvariant();
+            var mime = ext switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".webp" => "image/webp",
+                ".bmp" => "image/bmp",
+                _ => "image/png"
+            };
+            var bytes = await File.ReadAllBytesAsync(item.ThumbnailPath, ct);
+            return Results.Bytes(bytes, mime);
+        });
+
         // Token-protected multi-floor origin auto-alignment (locks Level 2+ onto Level 1 world origin (0,0))
         api.MapPost("/floors/{floorId}/auto-align", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
         {

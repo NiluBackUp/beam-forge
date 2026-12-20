@@ -85,7 +85,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("33. Tie-Break Routing (Gemini+Groq First, Z.ai 45s Deadline Void), OpenRouter Resolver & CF/SambaNova Text-Features VoteType", () => TestTieBreakRoutingAndSubstitutesAsync(rootDir)),
     ("34. Live ElementRecord JSON Normalization Guard (No 14->1 Column Collapse, No Fake Ambiguities)", () => TestLiveElementRecordNormalizationGuardAsync(rootDir)),
     ("35. Self-Learning Loop Slice 1: Experience Store, Scoreboard, Lessons, Replay Gate, Rollback, Folder Ingest & Auto-Run", () => TestSelfLearningLoopSlice1Async(rootDir)),
-    ("36. Auto-Run UI v2 Slice 1: Dark Slate Emerald Sidebar Shell (4 Nav Buttons, Collapsed Advanced/Logs, 4 Status Colors)", () => TestSidebarUiShellSlice1Async(rootDir))
+    ("36. Auto-Run UI v2 Slice 1: Dark Slate Emerald Sidebar Shell (4 Nav Buttons, Collapsed Advanced/Logs, 4 Status Colors)", () => TestSidebarUiShellSlice1Async(rootDir)),
+    ("37. Auto-Run UI v2 Slice 2: Batch Intake Classifier, Floor Order, Thumb API & Traversal Guard", () => TestAutoRunIntakeSlice2Async(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3671,6 +3672,84 @@ static async Task TestSidebarUiShellSlice1Async(string root)
     // Ensure old IronPython 2.7 hazards aren't introduced
     Assert(!py.Contains("daemon="), "panel_ui.py must never pass daemon= kwarg to Thread.__init__ in IronPython 2.7");
     Console.WriteLine("    [SidebarSlice1] nav4=OK palette=OK expandersCollapsed=OK concreteDefault=OK probe=OK");
+}
+
+static async Task TestAutoRunIntakeSlice2Async(string root)
+{
+    // 1. Tiered classification unit checks
+    var cGf = DrawingIntakeClassifier.Classify("Ground_Floor_Plan.jpg");
+    Assert(cGf.Role == "ground_plan" && cGf.Confidence >= 0.90 && !cGf.NeedsVision, $"GF misclassified: {cGf}");
+    var cL2 = DrawingIntakeClassifier.Classify("Level-2-Plan.png");
+    Assert(cL2.Role == "upper_plan" && cL2.Confidence >= 0.90 && !cL2.NeedsVision, $"L2 misclassified: {cL2}");
+    var cEl = DrawingIntakeClassifier.Classify("North_Elevation.png");
+    Assert(cEl.Role == "elevation" && !cEl.NeedsVision, $"Elevation misclassified: {cEl}");
+    var cSec = DrawingIntakeClassifier.Classify("Cross_Section_AA.dxf");
+    Assert(cSec.Role == "section" && !cSec.NeedsVision, $"Section misclassified: {cSec}");
+    var cSch = DrawingIntakeClassifier.Classify("Door_Schedule.pdf");
+    Assert(cSch.Role == "schedule" && !cSch.NeedsVision, $"Schedule misclassified: {cSch}");
+    var cA102 = DrawingIntakeClassifier.Classify("A102.jpg");
+    Assert(cA102.Role == "ground_plan" && cA102.Source == "sheet_number" && cA102.SheetNumber == "A102", $"A102 misclassified: {cA102}");
+    var cA301 = DrawingIntakeClassifier.Classify("A-301.png");
+    Assert(cA301.Role == "section" && cA301.SheetNumber == "A301", $"A-301 misclassified: {cA301}");
+    var cTxt = DrawingIntakeClassifier.Classify("sheet_x.png", 1, "PROPOSED SECOND FLOOR PLAN");
+    Assert(cTxt.Role == "upper_plan" && cTxt.Source == "title_block_text", $"Title block misclassified: {cTxt}");
+    var cAmb = DrawingIntakeClassifier.Classify("scan_04.jpg");
+    Assert(cAmb.NeedsVision && cAmb.Confidence < 0.65, $"Ambiguous sheet must flag NeedsVision with low confidence: {cAmb}");
+
+    // 2. Folder scan + API round-trip + thumb serving + traversal guard
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_s2_{Guid.NewGuid():N}");
+    var intakeDir = Path.Combine(tmp, "drawings");
+    Directory.CreateDirectory(intakeDir);
+    var tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+    await File.WriteAllBytesAsync(Path.Combine(intakeDir, "01_Ground_Floor.png"), tinyPng);
+    await File.WriteAllBytesAsync(Path.Combine(intakeDir, "02_Level_2_Plan.png"), tinyPng);
+    await File.WriteAllBytesAsync(Path.Combine(intakeDir, "03_South_Elevation.png"), tinyPng);
+    await File.WriteAllBytesAsync(Path.Combine(intakeDir, "04_scan_unknown.png"), tinyPng);
+    await File.WriteAllTextAsync(Path.Combine(intakeDir, "notes.txt"), "ignore me");
+
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=s2-token
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("s2-token")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8797") };
+        var resp = await http.PostAsync("/api/autorun/intake", new StringContent(
+            JsonSerializer.Serialize(new { folderPath = intakeDir, renderPdfThumbs = false }), Encoding.UTF8, "application/json"));
+        resp.EnsureSuccessStatusCode();
+        var reg = JsonSerializer.Deserialize<DrawingRegisterResult>(await resp.Content.ReadAsStringAsync(), JsonDefaults.Options)!;
+        Assert(reg.Items.Count == 4 && reg.SkippedCount == 1 && reg.PlanCount == 2 && reg.AmbiguousCount == 1,
+            $"Unexpected register counts: items={reg.Items.Count} skip={reg.SkippedCount} plans={reg.PlanCount} amb={reg.AmbiguousCount}");
+        var gf = reg.Items.Single(i => i.FileName == "01_Ground_Floor.png");
+        var l2 = reg.Items.Single(i => i.FileName == "02_Level_2_Plan.png");
+        Assert(gf.FloorOrder == 0 && gf.SuggestedFloorName == "Ground Floor" && l2.FloorOrder == 1 && l2.SuggestedFloorName == "Level 2",
+            "Floor ordering must assign Ground=0, Level 2=1");
+        Assert(gf.Sha256Hex.Length == 64, "SHA-256 must be populated");
+
+        var thumbResp = await http.GetAsync($"/api/autorun/runs/{reg.RunId}/thumb/{gf.ItemId}");
+        Assert(thumbResp.StatusCode == HttpStatusCode.OK && (await thumbResp.Content.ReadAsByteArrayAsync()).Length == tinyPng.Length,
+            "Thumb endpoint must serve valid image bytes");
+
+        var badResp = await http.GetAsync($"/api/autorun/runs/..%2Fetc/thumb/{gf.ItemId}");
+        Assert(badResp.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound,
+            $"Traversal must be rejected, got {badResp.StatusCode}");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+    Console.WriteLine("    [IntakeSlice2] classify=OK floorOrder=OK sha256=OK thumbApi=OK traversalBlocked=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)
