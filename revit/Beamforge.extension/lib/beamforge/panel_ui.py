@@ -1,25 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Primary Beamforge UI shell inside Revit 2024: modeless WPF window with native Canvas.
+"""Primary Beamforge UI shell inside Revit 2024: modeless dark-slate WPF window with sidebar.
 
-Per locked decisions (2026-12-20):
+Per locked decisions (2026-12-20) & Auto-Run UI v2 mockups 01-03:
 - Primary shell is this pyRevit panel inside Revit 2024 (no WebView2, no native C# add-in).
-- Full interactive workflow:
-  1. Backend health check + one-click Start Backend if offline
-  2. Project & Floor selector loaded from backend API (+ New Project / + New Floor)
-  3. Plan upload (PDF / image / DXF / DWG) for the selected floor
-  4. Calibration: Origin X/Y px + px/ft fields + 2-point click calibration on Canvas;
-     saved via token-protected PUT; missing calibration shows visible red error (no silent defaults)
-  5. Load Extraction: Load Fixture (walkthrough) or Run Live Extract; renders plan underlay +
-     W1/W2 wall centrelines + C1 column points + D/WIN markers strictly via PlanTransform
-  6. Approve Once (enabled ONLY when calibrated AND extraction loaded)
-  7. Free-text instruction -> strict JSON parameter patch with explicit Yes/No confirmation dialog
-     (never generates or executes AI-written Python code)
-  8. Build button running locked sequence:
-     detail_lines -> exterior_shell (W1+C1) -> verify_gate (stop before W2 if fail!)
-     -> interior_partitions (W2) -> beams (B1) -> slabs (S1) -> foundation (F1)
-     -> stairs -> openings (D1-D3, WIN1-WIN3)
-  9. Detail-line check layer hide/show toggle + confirmed delete showing exact count
- 10. Read-back compare summary after build
+- Clean dark-slate + emerald sidebar with 4 buttons ONLY:
+    Auto Run | Manual Run | Settings | Exit
+- Top status strip: Backend health, active project name, compact AI Team chips (real healthStatus).
+- 4 status colors ONLY:
+    Green #10B981 (done/pass) | Blue #3B82F6 (working) | Amber #F59E0B (needs you) | Red #EF4444 (failed)
+- Main view uncluttered: fixture/demo, raw calibration fields, check layer, debug logs,
+  and parameter defaults live inside Settings (Advanced & Logs collapsed Expanders).
+- Manual Run preserves the full 4-step forward-only workflow:
+    detail_lines -> exterior_shell (W1+C1) -> verify_gate -> W2/B1/S1/F1/stair/openings -> read-back
 """
 import json
 import math
@@ -30,6 +22,7 @@ except ImportError:
     import queue as Queue
 import subprocess
 import sys
+import time as _time
 try:
     import urllib2
 except ImportError:
@@ -44,10 +37,12 @@ try:
     clr.AddReference("PresentationFramework")
     clr.AddReference("PresentationCore")
     clr.AddReference("WindowsBase")
-    from System import Uri
+    from System import Uri, UriKind
     from System.Windows import (
         CornerRadius,
         FontWeights,
+        GridLength,
+        GridUnitType,
         HorizontalAlignment,
         MessageBox,
         MessageBoxButton,
@@ -56,6 +51,7 @@ try:
         TextWrapping,
         Thickness,
         VerticalAlignment,
+        Visibility,
         Window,
     )
     from System.Windows.Controls import (
@@ -67,31 +63,39 @@ try:
         ComboBox,
         Dock,
         DockPanel,
+        Expander,
         Grid,
         Image as WpfImage,
         Orientation,
         ProgressBar,
+        RowDefinition,
         ScrollBarVisibility,
         ScrollViewer,
         StackPanel,
         TextBlock,
         TextBox,
     )
+    from System.Windows.Markup import XamlReader
     from System.Windows.Media import Brushes, Color, SolidColorBrush
     from System.Windows.Media.Imaging import BitmapCacheOption, BitmapImage
     from System.Windows.Shapes import Ellipse as WpfEllipse, Line as WpfLine, Rectangle as WpfRect
     from Microsoft.Win32 import OpenFileDialog
-    from Autodesk.Revit.DB import FilteredElementCollector, Transaction, ViewPlan, ViewType
-    from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
     HAS_WPF = True
 except Exception:
     HAS_WPF = False
+
+try:
+    from Autodesk.Revit.DB import FilteredElementCollector, Transaction, ViewPlan, ViewType
+    from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
+    HAS_REVIT = True
+except Exception:
+    HAS_REVIT = False
 
 
 _ACTIVE_EVENT_REFS = []
 
 
-if HAS_WPF:
+if HAS_WPF and HAS_REVIT:
     class _PanelActionHandler(IExternalEventHandler):
         """Runs modeless WPF Revit mutations inside valid Revit API ExternalEvent context."""
         def __init__(self):
@@ -124,6 +128,114 @@ LOCKED_BUILD_SEQUENCE = (
     "openings",
 )
 
+# Dark slate + emerald palette (mockups 01-03; 4 status colors ONLY)
+_HEX_BG_MAIN = "#0B1220"
+_HEX_BG_SIDEBAR = "#0F172A"
+_HEX_BG_TOP = "#111827"
+_HEX_BG_CARD = "#1E293B"
+_HEX_BG_INPUT = "#0F172A"
+_HEX_BG_BTN = "#243044"
+_HEX_BG_BTN_HOVER = "#334155"
+_HEX_BORDER = "#334155"
+_HEX_BORDER_SUBTLE = "#1E293B"
+_HEX_TEXT_MAIN = "#F8FAFC"
+_HEX_TEXT_BODY = "#E2E8F0"
+_HEX_TEXT_MUTED = "#94A3B8"
+_HEX_TEXT_DIM = "#64748B"
+
+# 4 semantic status colors ONLY
+_HEX_GREEN = "#10B981"   # Done / Pass / Primary Emerald Accent
+_HEX_GREEN_DK = "#059669"
+_HEX_BLUE = "#3B82F6"    # Working / Active
+_HEX_AMBER = "#F59E0B"   # Needs person / Degraded / Selector pause
+_HEX_RED = "#EF4444"     # Failed / Error
+_HEX_SLATE = "#64748B"   # Queued / Idle
+
+
+_DARK_RESOURCE_XAML = """
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style TargetType="{x:Type Button}">
+    <Setter Property="Background" Value="#243044"/>
+    <Setter Property="Foreground" Value="#F8FAFC"/>
+    <Setter Property="BorderBrush" Value="#334155"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="10,5,10,5"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type Button}">
+          <Border x:Name="Bd"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="6"
+                  Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="Center"
+                              RecognizesAccessKey="True"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Bd" Property="Opacity" Value="0.76"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style TargetType="{x:Type TextBox}">
+    <Setter Property="Background" Value="#0F172A"/>
+    <Setter Property="Foreground" Value="#F8FAFC"/>
+    <Setter Property="BorderBrush" Value="#334155"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CaretBrush" Value="#10B981"/>
+    <Setter Property="Padding" Value="6,3,6,3"/>
+    <Setter Property="FontSize" Value="11.5"/>
+  </Style>
+  <Style TargetType="{x:Type CheckBox}">
+    <Setter Property="Foreground" Value="#E2E8F0"/>
+    <Setter Property="FontSize" Value="11.5"/>
+  </Style>
+  <Style TargetType="{x:Type Expander}">
+    <Setter Property="Foreground" Value="#E2E8F0"/>
+    <Setter Property="FontSize" Value="12"/>
+  </Style>
+  <Style TargetType="{x:Type ComboBox}">
+    <Setter Property="Foreground" Value="#0F172A"/>
+    <Setter Property="Background" Value="#E2E8F0"/>
+    <Setter Property="BorderBrush" Value="#334155"/>
+    <Setter Property="FontSize" Value="11.5"/>
+    <Setter Property="Padding" Value="5,2,5,2"/>
+  </Style>
+  <Style TargetType="{x:Type ProgressBar}">
+    <Setter Property="Background" Value="#243044"/>
+    <Setter Property="Foreground" Value="#10B981"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type ProgressBar}">
+          <Grid x:Name="TemplateRoot">
+            <Border Background="{TemplateBinding Background}" CornerRadius="6"/>
+            <Rectangle x:Name="PART_Track" Fill="Transparent"/>
+            <Decorator x:Name="PART_Indicator" HorizontalAlignment="Left">
+              <Border Background="{TemplateBinding Foreground}" CornerRadius="6"/>
+            </Decorator>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>
+"""
+
 
 def _backend_base_url(env):
     host = env.get("BEAMFORGE_HOST", "127.0.0.1")
@@ -145,7 +257,6 @@ def _backend_request(env, method, path, payload=None, timeout_sec=30):
         raw = resp.read().decode("utf-8")
         return json.loads(raw) if raw else {}
     except Exception as ex:
-        # Surface JSON error message on HTTP 400/401/404/500 instead of bare status text
         detail = str(ex)
         try:
             body_raw = ex.read().decode("utf-8") if hasattr(ex, "read") else ""
@@ -173,7 +284,7 @@ def _guess_mime_type(file_path):
     if ext == ".dxf":
         return "image/vnd.dxf"
     if ext == ".dwg":
-        return "application/acad"
+        return "image/acad"
     return "application/octet-stream"
 
 
@@ -322,7 +433,7 @@ def extraction_to_elements(extraction, ext_in=10.0, int_in=5.0, col_in=10.0, flo
             "typeName": code,
             "geometry": {"hostWallBfId": o.get("hostWallBfId"), "centerFt": o.get("centerFt")},
             "parameters": {
-                "widthIn": float(o.get("widthIn") or (36.0 if kind == "door" else 36.0)),
+                "widthIn": float(o.get("widthIn") or 36.0),
                 "heightIn": float(o.get("heightIn") or (84.0 if kind == "door" else 48.0)),
                 "sillIn": float(0.0 if kind == "door" else (48.0 if o.get("sillIn") is None else o.get("sillIn"))),
             },
@@ -335,8 +446,8 @@ def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, 
     if not HAS_WPF or canvas is None or transform is None:
         return 0
     canvas.Children.Clear()
-    cw = float(canvas.Width or 920.0)
-    ch = float(canvas.Height or 380.0)
+    cw = float(canvas.Width or 820.0)
+    ch = float(canvas.Height or 340.0)
     img_w = float(transform.image_w_px or 709.0)
     img_h = float(transform.image_h_px or 1050.0)
     base_fit = min((cw - 16.0) / max(img_w, 1.0), (ch - 16.0) / max(img_h, 1.0))
@@ -384,7 +495,7 @@ def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, 
                 ln.Stroke = Brushes.Crimson
                 ln.StrokeThickness = 5.0
             else:
-                ln.Stroke = Brushes.SteelBlue if geom.get("kind") == "external" else Brushes.DarkOrange
+                ln.Stroke = Brushes.DodgerBlue if geom.get("kind") == "external" else Brushes.Orange
                 ln.StrokeThickness = 3.0 if show_detail_refs else 1.5
             canvas.Children.Add(ln)
             drawn += 1
@@ -407,7 +518,7 @@ def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, 
             dot = WpfEllipse()
             dot.Width = 5
             dot.Height = 5
-            dot.Fill = Brushes.LimeGreen if cat == "door" else Brushes.DodgerBlue
+            dot.Fill = Brushes.MediumSpringGreen if cat == "door" else Brushes.DeepSkyBlue
             Canvas.SetLeft(dot, pt[0] - 2.5)
             Canvas.SetTop(dot, pt[1] - 2.5)
             canvas.Children.Add(dot)
@@ -415,39 +526,64 @@ def render_elements_to_wpf_canvas(canvas, transform, elements, image_path=None, 
     return drawn
 
 
-def _label(text, bold=False, margin_right=6):
-    tb = TextBlock()
-    tb.Text = text
-    tb.Margin = Thickness(0, 3, margin_right, 0)
-    return tb
+def _hex_brush(hex_str):
+    h = hex_str.lstrip("#")
+    return SolidColorBrush(Color.FromRgb(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
 
 
-def _btn(label, width=None, margin_right=6):
-    b = Button()
-    b.Content = label
-    b.Margin = Thickness(0, 0, margin_right, 0)
-    b.Padding = Thickness(8, 3, 8, 3)
-    if width:
-        b.Width = width
-    return b
+def _hex_alpha_brush(hex_str, alpha):
+    h = hex_str.lstrip("#")
+    return SolidColorBrush(Color.FromArgb(int(alpha), int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
 
 
-def show_panel(doc=None, floor_id=None, run_id=None):
-    """Open the complete modeless Beamforge WPF workflow panel inside Revit 2024."""
+def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, initial_page="autorun", return_handles=False):
+    """Build the dark-slate + emerald sidebar WPF window (supports headless screenshot tests)."""
     if not HAS_WPF:
-        raise RuntimeError("WPF assemblies unavailable outside Revit 2024 Windows host.")
-    env = config.load_env()
-    # ExternalEvent MUST be created here (inside IExternalCommand API context)
-    # so modeless WPF button clicks never call Transaction.Start() outside API context.
-    ext_handler = _PanelActionHandler()
-    ext_event = ExternalEvent.Create(ext_handler)
-    _ACTIVE_EVENT_REFS.append((ext_handler, ext_event))
+        raise RuntimeError("WPF assemblies unavailable outside Windows .NET WPF host.")
+    env = config.load_env() if not headless else {}
+
+    ext_handler = None
+    ext_event = None
+    if (not headless) and HAS_REVIT:
+        ext_handler = _PanelActionHandler()
+        ext_event = ExternalEvent.Create(ext_handler)
+        _ACTIVE_EVENT_REFS.append((ext_handler, ext_event))
 
     def _run_in_revit(fn):
-        ext_handler.queue.put(fn)
-        ext_event.Raise()
+        if ext_handler is not None and ext_event is not None:
+            ext_handler.queue.put(fn)
+            ext_event.Raise()
+        elif doc is not None:
+            fn(None)
+
+    _B_BG_MAIN = _hex_brush(_HEX_BG_MAIN)
+    _B_BG_SIDEBAR = _hex_brush(_HEX_BG_SIDEBAR)
+    _B_BG_TOP = _hex_brush(_HEX_BG_TOP)
+    _B_BG_CARD = _hex_brush(_HEX_BG_CARD)
+    _B_BG_INPUT = _hex_brush(_HEX_BG_INPUT)
+    _B_BG_BTN = _hex_brush(_HEX_BG_BTN)
+    _B_BORDER = _hex_brush(_HEX_BORDER)
+    _B_BORDER_SUB = _hex_brush(_HEX_BORDER_SUBTLE)
+    _B_TXT_MAIN = _hex_brush(_HEX_TEXT_MAIN)
+    _B_TXT_BODY = _hex_brush(_HEX_TEXT_BODY)
+    _B_TXT_MUTED = _hex_brush(_HEX_TEXT_MUTED)
+    _B_TXT_DIM = _hex_brush(_HEX_TEXT_DIM)
+
+    _B_GREEN = _hex_brush(_HEX_GREEN)
+    _B_GREEN_DK = _hex_brush(_HEX_GREEN_DK)
+    _B_GREEN_BG = _hex_alpha_brush(_HEX_GREEN, 32)
+    _B_BLUE = _hex_brush(_HEX_BLUE)
+    _B_BLUE_BG = _hex_alpha_brush(_HEX_BLUE, 32)
+    _B_AMBER = _hex_brush(_HEX_AMBER)
+    _B_AMBER_BG = _hex_alpha_brush(_HEX_AMBER, 32)
+    _B_RED = _hex_brush(_HEX_RED)
+    _B_RED_BG = _hex_alpha_brush(_HEX_RED, 34)
+    _B_SLATE = _hex_brush(_HEX_SLATE)
+    _B_SLATE_BG = _hex_alpha_brush(_HEX_SLATE, 28)
+
     state = {
         "projectId": None,
+        "projectName": "No project",
         "floorId": floor_id,
         "floorName": "Ground Floor",
         "planId": None,
@@ -475,158 +611,500 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         "currentStep": 1,
         "builtDone": False,
         "phaseIndex": -1,
+        "activePage": "autorun",
+        "intakePath": None,
+        "intakeFiles": [],
+        "autoRunState": "idle",
+        "providerRows": {},
     }
 
-    import time as _time
+    def _label(text, bold=False, margin_right=6, fg=None, size=11.5):
+        tb = TextBlock()
+        tb.Text = text
+        tb.Foreground = fg if fg is not None else _B_TXT_BODY
+        tb.FontSize = size
+        if bold:
+            tb.FontWeight = FontWeights.SemiBold
+        tb.VerticalAlignment = VerticalAlignment.Center
+        tb.Margin = Thickness(0, 0, margin_right, 0)
+        return tb
 
-    def _brush(r, g, b):
-        return SolidColorBrush(Color.FromRgb(r, g, b))
+    def _btn(label, width=None, margin_right=6, primary=False, danger=False, height=None):
+        b = Button()
+        b.Content = label
+        b.Margin = Thickness(0, 0, margin_right, 0)
+        b.Padding = Thickness(10, 5, 10, 5)
+        b.Foreground = _B_TXT_MAIN
+        if primary:
+            b.Background = _B_GREEN
+            b.BorderBrush = _B_GREEN_DK
+            b.FontWeight = FontWeights.SemiBold
+        elif danger:
+            b.Background = _hex_alpha_brush(_HEX_RED, 52)
+            b.BorderBrush = _B_RED
+        else:
+            b.Background = _B_BG_BTN
+            b.BorderBrush = _B_BORDER
+        if width:
+            b.Width = width
+        if height:
+            b.Height = height
+        return b
 
-    _C_BLUE_BG = _brush(232, 242, 255)
-    _C_BLUE_BD = _brush(37, 99, 235)
-    _C_BLUE_FG = _brush(29, 78, 216)
-    _C_GREEN_BG = _brush(232, 248, 238)
-    _C_GREEN_BD = _brush(22, 163, 74)
-    _C_GREEN_FG = _brush(21, 128, 61)
-    _C_GRAY_BG = _brush(245, 247, 250)
-    _C_GRAY_BD = _brush(203, 213, 225)
-    _C_GRAY_FG = _brush(100, 116, 139)
-    _C_RED_BG = _brush(254, 236, 236)
-    _C_RED_BD = _brush(220, 38, 38)
-    _C_RED_FG = _brush(185, 28, 28)
-    _C_AMBER_BG = _brush(254, 245, 224)
-    _C_AMBER_BD = _brush(217, 119, 6)
-    _C_AMBER_FG = _brush(146, 64, 14)
+    def _card(padding=(14, 10, 14, 10), margin=(0, 0, 0, 10)):
+        c = Border()
+        c.Background = _B_BG_CARD
+        c.BorderBrush = _B_BORDER
+        c.BorderThickness = Thickness(1)
+        c.CornerRadius = CornerRadius(8)
+        c.Padding = Thickness(padding[0], padding[1], padding[2], padding[3])
+        c.Margin = Thickness(margin[0], margin[1], margin[2], margin[3])
+        return c
+
+    def _make_status_row(title_text, badge_text="QUEUED", status_kind="idle"):
+        card = _card(padding=(14, 12, 14, 12), margin=(0, 0, 0, 8))
+        dp = DockPanel()
+        badge = TextBlock()
+        badge.Text = badge_text
+        badge.FontSize = 11.5
+        badge.FontWeight = FontWeights.Bold
+        badge.VerticalAlignment = VerticalAlignment.Center
+        badge.Margin = Thickness(12, 0, 0, 0)
+        DockPanel.SetDock(badge, Dock.Right)
+        left = StackPanel()
+        left.Orientation = Orientation.Horizontal
+        dot = WpfEllipse()
+        dot.Width = 14
+        dot.Height = 14
+        dot.VerticalAlignment = VerticalAlignment.Center
+        dot.Margin = Thickness(0, 0, 12, 0)
+        title = TextBlock()
+        title.Text = title_text
+        title.FontSize = 14.0
+        title.FontWeight = FontWeights.SemiBold
+        title.Foreground = _B_TXT_MAIN
+        title.VerticalAlignment = VerticalAlignment.Center
+        left.Children.Add(dot)
+        left.Children.Add(title)
+        dp.Children.Add(badge)
+        dp.Children.Add(left)
+        card.Child = dp
+        row_obj = {"card": card, "dot": dot, "title": title, "badge": badge}
+        _apply_row_status(row_obj, status_kind, badge_text)
+        return row_obj
+
+    def _apply_row_status(row_obj, status_kind, badge_text=None):
+        if badge_text is not None:
+            row_obj["badge"].Text = badge_text
+        if status_kind == "done":
+            row_obj["dot"].Fill = _B_GREEN
+            row_obj["badge"].Foreground = _B_GREEN
+            row_obj["card"].BorderBrush = _hex_alpha_brush(_HEX_GREEN, 120)
+        elif status_kind == "working":
+            row_obj["dot"].Fill = _B_BLUE
+            row_obj["badge"].Foreground = _B_BLUE
+            row_obj["card"].BorderBrush = _hex_alpha_brush(_HEX_BLUE, 130)
+        elif status_kind == "amber":
+            row_obj["dot"].Fill = _B_AMBER
+            row_obj["badge"].Foreground = _B_AMBER
+            row_obj["card"].BorderBrush = _hex_alpha_brush(_HEX_AMBER, 130)
+        elif status_kind == "failed":
+            row_obj["dot"].Fill = _B_RED
+            row_obj["badge"].Foreground = _B_RED
+            row_obj["card"].BorderBrush = _hex_alpha_brush(_HEX_RED, 130)
+        else:
+            row_obj["dot"].Fill = _B_SLATE
+            row_obj["badge"].Foreground = _B_TXT_MUTED
+            row_obj["card"].BorderBrush = _B_BORDER
 
     def _make_step_card(title_text):
         card = Border()
-        card.CornerRadius = CornerRadius(5)
-        card.BorderThickness = Thickness(1.5)
-        card.BorderBrush = _C_GRAY_BD
-        card.Background = _C_GRAY_BG
-        card.Padding = Thickness(8, 5, 8, 5)
-        card.Margin = Thickness(0, 0, 0, 5)
+        card.CornerRadius = CornerRadius(7)
+        card.BorderThickness = Thickness(1.2)
+        card.BorderBrush = _B_BORDER
+        card.Background = _B_BG_CARD
+        card.Padding = Thickness(10, 7, 10, 7)
+        card.Margin = Thickness(0, 0, 0, 6)
         inner = StackPanel()
         hdr_txt = TextBlock()
         hdr_txt.Text = title_text
         hdr_txt.FontWeight = FontWeights.SemiBold
         hdr_txt.FontSize = 11.5
-        hdr_txt.Foreground = _C_GRAY_FG
-        hdr_txt.Margin = Thickness(0, 0, 0, 4)
+        hdr_txt.Foreground = _B_TXT_MUTED
+        hdr_txt.Margin = Thickness(0, 0, 0, 5)
         inner.Children.Add(hdr_txt)
         card.Child = inner
         return card, inner, hdr_txt
 
     win = Window()
-    win.Title = "Beamforge — Revit 2024 Guided 4-Step Structure Panel"
-    win.Width = 1020
-    win.Height = 860
+    win.Title = "Beamforge — Revit 2024 Structure"
+    win.Width = 1080
+    win.Height = 800
+    win.MinWidth = 900
+    win.MinHeight = 640
+    win.Background = _B_BG_MAIN
+    try:
+        win.Resources = XamlReader.Parse(_DARK_RESOURCE_XAML)
+    except Exception:
+        pass
 
-    scroller = ScrollViewer()
-    root = StackPanel()
-    root.Margin = Thickness(10)
-    scroller.Content = root
+    # Outer 2-column shell: [Sidebar 192px] | [Top Strip + Main Content]
+    shell_grid = Grid()
+    shell_grid.Background = _B_BG_MAIN
+    col_sb = ColumnDefinition()
+    col_sb.Width = GridLength(192, GridUnitType.Pixel)
+    col_main = ColumnDefinition()
+    col_main.Width = GridLength(1, GridUnitType.Star)
+    shell_grid.ColumnDefinitions.Add(col_sb)
+    shell_grid.ColumnDefinitions.Add(col_main)
 
-    def _log(msg):
-        log_box.AppendText(msg + "\n")
-        log_box.ScrollToEnd()
+    # ============================================================
+    # LEFT SIDEBAR — 4 buttons ONLY: Auto Run, Manual Run, Settings, Exit
+    # ============================================================
+    sidebar_border = Border()
+    sidebar_border.Background = _B_BG_SIDEBAR
+    sidebar_border.BorderBrush = _B_BORDER_SUB
+    sidebar_border.BorderThickness = Thickness(0, 0, 1, 0)
+    sidebar_border.Padding = Thickness(16, 20, 16, 16)
+    Grid.SetColumn(sidebar_border, 0)
 
-    # Header & Backend Health
-    hdr = DockPanel()
-    hdr.Margin = Thickness(0, 0, 0, 6)
-    health_lbl = _label("Backend: checking...")
+    sb_dock = DockPanel()
+    sb_dock.LastChildFill = True
+
+    sb_footer = TextBlock()
+    sb_footer.Text = "v2 · Local-First · Revit 2024"
+    sb_footer.FontSize = 10.0
+    sb_footer.Foreground = _B_TXT_DIM
+    sb_footer.HorizontalAlignment = HorizontalAlignment.Left
+    sb_footer.Margin = Thickness(4, 12, 0, 0)
+    DockPanel.SetDock(sb_footer, Dock.Bottom)
+    sb_dock.Children.Add(sb_footer)
+
+    sb_top = StackPanel()
+    brand_row = StackPanel()
+    brand_row.Orientation = Orientation.Horizontal
+    brand_row.Margin = Thickness(4, 0, 0, 4)
+    brand_dot = WpfEllipse()
+    brand_dot.Width = 10
+    brand_dot.Height = 10
+    brand_dot.Fill = _B_GREEN
+    brand_dot.VerticalAlignment = VerticalAlignment.Center
+    brand_dot.Margin = Thickness(0, 0, 8, 0)
+    brand_lbl = TextBlock()
+    brand_lbl.Text = "BEAMFORGE"
+    brand_lbl.FontSize = 16.5
+    brand_lbl.FontWeight = FontWeights.Bold
+    brand_lbl.Foreground = _B_TXT_MAIN
+    brand_row.Children.Add(brand_dot)
+    brand_row.Children.Add(brand_lbl)
+    sb_top.Children.Add(brand_row)
+
+    brand_sub = TextBlock()
+    brand_sub.Text = "Structure Phase 1"
+    brand_sub.FontSize = 10.5
+    brand_sub.Foreground = _B_TXT_MUTED
+    brand_sub.Margin = Thickness(22, 0, 0, 22)
+    sb_top.Children.Add(brand_sub)
+
+    def _sb_btn(text):
+        b = Button()
+        b.Content = text
+        b.Height = 42
+        b.FontSize = 13.5
+        b.FontWeight = FontWeights.SemiBold
+        b.HorizontalContentAlignment = HorizontalAlignment.Left
+        b.Padding = Thickness(14, 0, 12, 0)
+        b.Margin = Thickness(0, 0, 0, 10)
+        b.Background = _B_BG_BTN
+        b.Foreground = _B_TXT_BODY
+        b.BorderBrush = _B_BORDER
+        b.BorderThickness = Thickness(1)
+        return b
+
+    btn_nav_auto = _sb_btn("Auto Run")
+    btn_nav_manual = _sb_btn("Manual Run")
+    btn_nav_settings = _sb_btn("Settings")
+    btn_nav_exit = _sb_btn("Exit")
+    for nav_b in (btn_nav_auto, btn_nav_manual, btn_nav_settings, btn_nav_exit):
+        sb_top.Children.Add(nav_b)
+
+    sb_dock.Children.Add(sb_top)
+    sidebar_border.Child = sb_dock
+    shell_grid.Children.Add(sidebar_border)
+
+    # ============================================================
+    # RIGHT MAIN COLUMN — [Top Status Strip] + [3 Switchable Pages]
+    # ============================================================
+    main_grid = Grid()
+    main_grid.Background = _B_BG_MAIN
+    row_top = RowDefinition()
+    row_top.Height = GridLength.Auto
+    row_body = RowDefinition()
+    row_body.Height = GridLength(1, GridUnitType.Star)
+    main_grid.RowDefinitions.Add(row_top)
+    main_grid.RowDefinitions.Add(row_body)
+    Grid.SetColumn(main_grid, 1)
+
+    # Compact 2-row Top Status Strip (zero clipping even at 900px width)
+    top_bar = Border()
+    top_bar.Background = _B_BG_TOP
+    top_bar.BorderBrush = _B_BORDER_SUB
+    top_bar.BorderThickness = Thickness(0, 0, 0, 1)
+    top_bar.Padding = Thickness(18, 8, 18, 8)
+    Grid.SetRow(top_bar, 0)
+
+    top_rows = StackPanel()
+    top_dock = DockPanel()
+    top_dock.Margin = Thickness(0, 0, 0, 6)
+    top_right = StackPanel()
+    top_right.Orientation = Orientation.Horizontal
+    top_right.VerticalAlignment = VerticalAlignment.Center
+    DockPanel.SetDock(top_right, Dock.Right)
+
+    lbl_top_proj = TextBlock()
+    lbl_top_proj.Text = "Project: —"
+    lbl_top_proj.FontSize = 11.5
+    lbl_top_proj.Foreground = _B_TXT_MUTED
+    lbl_top_proj.VerticalAlignment = VerticalAlignment.Center
+    lbl_top_proj.Margin = Thickness(0, 0, 12, 0)
+    btn_start_backend = _btn("Start Backend", margin_right=6)
+    btn_start_backend.Padding = Thickness(8, 3, 8, 3)
+    btn_start_backend.FontSize = 11.0
+    btn_refresh = _btn("Refresh", margin_right=0)
+    btn_refresh.Padding = Thickness(8, 3, 8, 3)
+    btn_refresh.FontSize = 11.0
+    top_right.Children.Add(lbl_top_proj)
+    top_right.Children.Add(btn_start_backend)
+    top_right.Children.Add(btn_refresh)
+    top_dock.Children.Add(top_right)
+
+    top_left = StackPanel()
+    top_left.Orientation = Orientation.Horizontal
+    top_left.VerticalAlignment = VerticalAlignment.Center
+
+    backend_dot = WpfEllipse()
+    backend_dot.Width = 9
+    backend_dot.Height = 9
+    backend_dot.Fill = _B_SLATE
+    backend_dot.VerticalAlignment = VerticalAlignment.Center
+    backend_dot.Margin = Thickness(0, 0, 6, 0)
+    health_lbl = TextBlock()
+    health_lbl.Text = "Backend: checking"
+    health_lbl.FontSize = 11.5
     health_lbl.FontWeight = FontWeights.SemiBold
-    btn_start_backend = _btn("Start Backend")
-    btn_refresh = _btn("Refresh")
-    btn_reset_flow = _btn("Start Over / Next Floor")
-    btn_reset_flow.Margin = Thickness(12, 0, 0, 0)
-    left_hdr = StackPanel()
-    left_hdr.Orientation = Orientation.Horizontal
-    left_hdr.Children.Add(health_lbl)
-    left_hdr.Children.Add(btn_start_backend)
-    left_hdr.Children.Add(btn_refresh)
-    left_hdr.Children.Add(btn_reset_flow)
-    hdr.Children.Add(left_hdr)
-    root.Children.Add(hdr)
+    health_lbl.Foreground = _B_TXT_BODY
+    health_lbl.VerticalAlignment = VerticalAlignment.Center
+    top_left.Children.Add(backend_dot)
+    top_left.Children.Add(health_lbl)
+    top_dock.Children.Add(top_left)
+    top_rows.Children.Add(top_dock)
 
-    # Compact AI Team Status Row (Gemini, Groq, Z.ai, OpenRouter, Cloudflare, SambaNova, Laya — real health)
     team_row = StackPanel()
     team_row.Orientation = Orientation.Horizontal
-    team_row.Margin = Thickness(0, 0, 0, 6)
+    team_row.VerticalAlignment = VerticalAlignment.Center
+
     team_title = TextBlock()
     team_title.Text = "AI Team:"
     team_title.FontSize = 11.0
     team_title.FontWeight = FontWeights.SemiBold
+    team_title.Foreground = _B_TXT_DIM
     team_title.VerticalAlignment = VerticalAlignment.Center
-    team_title.Margin = Thickness(0, 0, 6, 0)
+    team_title.Margin = Thickness(0, 0, 8, 0)
     team_row.Children.Add(team_title)
+
     agent_chips = {}
-    for ag_key, ag_label in (("gemini", "Gemini"), ("groq", "Groq"), ("zai", "Z.ai"), ("openrouter", "OpenRouter"), ("cloudflare", "Cloudflare"), ("sambanova", "SambaNova"), ("laya", "Laya")):
+    _PROVIDERS = (
+        ("gemini", "Gemini"),
+        ("groq", "Groq"),
+        ("zai", "Z.ai"),
+        ("openrouter", "OpenRouter"),
+        ("cloudflare", "Cloudflare"),
+        ("sambanova", "SambaNova"),
+        ("laya", "Laya"),
+    )
+    for ag_key, ag_label in _PROVIDERS:
         cb = Border()
-        cb.CornerRadius = CornerRadius(3)
+        cb.CornerRadius = CornerRadius(4)
         cb.BorderThickness = Thickness(1)
-        cb.BorderBrush = Brushes.LightGray
-        cb.Background = Brushes.WhiteSmoke
-        cb.Padding = Thickness(6, 2, 6, 2)
-        cb.Margin = Thickness(0, 0, 4, 0)
+        cb.BorderBrush = _B_BORDER
+        cb.Background = _B_SLATE_BG
+        cb.Padding = Thickness(7, 2, 7, 2)
+        cb.Margin = Thickness(0, 0, 6, 0)
+        chip_sp = StackPanel()
+        chip_sp.Orientation = Orientation.Horizontal
+        cdot = WpfEllipse()
+        cdot.Width = 7
+        cdot.Height = 7
+        cdot.Fill = _B_SLATE
+        cdot.VerticalAlignment = VerticalAlignment.Center
+        cdot.Margin = Thickness(0, 0, 5, 0)
         ct = TextBlock()
-        ct.Text = ag_label + ": ..."
+        ct.Text = ag_label
         ct.FontSize = 10.5
         ct.FontWeight = FontWeights.SemiBold
-        cb.Child = ct
+        ct.Foreground = _B_TXT_MUTED
+        chip_sp.Children.Add(cdot)
+        chip_sp.Children.Add(ct)
+        cb.Child = chip_sp
         team_row.Children.Add(cb)
-        agent_chips[ag_key] = (cb, ct, ag_label)
-    adv_note = TextBlock()
-    adv_note.Text = "  (Visual review: advisory only)"
-    adv_note.FontSize = 10.0
-    adv_note.Foreground = Brushes.DimGray
-    adv_note.VerticalAlignment = VerticalAlignment.Center
-    team_row.Children.Add(adv_note)
-    root.Children.Add(team_row)
+        agent_chips[ag_key] = (cb, ct, cdot, ag_label)
+
+    top_rows.Children.Add(team_row)
+    top_bar.Child = top_rows
+    main_grid.Children.Add(top_bar)
+
+    # Body container hosting the 3 pages switched via Visibility (NO Frame!)
+    pages_host = Grid()
+    Grid.SetRow(pages_host, 1)
+
+    # ============================================================
+    # PAGE 1 — AUTO RUN (Default clean main view matching 01-sidebar-autorun.png)
+    # ============================================================
+    page_autorun_scroll = ScrollViewer()
+    page_autorun_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    page_autorun_scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+    page_autorun = StackPanel()
+    page_autorun.Margin = Thickness(24, 22, 24, 22)
+    page_autorun_scroll.Content = page_autorun
+
+    ar_title = TextBlock()
+    ar_title.Text = "Auto Run - Whole Building"
+    ar_title.FontSize = 24.0
+    ar_title.FontWeight = FontWeights.Bold
+    ar_title.Foreground = _B_TXT_MAIN
+    ar_title.Margin = Thickness(0, 0, 0, 4)
+    page_autorun.Children.Add(ar_title)
+
+    ar_sub = TextBlock()
+    ar_sub.Text = "Select a folder, multi-page PDF, or drawing files. Beamforge classifies, votes, builds, and verifies."
+    ar_sub.FontSize = 12.5
+    ar_sub.Foreground = _B_TXT_MUTED
+    ar_sub.Margin = Thickness(0, 0, 0, 16)
+    page_autorun.Children.Add(ar_sub)
+
+    # Clean intake toolbar
+    ar_actions = StackPanel()
+    ar_actions.Orientation = Orientation.Horizontal
+    ar_actions.Margin = Thickness(0, 0, 0, 14)
+    btn_ar_folder = _btn("Select Folder", margin_right=8)
+    btn_ar_pdf = _btn("Upload PDF", margin_right=8)
+    btn_ar_files = _btn("Select Files", margin_right=14)
+    btn_ar_start = _btn("Start Auto Run", primary=True, margin_right=8)
+    btn_ar_start.IsEnabled = False
+    btn_ar_stop = _btn("Stop", danger=True, margin_right=0)
+    btn_ar_stop.IsEnabled = False
+    for b in (btn_ar_folder, btn_ar_pdf, btn_ar_files, btn_ar_start, btn_ar_stop):
+        ar_actions.Children.Add(b)
+    page_autorun.Children.Add(ar_actions)
+
+    lbl_ar_source = TextBlock()
+    lbl_ar_source.Text = "No drawings selected yet."
+    lbl_ar_source.FontSize = 11.5
+    lbl_ar_source.Foreground = _B_TXT_DIM
+    lbl_ar_source.Margin = Thickness(0, 0, 0, 14)
+    page_autorun.Children.Add(lbl_ar_source)
+
+    # Clean 5-row pipeline status cards (exact visual rhythm of mockup 01)
+    ar_row_intake = _make_status_row("Folder / PDF intake", "READY", "idle")
+    ar_row_gf = _make_status_row("Ground Floor build", "QUEUED", "idle")
+    ar_row_upper = _make_status_row("Upper floors voting & build", "QUEUED", "idle")
+    ar_row_verify = _make_status_row("Verification & gallery", "QUEUED", "idle")
+    ar_row_sel = _make_status_row("Selector pauses (ambiguity only)", "NONE", "idle")
+    for rr in (ar_row_intake, ar_row_gf, ar_row_upper, ar_row_verify, ar_row_sel):
+        page_autorun.Children.Add(rr["card"])
+
+    # Bottom weighted progress bar (exact mockup 01 style)
+    ar_prog = ProgressBar()
+    ar_prog.Height = 20
+    ar_prog.Minimum = 0
+    ar_prog.Maximum = 100
+    ar_prog.Value = 0
+    ar_prog.Foreground = _B_GREEN
+    ar_prog.Margin = Thickness(0, 22, 0, 6)
+    page_autorun.Children.Add(ar_prog)
+
+    ar_prog_lbl = TextBlock()
+    ar_prog_lbl.Text = "Progress 0%  ·  Idle  ·  Stop only enabled during run"
+    ar_prog_lbl.FontSize = 12.0
+    ar_prog_lbl.FontWeight = FontWeights.SemiBold
+    ar_prog_lbl.Foreground = _B_TXT_MUTED
+    page_autorun.Children.Add(ar_prog_lbl)
+
+    # Gallery container (populated in Slice 5 with clickable 360px thumbnails)
+    ar_gallery_slot = StackPanel()
+    ar_gallery_slot.Margin = Thickness(0, 18, 0, 0)
+    ar_gallery_slot.Visibility = Visibility.Collapsed
+    page_autorun.Children.Add(ar_gallery_slot)
+
+    pages_host.Children.Add(page_autorun_scroll)
+
+    # ============================================================
+    # PAGE 2 — MANUAL RUN (Full 4-step workflow preserved cleanly)
+    # ============================================================
+    page_manual_scroll = ScrollViewer()
+    page_manual_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    page_manual_scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+    page_manual_scroll.Visibility = Visibility.Collapsed
+    page_manual = StackPanel()
+    page_manual.Margin = Thickness(20, 16, 20, 18)
+    page_manual_scroll.Content = page_manual
+
+    mr_hdr = DockPanel()
+    mr_hdr.Margin = Thickness(0, 0, 0, 10)
+    btn_reset_flow = _btn("Start Over / Next Floor", margin_right=0)
+    DockPanel.SetDock(btn_reset_flow, Dock.Right)
+    mr_title = TextBlock()
+    mr_title.Text = "Manual Run — 4-Step Guided Control"
+    mr_title.FontSize = 20.0
+    mr_title.FontWeight = FontWeights.Bold
+    mr_title.Foreground = _B_TXT_MAIN
+    mr_hdr.Children.Add(btn_reset_flow)
+    mr_hdr.Children.Add(mr_title)
+    page_manual.Children.Add(mr_hdr)
 
     # Visual 4-Step Progress Stepper Bar
     stepper_bar = Grid()
-    stepper_bar.Margin = Thickness(0, 0, 0, 6)
+    stepper_bar.Margin = Thickness(0, 0, 0, 8)
     step_labels = ("1. Plan", "2. Align & Columns", "3. Approve Overlay", "4. Build in Revit")
     step_chips = []
     step_chip_txts = []
     for i, sl in enumerate(step_labels):
         stepper_bar.ColumnDefinitions.Add(ColumnDefinition())
         chip = Border()
-        chip.CornerRadius = CornerRadius(4)
-        chip.BorderThickness = Thickness(1.5)
-        chip.Margin = Thickness(0 if i == 0 else 4, 0, 0, 0)
-        chip.Padding = Thickness(6, 4, 6, 4)
+        chip.CornerRadius = CornerRadius(5)
+        chip.BorderThickness = Thickness(1.2)
+        chip.Margin = Thickness(0 if i == 0 else 5, 0, 0, 0)
+        chip.Padding = Thickness(6, 5, 6, 5)
+        chip.Background = _B_BG_CARD
+        chip.BorderBrush = _B_BORDER
         txt = TextBlock()
         txt.Text = sl
         txt.FontSize = 11.5
         txt.FontWeight = FontWeights.SemiBold
+        txt.Foreground = _B_TXT_MUTED
         txt.HorizontalAlignment = HorizontalAlignment.Center
         chip.Child = txt
         Grid.SetColumn(chip, i)
         stepper_bar.Children.Add(chip)
         step_chips.append(chip)
         step_chip_txts.append(txt)
-    root.Children.Add(stepper_bar)
+    page_manual.Children.Add(stepper_bar)
 
-    # STEP 1 CARD — Select Floor & Load Plan
+    # STEP 1 CARD — Select Floor & Load Plan (Load Demo moved to Settings -> Advanced!)
     step1_card, step1_inner, step1_hdr = _make_step_card("STEP 1 — Select Floor & Load Plan")
     pf_row = StackPanel()
     pf_row.Orientation = Orientation.Horizontal
     cmb_proj = ComboBox()
-    cmb_proj.Width = 200
+    cmb_proj.Width = 155
     cmb_proj.Margin = Thickness(0, 0, 8, 0)
     cmb_floor = ComboBox()
-    cmb_floor.Width = 170
+    cmb_floor.Width = 145
     cmb_floor.Margin = Thickness(0, 0, 8, 0)
     btn_new_proj = _btn("+ Project")
     btn_new_floor = _btn("+ Floor")
-    btn_upload = _btn("Upload & Analyze Plan")
-    btn_load_fix = _btn("Load Demo")
-    btn_auto_run = _btn("Auto-Run")
+    btn_upload = _btn("Upload & Analyze Plan", primary=True)
+    btn_auto_run = _btn("Auto-Run", margin_right=0)
     btn_auto_run.ToolTip = "Runs Upload/Analyze -> Align/Extend -> single confirm gate -> Think & Build in one click."
-    btn_learn_folder = _btn("Learn Folder")
-    btn_learn_folder.ToolTip = "Select a local study folder (PDFs, images, DXF/DWG, exported .rfa) to ingest read-only for self-learning."
     pf_row.Children.Add(_label("Project:"))
     pf_row.Children.Add(cmb_proj)
     pf_row.Children.Add(_label("Floor:"))
@@ -634,45 +1112,28 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     pf_row.Children.Add(btn_new_proj)
     pf_row.Children.Add(btn_new_floor)
     pf_row.Children.Add(btn_upload)
-    pf_row.Children.Add(btn_load_fix)
     pf_row.Children.Add(btn_auto_run)
-    pf_row.Children.Add(btn_learn_folder)
     step1_inner.Children.Add(pf_row)
-    root.Children.Add(step1_card)
+    page_manual.Children.Add(step1_card)
 
-    # STEP 2 CARD — Align Origin & Upper-Floor Column Extension
+    # STEP 2 CARD — Align Origin & Extend Exterior Columns (raw px fields live in Settings -> Advanced!)
     step2_card, step2_inner, step2_hdr = _make_step_card("STEP 2 — Align Origin & Extend Exterior Columns (Level 2+)")
     cal_row = StackPanel()
     cal_row.Orientation = Orientation.Horizontal
-    txt_ox = TextBox(); txt_ox.Width = 54; txt_ox.Margin = Thickness(0, 0, 5, 0)
-    txt_oy = TextBox(); txt_oy.Width = 54; txt_oy.Margin = Thickness(0, 0, 5, 0)
-    txt_ppf = TextBox(); txt_ppf.Width = 54; txt_ppf.Margin = Thickness(0, 0, 6, 0)
-    btn_save_cal = _btn("Save Origin")
-    btn_two_pt = _btn("2-Pt Scale")
     btn_auto_align = _btn("Align to L1")
     btn_ext_cols = _btn("Extend L1 Ext Cols")
-    cal_row.Children.Add(_label("Origin X:"))
-    cal_row.Children.Add(txt_ox)
-    cal_row.Children.Add(_label("Y:"))
-    cal_row.Children.Add(txt_oy)
-    cal_row.Children.Add(_label("px/ft:"))
-    cal_row.Children.Add(txt_ppf)
-    cal_row.Children.Add(btn_save_cal)
-    cal_row.Children.Add(btn_two_pt)
+    btn_open_cal = _btn("Edit Calibration (Advanced)")
+    cal_status = _label("Waiting for Step 1 (Upload & Analyze a floor plan first).", fg=_B_TXT_MUTED, size=11.0)
     cal_row.Children.Add(btn_auto_align)
     cal_row.Children.Add(btn_ext_cols)
+    cal_row.Children.Add(btn_open_cal)
+    cal_row.Children.Add(cal_status)
     step2_inner.Children.Add(cal_row)
-    cal_status = TextBlock()
-    cal_status.Text = "Waiting for Step 1 (Load or analyze a floor plan first)."
-    cal_status.Foreground = _C_GRAY_FG
-    cal_status.FontSize = 11
-    cal_status.Margin = Thickness(0, 3, 0, 0)
-    step2_inner.Children.Add(cal_status)
-    root.Children.Add(step2_card)
+    page_manual.Children.Add(step2_card)
 
-    # STEP 3 & 4 SIDE-BY-SIDE CARDS — Explicit Approve -> Think & Build (forward-only!)
+    # STEP 3 & 4 SIDE-BY-SIDE CARDS
     s34_grid = Grid()
-    s34_grid.Margin = Thickness(0, 0, 0, 5)
+    s34_grid.Margin = Thickness(0, 0, 0, 6)
     s34_grid.ColumnDefinitions.Add(ColumnDefinition())
     s34_grid.ColumnDefinitions.Add(ColumnDefinition())
 
@@ -680,14 +1141,13 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     step3_card.Margin = Thickness(0, 0, 4, 0)
     s3_row = StackPanel()
     s3_row.Orientation = Orientation.Horizontal
-    btn_approve = _btn("Approve Overlay")
+    btn_approve = _btn("Approve Overlay", primary=True)
     btn_approve.IsEnabled = False
-    lbl_summary = _label("No plan loaded yet.", margin_right=6)
-    lbl_summary.FontSize = 11
-    lbl_summary.Foreground = _C_GRAY_FG
+    lbl_summary = _label("No plan loaded yet.", margin_right=0, fg=_B_TXT_MUTED, size=11.0)
+    lbl_summary.Margin = Thickness(0, 5, 0, 0)
     s3_row.Children.Add(btn_approve)
-    s3_row.Children.Add(lbl_summary)
     step3_inner.Children.Add(s3_row)
+    step3_inner.Children.Add(lbl_summary)
     Grid.SetColumn(step3_card, 0)
     s34_grid.Children.Add(step3_card)
 
@@ -695,80 +1155,74 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     step4_card.Margin = Thickness(4, 0, 0, 0)
     s4_row = StackPanel()
     s4_row.Orientation = Orientation.Horizontal
-    btn_build = _btn("Think & Build in Revit")
+    btn_build = _btn("Think & Build in Revit", primary=True)
     btn_build.IsEnabled = False
-    btn_cancel = _btn("Cancel Active Run")
+    btn_cancel = _btn("Cancel Active Run", danger=True, margin_right=0)
     btn_cancel.IsEnabled = False
-    lbl_build_hint = _label("Locked until Step 3 approved.", margin_right=4)
-    lbl_build_hint.FontSize = 11
-    lbl_build_hint.Foreground = _C_GRAY_FG
+    lbl_build_hint = _label("Locked until Step 3 approved.", margin_right=0, fg=_B_TXT_MUTED, size=11.0)
+    lbl_build_hint.Margin = Thickness(0, 5, 0, 0)
     s4_row.Children.Add(btn_build)
     s4_row.Children.Add(btn_cancel)
-    s4_row.Children.Add(lbl_build_hint)
     step4_inner.Children.Add(s4_row)
+    step4_inner.Children.Add(lbl_build_hint)
     Grid.SetColumn(step4_card, 1)
     s34_grid.Children.Add(step4_card)
-    root.Children.Add(s34_grid)
+    page_manual.Children.Add(s34_grid)
 
-    # Native WPF Canvas overlay (compact zoom bar; mouse wheel also zooms!)
+    # Compact zoom bar + Native WPF Overlay Canvas
     zoom_row = StackPanel()
     zoom_row.Orientation = Orientation.Horizontal
-    zoom_row.Margin = Thickness(0, 0, 0, 3)
-    btn_zoom_out = _btn("-")
-    lbl_zoom = _label("100%", margin_right=6)
-    btn_zoom_in = _btn("+")
-    btn_zoom_fit = _btn("Fit")
+    zoom_row.Margin = Thickness(0, 2, 0, 4)
+    btn_zoom_out = _btn("-", width=30, margin_right=4)
+    lbl_zoom = _label("100%", margin_right=6, fg=_B_TXT_MUTED, size=11.0)
+    btn_zoom_in = _btn("+", width=30, margin_right=4)
+    btn_zoom_fit = _btn("Fit", width=44, margin_right=0)
     for ctrl in (btn_zoom_out, lbl_zoom, btn_zoom_in, btn_zoom_fit):
         zoom_row.Children.Add(ctrl)
-    root.Children.Add(zoom_row)
+    page_manual.Children.Add(zoom_row)
 
     overlay_canvas = Canvas()
-    overlay_canvas.Width = 960
-    overlay_canvas.Height = 360
-    overlay_canvas.Background = Brushes.WhiteSmoke
+    overlay_canvas.Width = 820
+    overlay_canvas.Height = 330
+    overlay_canvas.Background = _hex_brush("#0F172A")
     overlay_canvas.ClipToBounds = True
     canvas_scroll = ScrollViewer()
     canvas_scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
     canvas_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     canvas_scroll.Content = overlay_canvas
     border = Border()
-    border.BorderBrush = Brushes.SlateGray
+    border.BorderBrush = _B_BORDER
     border.BorderThickness = Thickness(1)
+    border.CornerRadius = CornerRadius(6)
     border.Child = canvas_scroll
-    root.Children.Add(border)
+    page_manual.Children.Add(border)
 
-    # Detailed 6-Phase Progress Card
-    prog_card = Border()
-    prog_card.CornerRadius = CornerRadius(5)
-    prog_card.BorderThickness = Thickness(1)
-    prog_card.BorderBrush = _C_GRAY_BD
-    prog_card.Background = Brushes.White
-    prog_card.Padding = Thickness(8, 6, 8, 6)
-    prog_card.Margin = Thickness(0, 6, 0, 4)
+    # 6-Phase Progress Card
+    prog_card = _card(padding=(12, 8, 12, 8), margin=(0, 8, 0, 0))
     prog_stack = StackPanel()
     prog_hdr = DockPanel()
-    prog_hdr.Margin = Thickness(0, 0, 0, 3)
+    prog_hdr.Margin = Thickness(0, 0, 0, 4)
     lbl_prog_pct = TextBlock()
     lbl_prog_pct.Text = "0%  ·  00:00"
     lbl_prog_pct.FontWeight = FontWeights.Bold
     lbl_prog_pct.FontSize = 11.5
-    lbl_prog_pct.Foreground = _C_GRAY_FG
+    lbl_prog_pct.Foreground = _B_TXT_MUTED
     DockPanel.SetDock(lbl_prog_pct, Dock.Right)
     lbl_prog_stage = TextBlock()
-    lbl_prog_stage.Text = "Idle — ready for Step 1 (Upload & Analyze Plan or Load Demo)."
+    lbl_prog_stage.Text = "Idle — ready for Step 1."
     lbl_prog_stage.FontSize = 11.5
     lbl_prog_stage.FontWeight = FontWeights.SemiBold
-    lbl_prog_stage.Foreground = _C_GRAY_FG
+    lbl_prog_stage.Foreground = _B_TXT_MUTED
     prog_hdr.Children.Add(lbl_prog_pct)
     prog_hdr.Children.Add(lbl_prog_stage)
     prog_stack.Children.Add(prog_hdr)
 
     prog = ProgressBar()
-    prog.Height = 16
+    prog.Height = 14
     prog.Minimum = 0
     prog.Maximum = 100
-    prog.Foreground = _C_BLUE_BD
-    prog.Margin = Thickness(0, 0, 0, 4)
+    prog.Foreground = _B_BLUE
+    prog.Margin = Thickness(0, 0, 0, 6)
     prog_stack.Children.Add(prog)
 
     phase_names = ("Plan", "Align", "Think", "Shell W1+C1", "Interior+Openings", "Read-Back")
@@ -778,16 +1232,16 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     for i, pname in enumerate(phase_names):
         phase_grid.ColumnDefinitions.Add(ColumnDefinition())
         pc = Border()
-        pc.CornerRadius = CornerRadius(3)
+        pc.CornerRadius = CornerRadius(4)
         pc.BorderThickness = Thickness(1)
-        pc.BorderBrush = _C_GRAY_BD
-        pc.Background = _C_GRAY_BG
-        pc.Margin = Thickness(0 if i == 0 else 3, 0, 0, 0)
-        pc.Padding = Thickness(4, 2, 4, 2)
+        pc.BorderBrush = _B_BORDER
+        pc.Background = _B_BG_INPUT
+        pc.Margin = Thickness(0 if i == 0 else 4, 0, 0, 0)
+        pc.Padding = Thickness(4, 3, 4, 3)
         pt = TextBlock()
         pt.Text = pname
         pt.FontSize = 10.2
-        pt.Foreground = _C_GRAY_FG
+        pt.Foreground = _B_TXT_MUTED
         pt.HorizontalAlignment = HorizontalAlignment.Center
         pc.Child = pt
         Grid.SetColumn(pc, i)
@@ -796,59 +1250,259 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         phase_txts.append(pt)
     prog_stack.Children.Add(phase_grid)
     prog_card.Child = prog_stack
-    root.Children.Add(prog_card)
+    page_manual.Children.Add(prog_card)
 
-    # Footer — Defaults, Confirmable JSON Instruction Patch & Check Layer Toggle
+    pages_host.Children.Add(page_manual_scroll)
+
+    # ============================================================
+    # PAGE 3 — SETTINGS (Parameters, Providers, Learning, Logs & Advanced collapsed)
+    # ============================================================
+    page_settings_scroll = ScrollViewer()
+    page_settings_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    page_settings_scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+    page_settings_scroll.Visibility = Visibility.Collapsed
+    page_settings = StackPanel()
+    page_settings.Margin = Thickness(24, 22, 24, 22)
+    page_settings_scroll.Content = page_settings
+
+    st_title = TextBlock()
+    st_title.Text = "Settings & Diagnostics"
+    st_title.FontSize = 22.0
+    st_title.FontWeight = FontWeights.Bold
+    st_title.Foreground = _B_TXT_MAIN
+    st_title.Margin = Thickness(0, 0, 0, 14)
+    page_settings.Children.Add(st_title)
+
+    # Card 1: Parameters (Concrete exterior + Gypsum interior defaults, brick OFF)
+    p_card = _card()
+    p_stack = StackPanel()
+    p_stack.Children.Add(_label("Parameters (Concrete Exterior · Gypsum Interior · Brick Off by Default)", bold=True, fg=_B_TXT_MAIN, size=13.0))
     inputs = StackPanel()
     inputs.Orientation = Orientation.Horizontal
-    inputs.Margin = Thickness(0, 2, 0, 4)
-    txt_w1 = TextBox(); txt_w1.Text = "10"; txt_w1.Width = 40; txt_w1.Margin = Thickness(0, 0, 6, 0)
-    txt_c1 = TextBox(); txt_c1.Text = "10"; txt_c1.Width = 40; txt_c1.Margin = Thickness(0, 0, 6, 0)
-    txt_w2 = TextBox(); txt_w2.Text = "5"; txt_w2.Width = 40; txt_w2.Margin = Thickness(0, 0, 6, 0)
-    txt_ht = TextBox(); txt_ht.Text = "10"; txt_ht.Width = 40; txt_ht.Margin = Thickness(0, 0, 6, 0)
-    txt_sill = TextBox(); txt_sill.Text = "48"; txt_sill.Width = 40; txt_sill.Margin = Thickness(0, 0, 12, 0)
-    for lbl, ctrl in (("W1:", txt_w1), ("C1:", txt_c1), ("W2:", txt_w2), ("H(ft):", txt_ht), ("Sill:", txt_sill)):
-        inputs.Children.Add(_label(lbl))
+    inputs.Margin = Thickness(0, 10, 0, 8)
+    txt_w1 = TextBox(); txt_w1.Text = "10"; txt_w1.Width = 44; txt_w1.Margin = Thickness(0, 0, 10, 0)
+    txt_c1 = TextBox(); txt_c1.Text = "10"; txt_c1.Width = 44; txt_c1.Margin = Thickness(0, 0, 10, 0)
+    txt_w2 = TextBox(); txt_w2.Text = "5"; txt_w2.Width = 44; txt_w2.Margin = Thickness(0, 0, 10, 0)
+    txt_ht = TextBox(); txt_ht.Text = "10"; txt_ht.Width = 44; txt_ht.Margin = Thickness(0, 0, 10, 0)
+    txt_sill = TextBox(); txt_sill.Text = "48"; txt_sill.Width = 44; txt_sill.Margin = Thickness(0, 0, 10, 0)
+    for lbl, ctrl in (("W1 ext (in):", txt_w1), ("C1 col (in):", txt_c1), ("W2 int (in):", txt_w2), ("H (ft):", txt_ht), ("Sill (in):", txt_sill)):
+        inputs.Children.Add(_label(lbl, fg=_B_TXT_MUTED))
         inputs.Children.Add(ctrl)
-    chk_refs = CheckBox()
-    chk_refs.Content = "Check Layer (BF__REF)"
-    chk_refs.IsChecked = True
-    chk_refs.Margin = Thickness(0, 3, 8, 0)
-    btn_del_refs = _btn("Delete Check Layer")
-    inputs.Children.Add(chk_refs)
-    inputs.Children.Add(btn_del_refs)
-    root.Children.Add(inputs)
+    p_stack.Children.Add(inputs)
+
+    chk_flags_row = StackPanel()
+    chk_flags_row.Orientation = Orientation.Horizontal
+    chk_flags_row.Margin = Thickness(0, 2, 0, 10)
+    chk_plinth = CheckBox(); chk_plinth.Content = "Wall base to plinth"; chk_plinth.IsChecked = True; chk_plinth.Margin = Thickness(0, 0, 16, 0)
+    chk_trim_cols = CheckBox(); chk_trim_cols.Content = "Trim top cols to beam top"; chk_trim_cols.IsChecked = True; chk_trim_cols.Margin = Thickness(0, 0, 16, 0)
+    chk_roof_slab = CheckBox(); chk_roof_slab.Content = "Add roof slab"; chk_roof_slab.IsChecked = False; chk_roof_slab.Margin = Thickness(0, 0, 16, 0)
+    chk_allow_brick = CheckBox(); chk_allow_brick.Content = "Allow brick (study only)"; chk_allow_brick.IsChecked = False
+    for cf in (chk_plinth, chk_trim_cols, chk_roof_slab, chk_allow_brick):
+        chk_flags_row.Children.Add(cf)
+    p_stack.Children.Add(chk_flags_row)
 
     inst_row = StackPanel()
     inst_row.Orientation = Orientation.Horizontal
-    inst_row.Margin = Thickness(0, 0, 0, 5)
-    prompt_box = TextBox(); prompt_box.Width = 560; prompt_box.Margin = Thickness(0, 0, 8, 0)
-    prompt_btn = _btn("Apply Instruction Patch")
-    inst_row.Children.Add(_label("Override:"))
+    prompt_box = TextBox(); prompt_box.Width = 480; prompt_box.Margin = Thickness(0, 0, 8, 0)
+    prompt_btn = _btn("Apply Instruction Patch", margin_right=0)
+    inst_row.Children.Add(_label("Override:", fg=_B_TXT_MUTED))
     inst_row.Children.Add(prompt_box)
     inst_row.Children.Add(prompt_btn)
-    root.Children.Add(inst_row)
+    p_stack.Children.Add(inst_row)
+    p_card.Child = p_stack
+    page_settings.Children.Add(p_card)
 
+    # Card 2: Providers Health + Live Probe
+    pv_card = _card()
+    pv_stack = StackPanel()
+    pv_hdr = DockPanel()
+    pv_hdr.Margin = Thickness(0, 0, 0, 8)
+    btn_probe = _btn("Probe Providers", primary=True, margin_right=0)
+    btn_probe.Padding = Thickness(10, 4, 10, 4)
+    DockPanel.SetDock(btn_probe, Dock.Right)
+    pv_hdr.Children.Add(btn_probe)
+    pv_hdr.Children.Add(_label("Providers Health (Free · Online-Only · Keys From .env.local)", bold=True, fg=_B_TXT_MAIN, size=13.0))
+    pv_stack.Children.Add(pv_hdr)
+    pv_rows_panel = StackPanel()
+    for ag_key, ag_label in _PROVIDERS:
+        r_dp = DockPanel()
+        r_dp.Margin = Thickness(0, 3, 0, 3)
+        p_status = TextBlock()
+        p_status.Text = "OFFLINE"
+        p_status.FontSize = 11.0
+        p_status.FontWeight = FontWeights.Bold
+        p_status.Foreground = _B_TXT_MUTED
+        p_status.Width = 76
+        DockPanel.SetDock(p_status, Dock.Right)
+        p_left = StackPanel()
+        p_left.Orientation = Orientation.Horizontal
+        p_dot = WpfEllipse()
+        p_dot.Width = 9
+        p_dot.Height = 9
+        p_dot.Fill = _B_SLATE
+        p_dot.VerticalAlignment = VerticalAlignment.Center
+        p_dot.Margin = Thickness(0, 0, 8, 0)
+        p_name = TextBlock()
+        p_name.Text = ag_label
+        p_name.FontSize = 12.0
+        p_name.FontWeight = FontWeights.SemiBold
+        p_name.Foreground = _B_TXT_BODY
+        p_name.Width = 95
+        p_meta = TextBlock()
+        p_meta.Text = "not probed yet"
+        p_meta.FontSize = 11.0
+        p_meta.Foreground = _B_TXT_DIM
+        p_left.Children.Add(p_dot)
+        p_left.Children.Add(p_name)
+        p_left.Children.Add(p_meta)
+        r_dp.Children.Add(p_status)
+        r_dp.Children.Add(p_left)
+        pv_rows_panel.Children.Add(r_dp)
+        state["providerRows"][ag_key] = (p_dot, p_status, p_meta)
+    pv_stack.Children.Add(pv_rows_panel)
+    pv_card.Child = pv_stack
+    page_settings.Children.Add(pv_card)
+
+    # Card 3: Learning Scoreboard + Learn Folder
+    lrn_card = _card()
+    lrn_stack = StackPanel()
+    lrn_hdr = DockPanel()
+    lrn_hdr.Margin = Thickness(0, 0, 0, 6)
+    btn_learn_folder = _btn("Learn Folder", margin_right=0)
+    btn_learn_folder.ToolTip = "Select a local study folder (PDFs, images, DXF/DWG, exported .rfa) to ingest read-only for self-learning."
+    DockPanel.SetDock(btn_learn_folder, Dock.Right)
+    lrn_hdr.Children.Add(btn_learn_folder)
+    lrn_hdr.Children.Add(_label("Self-Learning Scoreboard & Study Folders", bold=True, fg=_B_TXT_MAIN, size=13.0))
+    lrn_stack.Children.Add(lrn_hdr)
+    lbl_scoreboard = TextBlock()
+    lbl_scoreboard.Text = "Scoreboard loads when backend is online."
+    lbl_scoreboard.FontSize = 11.5
+    lbl_scoreboard.Foreground = _B_TXT_MUTED
+    lbl_scoreboard.TextWrapping = TextWrapping.Wrap
+    lrn_stack.Children.Add(lbl_scoreboard)
+    lrn_card.Child = lrn_stack
+    page_settings.Children.Add(lrn_card)
+
+    # Collapsed Expander 1: Logs
+    logs_card = _card(padding=(12, 8, 12, 8))
+    exp_logs = Expander()
+    exp_logs.Header = "Logs (collapsed by default)"
+    exp_logs.IsExpanded = False
+    exp_logs.Foreground = _B_TXT_BODY
     log_box = TextBox()
-    log_box.Height = 135
+    log_box.Height = 160
+    log_box.Margin = Thickness(0, 8, 0, 0)
     log_box.IsReadOnly = True
     log_box.TextWrapping = TextWrapping.Wrap
     log_box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-    root.Children.Add(log_box)
+    exp_logs.Content = log_box
+    logs_card.Child = exp_logs
+    page_settings.Children.Add(logs_card)
+
+    # Collapsed Expander 2: Advanced (Load Demo, raw Origin/px-ft, 2-Pt Scale, Check Layer)
+    adv_card = _card(padding=(12, 8, 12, 8))
+    exp_adv = Expander()
+    exp_adv.Header = "Advanced (Calibration, Demo Fixture, Check Layer)"
+    exp_adv.IsExpanded = False
+    exp_adv.Foreground = _B_TXT_BODY
+    adv_stack = StackPanel()
+    adv_stack.Margin = Thickness(0, 10, 0, 2)
+
+    adv_cal_row = StackPanel()
+    adv_cal_row.Orientation = Orientation.Horizontal
+    adv_cal_row.Margin = Thickness(0, 0, 0, 8)
+    txt_ox = TextBox(); txt_ox.Width = 60; txt_ox.Margin = Thickness(0, 0, 8, 0)
+    txt_oy = TextBox(); txt_oy.Width = 60; txt_oy.Margin = Thickness(0, 0, 8, 0)
+    txt_ppf = TextBox(); txt_ppf.Width = 60; txt_ppf.Margin = Thickness(0, 0, 10, 0)
+    btn_save_cal = _btn("Save Origin")
+    btn_two_pt = _btn("2-Pt Scale")
+    adv_cal_row.Children.Add(_label("Origin X (px):", fg=_B_TXT_MUTED))
+    adv_cal_row.Children.Add(txt_ox)
+    adv_cal_row.Children.Add(_label("Y:", fg=_B_TXT_MUTED))
+    adv_cal_row.Children.Add(txt_oy)
+    adv_cal_row.Children.Add(_label("px/ft:", fg=_B_TXT_MUTED))
+    adv_cal_row.Children.Add(txt_ppf)
+    adv_cal_row.Children.Add(btn_save_cal)
+    adv_cal_row.Children.Add(btn_two_pt)
+    adv_stack.Children.Add(adv_cal_row)
+
+    adv_misc_row = StackPanel()
+    adv_misc_row.Orientation = Orientation.Horizontal
+    btn_load_fix = _btn("Load Demo", margin_right=14)
+    chk_refs = CheckBox()
+    chk_refs.Content = "Check Layer (BF__REF)"
+    chk_refs.IsChecked = True
+    chk_refs.VerticalAlignment = VerticalAlignment.Center
+    chk_refs.Margin = Thickness(0, 0, 10, 0)
+    btn_del_refs = _btn("Delete Check Layer", danger=True, margin_right=0)
+    adv_misc_row.Children.Add(btn_load_fix)
+    adv_misc_row.Children.Add(chk_refs)
+    adv_misc_row.Children.Add(btn_del_refs)
+    adv_stack.Children.Add(adv_misc_row)
+
+    exp_adv.Content = adv_stack
+    adv_card.Child = exp_adv
+    page_settings.Children.Add(adv_card)
+
+    pages_host.Children.Add(page_settings_scroll)
+    main_grid.Children.Add(pages_host)
+
+    shell_grid.Children.Add(main_grid)
+    win.Content = shell_grid
+
+    # ============================================================
+    # NAVIGATION & HELPERS
+    # ============================================================
+    def _log(msg):
+        log_box.AppendText(msg + "\n")
+        log_box.ScrollToEnd()
+
+    def _switch_page(page_key):
+        if state.get("busy") and page_key != state.get("activePage"):
+            return
+        state["activePage"] = page_key
+        page_autorun_scroll.Visibility = Visibility.Visible if page_key == "autorun" else Visibility.Collapsed
+        page_manual_scroll.Visibility = Visibility.Visible if page_key == "manual" else Visibility.Collapsed
+        page_settings_scroll.Visibility = Visibility.Visible if page_key == "settings" else Visibility.Collapsed
+        for key, nav_b in (("autorun", btn_nav_auto), ("manual", btn_nav_manual), ("settings", btn_nav_settings)):
+            if key == page_key:
+                nav_b.Background = _B_GREEN
+                nav_b.BorderBrush = _B_GREEN_DK
+                nav_b.Foreground = _B_TXT_MAIN
+            else:
+                nav_b.Background = _B_BG_BTN
+                nav_b.BorderBrush = _B_BORDER
+                nav_b.Foreground = _B_TXT_BODY
+
+    def _on_exit(sender, args):
+        if state.get("busy"):
+            ans = MessageBox.Show(
+                "A Beamforge run is currently active. Cancel and close the panel?",
+                "Confirm Exit", MessageBoxButton.YesNo, MessageBoxImage.Warning)
+            if ans != MessageBoxResult.Yes:
+                return
+            state["cancelRequested"] = True
+        win.Close()
+
+    btn_nav_auto.Click += lambda s, a: _switch_page("autorun")
+    btn_nav_manual.Click += lambda s, a: _switch_page("manual")
+    btn_nav_settings.Click += lambda s, a: _switch_page("settings")
+    btn_nav_exit.Click += _on_exit
+    btn_open_cal.Click += lambda s, a: (_switch_page("settings"), setattr(exp_adv, "IsExpanded", True))
 
     def _style_chip(chip, txt, state_name, label_override=None):
         if label_override is not None:
             txt.Text = label_override
         if state_name == "done":
-            chip.Background = _C_GREEN_BG; chip.BorderBrush = _C_GREEN_BD; txt.Foreground = _C_GREEN_FG
+            chip.Background = _B_GREEN_BG; chip.BorderBrush = _B_GREEN; txt.Foreground = _B_GREEN
         elif state_name == "active":
-            chip.Background = _C_BLUE_BG; chip.BorderBrush = _C_BLUE_BD; txt.Foreground = _C_BLUE_FG
+            chip.Background = _B_BLUE_BG; chip.BorderBrush = _B_BLUE; txt.Foreground = _B_BLUE
         elif state_name == "error":
-            chip.Background = _C_RED_BG; chip.BorderBrush = _C_RED_BD; txt.Foreground = _C_RED_FG
+            chip.Background = _B_RED_BG; chip.BorderBrush = _B_RED; txt.Foreground = _B_RED
         elif state_name == "warn":
-            chip.Background = _C_AMBER_BG; chip.BorderBrush = _C_AMBER_BD; txt.Foreground = _C_AMBER_FG
+            chip.Background = _B_AMBER_BG; chip.BorderBrush = _B_AMBER; txt.Foreground = _B_AMBER
         else:
-            chip.Background = _C_GRAY_BG; chip.BorderBrush = _C_GRAY_BD; txt.Foreground = _C_GRAY_FG
+            chip.Background = _B_BG_INPUT; chip.BorderBrush = _B_BORDER; txt.Foreground = _B_TXT_MUTED
 
     def _set_progress(pct, stage_text, active_phase=-1, status="running"):
         if state.get("busyStart") is None and status == "running":
@@ -860,17 +1514,15 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         lbl_prog_pct.Text = "{0}%  ·  {1:02d}:{2:02d}".format(p_int, mm, ss)
         lbl_prog_stage.Text = stage_text
         if status == "done":
-            prog.Foreground = _C_GREEN_BD; lbl_prog_stage.Foreground = _C_GREEN_FG; lbl_prog_pct.Foreground = _C_GREEN_FG
+            prog.Foreground = _B_GREEN; lbl_prog_stage.Foreground = _B_GREEN; lbl_prog_pct.Foreground = _B_GREEN
         elif status == "error":
-            prog.Foreground = _C_RED_BD; lbl_prog_stage.Foreground = _C_RED_FG; lbl_prog_pct.Foreground = _C_RED_FG
+            prog.Foreground = _B_RED; lbl_prog_stage.Foreground = _B_RED; lbl_prog_pct.Foreground = _B_RED
         elif status == "cancelled":
-            prog.Foreground = _C_AMBER_BD; lbl_prog_stage.Foreground = _C_AMBER_FG; lbl_prog_pct.Foreground = _C_AMBER_FG
+            prog.Foreground = _B_AMBER; lbl_prog_stage.Foreground = _B_AMBER; lbl_prog_pct.Foreground = _B_AMBER
         else:
-            prog.Foreground = _C_BLUE_BD; lbl_prog_stage.Foreground = _C_BLUE_FG; lbl_prog_pct.Foreground = _C_BLUE_FG
+            prog.Foreground = _B_BLUE; lbl_prog_stage.Foreground = _B_BLUE; lbl_prog_pct.Foreground = _B_BLUE
         for i, pname in enumerate(phase_names):
-            if status == "done":
-                _style_chip(phase_chips[i], phase_txts[i], "done", "✓ " + pname)
-            elif i < active_phase:
+            if status == "done" or i < active_phase:
                 _style_chip(phase_chips[i], phase_txts[i], "done", "✓ " + pname)
             elif i == active_phase:
                 kind = "error" if status == "error" else ("warn" if status == "cancelled" else "active")
@@ -884,10 +1536,9 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         calibrated = state["calibration"] is not None
         has_ext = bool(state["elements"])
         approved = bool(state["approved"])
-        built_done = bool(state.get("builtDone"))
+        built_done = bool(state["builtDone"])
         is_upper = float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or ""))
 
-        # Compute forward-only wizard step (1..4)
         if built_done or approved:
             step = 4
         elif calibrated and has_ext:
@@ -898,7 +1549,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             step = 1
         state["currentStep"] = step
 
-        # Update top stepper chips
         for i, sl in enumerate(step_labels):
             snum = i + 1
             if built_done or snum < step:
@@ -908,7 +1558,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             else:
                 _style_chip(step_chips[i], step_chip_txts[i], "idle", sl)
 
-        # Highlight active step card border/header
         cards = (
             (1, step1_card, step1_hdr),
             (2, step2_card, step2_hdr),
@@ -917,13 +1566,21 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         )
         for snum, card, hdr_txt in cards:
             if built_done or snum < step:
-                card.BorderBrush = _C_GREEN_BD; card.Background = _C_GREEN_BG; hdr_txt.Foreground = _C_GREEN_FG
+                card.BorderBrush = _B_GREEN; hdr_txt.Foreground = _B_GREEN
             elif snum == step:
-                card.BorderBrush = _C_BLUE_BD; card.Background = _C_BLUE_BG; hdr_txt.Foreground = _C_BLUE_FG
+                card.BorderBrush = _B_BLUE; hdr_txt.Foreground = _B_BLUE
             else:
-                card.BorderBrush = _C_GRAY_BD; card.Background = _C_GRAY_BG; hdr_txt.Foreground = _C_GRAY_FG
+                card.BorderBrush = _B_BORDER; hdr_txt.Foreground = _B_TXT_MUTED
 
-        # STRICT forward-only + busy lock: never let user press previous step while approved or running!
+        # Lock sidebar switch & mutating buttons while running (Cancel/Stop stays enabled!)
+        btn_nav_auto.IsEnabled = not busy
+        btn_nav_manual.IsEnabled = not busy
+        btn_nav_settings.IsEnabled = not busy
+        btn_ar_folder.IsEnabled = not busy
+        btn_ar_pdf.IsEnabled = not busy
+        btn_ar_files.IsEnabled = not busy
+        btn_ar_stop.IsEnabled = busy
+
         lock_prev = busy or approved
         cmb_proj.IsEnabled = not busy
         cmb_floor.IsEnabled = not busy
@@ -957,26 +1614,26 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
         if approved and not built_done:
             lbl_build_hint.Text = "Ready — click Think & Build."
-            lbl_build_hint.Foreground = _C_BLUE_FG
+            lbl_build_hint.Foreground = _B_BLUE
         elif built_done:
             lbl_build_hint.Text = "Built — use Start Over / Next Floor."
-            lbl_build_hint.Foreground = _C_GREEN_FG
+            lbl_build_hint.Foreground = _B_GREEN
         else:
             lbl_build_hint.Text = "Locked until Step 3 approved."
-            lbl_build_hint.Foreground = _C_GRAY_FG
+            lbl_build_hint.Foreground = _B_TXT_MUTED
 
         if calibrated:
             c = state["calibration"]
             cal_status.Text = "Origin locked: ({0:g}, {1:g}) px @ {2:g} px/ft{3}".format(
                 c["originXPx"], c["originYPx"], c["pixelsPerFoot"],
-                "  (Steps 1-2 locked after approval)" if approved else "  — proceed to Step 3.")
-            cal_status.Foreground = _C_GREEN_FG
+                "  (locked)" if approved else "")
+            cal_status.Foreground = _B_GREEN
         elif has_ext:
-            cal_status.Text = "Step 2 REQUIRED: click 'Save Origin', '2-Pt Scale', or 'Align to L1'."
-            cal_status.Foreground = Brushes.Firebrick
+            cal_status.Text = "Step 2: Align to L1 or Edit Calibration (Advanced)."
+            cal_status.Foreground = _B_AMBER
         else:
-            cal_status.Text = "Waiting for Step 1 (Upload & Analyze Plan or Load Demo)."
-            cal_status.Foreground = _C_GRAY_FG
+            cal_status.Text = "Waiting for Step 1."
+            cal_status.Foreground = _B_TXT_MUTED
 
     def _redraw_canvas():
         cal = state["calibration"]
@@ -1003,7 +1660,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
     def _on_win_resize(sender, args):
         try:
-            new_w = max(600.0, float(win.ActualWidth) - 60.0)
+            new_w = max(560.0, float(win.ActualWidth) - 260.0)
             overlay_canvas.Width = new_w
             _redraw_canvas()
         except Exception:
@@ -1020,8 +1677,108 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     win.SizeChanged += _on_win_resize
     overlay_canvas.MouseWheel += _on_wheel_zoom
 
+    def _set_agent_chip(ag_key, status_txt, meta_txt=None):
+        tup = agent_chips.get(ag_key)
+        if not tup:
+            return
+        cb, ct, cdot, ag_label = tup
+        if status_txt == "PASS":
+            cb.Background = _B_GREEN_BG; cb.BorderBrush = _B_GREEN; cdot.Fill = _B_GREEN; ct.Foreground = _B_GREEN
+        elif status_txt in ("DEGRADED", "READY"):
+            cb.Background = _B_AMBER_BG; cb.BorderBrush = _B_AMBER; cdot.Fill = _B_AMBER; ct.Foreground = _B_AMBER
+        elif status_txt in ("DISABLED", "ERROR"):
+            cb.Background = _B_RED_BG; cb.BorderBrush = _B_RED; cdot.Fill = _B_RED; ct.Foreground = _B_RED
+        else:
+            cb.Background = _B_SLATE_BG; cb.BorderBrush = _B_BORDER; cdot.Fill = _B_SLATE; ct.Foreground = _B_TXT_MUTED
+        try:
+            cb.ToolTip = "{0}: {1}".format(ag_label, status_txt) + ("" if not meta_txt else " · " + meta_txt)
+        except Exception:
+            pass
+        prow = state["providerRows"].get(ag_key)
+        if prow:
+            pdot, pstatus, pmeta = prow
+            pstatus.Text = status_txt
+            pdot.Fill = cdot.Fill
+            pstatus.Foreground = ct.Foreground
+            if meta_txt is not None:
+                pmeta.Text = meta_txt
+
+    def _refresh_scoreboard():
+        if headless:
+            return
+        try:
+            sb = _backend_request(env, "GET", "/api/learning/scoreboard", timeout_sec=4)
+            rows = sb.get("scoreboard") or sb.get("providers") or []
+            if rows:
+                parts = []
+                for r in rows[:6]:
+                    pname = r.get("provider") or r.get("name") or "?"
+                    acc = r.get("accuracy")
+                    votes = r.get("totalVotes") or r.get("votes") or 0
+                    acc_s = "{0:.1f}%".format(float(acc) * 100.0) if acc is not None else "—"
+                    parts.append("{0}: {1} ({2}v)".format(pname, acc_s, votes))
+                lbl_scoreboard.Text = " · ".join(parts)
+            else:
+                lbl_scoreboard.Text = "No scoreboard rows yet. Run extraction or Learn Folder to collect evidence."
+        except Exception as ex:
+            lbl_scoreboard.Text = "Scoreboard unavailable: " + str(ex)
+
+    def _refresh_team_status():
+        if headless:
+            return
+        try:
+            info = _backend_request(env, "GET", "/api/ai/providers", timeout_sec=4)
+            by_name = dict((p.get("name", "").lower(), p) for p in (info.get("providers") or []))
+            blocked = set(x.lower() for x in (info.get("blockedProviders") or []))
+            for ag_key in ("gemini", "groq", "zai", "openrouter", "cloudflare", "sambanova"):
+                p = by_name.get(ag_key)
+                if ag_key in blocked:
+                    _set_agent_chip(ag_key, "DISABLED", "session-disabled")
+                elif p:
+                    hs = str(p.get("healthStatus") or "").upper()
+                    if not hs:
+                        hs = "READY" if p.get("configured") else "OFFLINE"
+                    meta = "model={0} · last={1} · {2}ms".format(
+                        p.get("model") or "—", p.get("lastStatus") or "—", p.get("lastLatencyMs") or 0)
+                    if p.get("lastError"):
+                        meta += " · " + str(p.get("lastError"))[:64]
+                    _set_agent_chip(ag_key, hs, meta)
+                else:
+                    _set_agent_chip(ag_key, "OFFLINE", "not configured")
+            laya_url = (info.get("layaBaseUrl") or "http://127.0.0.1:8791").rstrip("/")
+            try:
+                _resp_laya = urllib2.urlopen(laya_url + "/health", timeout=1.5)
+                _resp_laya.read()
+                _set_agent_chip("laya", "PASS", laya_url)
+            except Exception:
+                _set_agent_chip("laya", "OFFLINE", "optional local tie-breaker")
+        except Exception:
+            for ag_key, _ in _PROVIDERS:
+                _set_agent_chip(ag_key, "OFFLINE", "backend unreachable")
+
+    def _on_probe_providers(sender, args):
+        if headless:
+            return
+        _log("Probing configured AI providers (single shot)...")
+        try:
+            res = _backend_request(env, "POST", "/api/ai/providers/probe", {}, timeout_sec=45)
+            for p in (res.get("results") or res.get("providers") or []):
+                k = str(p.get("provider") or p.get("name") or "").lower()
+                st = str(p.get("status") or p.get("healthStatus") or "OFFLINE").upper()
+                mdl = p.get("resolvedModel") or p.get("model") or "—"
+                meta = "{0} · {1}ms".format(mdl, p.get("latencyMs") or p.get("lastLatencyMs") or 0)
+                err_txt = p.get("message") or p.get("error")
+                if err_txt and st != "PASS":
+                    meta += " · " + str(err_txt)[:64]
+                _set_agent_chip(k, st, meta)
+            _log("Provider probe complete.")
+        except Exception as ex:
+            _log("Provider probe failed: " + str(ex))
+
+    btn_probe.Click += _on_probe_providers
+
     def _load_calibration_from_backend():
-        if not state["floorId"]:
+        if headless or not state["floorId"]:
             state["calibration"] = None
             _update_gates()
             return
@@ -1045,7 +1802,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         state["projectId"] = project_id
         cmb_floor.Items.Clear()
         state["floors"] = []
-        if not project_id:
+        if not project_id or headless:
             state["floorId"] = None
             _update_gates()
             return
@@ -1062,97 +1819,45 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         except Exception as ex:
             _log("Failed loading floors: " + str(ex))
 
-    def _set_agent_chip(ag_key, status_txt):
-        tup = agent_chips.get(ag_key)
-        if not tup:
-            return
-        cb, ct, ag_label = tup
-        ct.Text = "{0}: {1}".format(ag_label, status_txt)
-        if status_txt == "PASS":
-            cb.Background = Brushes.Honeydew
-            cb.BorderBrush = Brushes.SeaGreen
-            ct.Foreground = Brushes.DarkGreen
-        elif status_txt in ("DEGRADED", "READY"):
-            cb.Background = Brushes.LightGoldenrodYellow
-            cb.BorderBrush = Brushes.Goldenrod
-            ct.Foreground = Brushes.DarkGoldenrod
-        elif status_txt in ("DISABLED", "ERROR"):
-            cb.Background = Brushes.MistyRose
-            cb.BorderBrush = Brushes.IndianRed
-            ct.Foreground = Brushes.Firebrick
-        else:
-            cb.Background = Brushes.WhiteSmoke
-            cb.BorderBrush = Brushes.Silver
-            ct.Foreground = Brushes.DimGray
-
-    def _refresh_team_status():
-        try:
-            info = _backend_request(env, "GET", "/api/ai/providers", timeout_sec=4)
-            by_name = dict((p.get("name", "").lower(), p) for p in (info.get("providers") or []))
-            blocked = set(x.lower() for x in (info.get("blockedProviders") or []))
-            for ag_key in ("gemini", "groq", "zai", "openrouter", "cloudflare", "sambanova"):
-                p = by_name.get(ag_key)
-                if ag_key in blocked:
-                    _set_agent_chip(ag_key, "DISABLED")
-                elif p:
-                    hs = str(p.get("healthStatus") or "").upper()
-                    if not hs:
-                        hs = "READY" if p.get("configured") else "OFFLINE"
-                    _set_agent_chip(ag_key, hs)
-                    tip = "model={0} last={1} {2}ms".format(p.get("model") or "", p.get("lastStatus") or "unknown", p.get("lastLatencyMs") or 0)
-                    if p.get("lastError"):
-                        tip += " err=" + str(p.get("lastError"))[:80]
-                    try:
-                        agent_chips[ag_key][0].ToolTip = tip
-                    except Exception:
-                        pass
-                else:
-                    _set_agent_chip(ag_key, "OFFLINE")
-            # Laya sidecar probe (quick, non-blocking fallback)
-            laya_url = (info.get("layaBaseUrl") or "http://127.0.0.1:8791").rstrip("/")
-            try:
-                _resp_laya = urllib2.urlopen(laya_url + "/health", timeout=1.5)
-                _resp_laya.read()
-                _set_agent_chip("laya", "PASS")
-            except Exception:
-                _set_agent_chip("laya", "OFFLINE")
-        except Exception:
-            for ag_key in ("gemini", "groq", "zai", "openrouter", "cloudflare", "sambanova", "laya"):
-                _set_agent_chip(ag_key, "OFFLINE")
-
     def _check_health_and_load():
+        if headless:
+            return
         try:
-            # Call /api/projects directly (never /api/health!) to avoid self-deadlock:
-            # /api/health probes pyRevit Routes (48884), which runs on Revit's UI thread.
             projs = _backend_request(env, "GET", "/api/projects", timeout_sec=5)
             health_lbl.Text = "Backend OK"
-            health_lbl.Foreground = Brushes.DarkGreen
+            health_lbl.Foreground = _B_GREEN
+            backend_dot.Fill = _B_GREEN
             state["projects"] = projs
             cmb_proj.Items.Clear()
             for p in projs:
                 cmb_proj.Items.Add(p.get("name") or p.get("id"))
             if projs:
                 cmb_proj.SelectedIndex = 0
+                lbl_top_proj.Text = "Project: " + str(projs[0].get("name") or projs[0].get("id"))
             else:
-                _log("No projects yet — click '+ Project' to create one.")
+                lbl_top_proj.Text = "Project: none"
+                _log("No projects yet — click '+ Project' in Manual Run.")
             _refresh_team_status()
+            _refresh_scoreboard()
         except Exception as ex:
             health_lbl.Text = "Backend OFFLINE"
-            health_lbl.Foreground = Brushes.Firebrick
-            for ag_key in ("gemini", "groq", "zai", "openrouter", "cloudflare", "sambanova", "laya"):
-                _set_agent_chip(ag_key, "OFFLINE")
+            health_lbl.Foreground = _B_RED
+            backend_dot.Fill = _B_RED
+            for ag_key, _ in _PROVIDERS:
+                _set_agent_chip(ag_key, "OFFLINE", "backend offline")
             _log("Backend offline (" + str(ex) + "). Click 'Start Backend'.")
 
     def _on_proj_changed(sender, args):
         idx = cmb_proj.SelectedIndex
         if 0 <= idx < len(state["projects"]):
+            pname = state["projects"][idx].get("name") or state["projects"][idx]["id"]
+            state["projectName"] = pname
+            lbl_top_proj.Text = "Project: " + str(pname)
             _load_floors_for_project(state["projects"][idx]["id"])
 
     def _get_image_size(path):
         try:
             if path and os.path.isfile(path):
-                from System.Windows.Media.Imaging import BitmapImage
-                from System import Uri, UriKind
                 bi = BitmapImage()
                 bi.BeginInit()
                 bi.UriSource = Uri(path, UriKind.Absolute)
@@ -1171,7 +1876,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             state["levelElevationFt"] = float(flr.get("levelElevationFt") or 0.0)
             state["floorHeightFt"] = float(flr.get("floorHeightFt") or 10.0)
             txt_ht.Text = "{0:g}".format(state["floorHeightFt"])
-            # Clear stale floor geometry so Level 1 walls never bleed onto Level 2!
             state["extraction"] = None
             state["elements"] = []
             state["planPath"] = None
@@ -1193,20 +1897,68 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     btn_refresh.Click += lambda s, a: _check_health_and_load()
 
     def _on_start_backend(sender, args):
-        import time
         ok, msg = _start_backend_process(env)
         _log(msg)
         if ok:
-            # Wait briefly for Kestrel to bind 127.0.0.1:8765 before probing
             for _ in range(10):
                 try:
                     _backend_request(env, "GET", "/api/projects", timeout_sec=2)
                     break
                 except Exception:
-                    time.sleep(0.4)
+                    _time.sleep(0.4)
             _check_health_and_load()
 
     btn_start_backend.Click += _on_start_backend
+
+    # Auto-Run intake picker handlers (wired to /api/autorun/intake in Slice 2)
+    def _on_ar_select_folder(sender, args):
+        try:
+            clr.AddReference("System.Windows.Forms")
+            from System.Windows.Forms import FolderBrowserDialog, DialogResult as WinFormsDR
+            fd = FolderBrowserDialog()
+            fd.Description = "Select building drawings folder (PDFs, PNG/JPG/WEBP, DXF/DWG)"
+            if fd.ShowDialog() == WinFormsDR.OK and fd.SelectedPath:
+                state["intakePath"] = str(fd.SelectedPath)
+                state["intakeFiles"] = []
+                lbl_ar_source.Text = "Folder selected: " + state["intakePath"]
+                lbl_ar_source.Foreground = _B_TXT_BODY
+                _apply_row_status(ar_row_intake, "working", "SELECTED")
+                btn_ar_start.IsEnabled = True
+                _log("Auto-Run intake folder set: " + state["intakePath"])
+        except Exception as ex:
+            _log("Select Folder failed: " + str(ex))
+
+    def _on_ar_select_pdf(sender, args):
+        dlg = OpenFileDialog()
+        dlg.Filter = "PDF Drawings|*.pdf|All Files|*.*"
+        if dlg.ShowDialog():
+            state["intakePath"] = str(dlg.FileName)
+            state["intakeFiles"] = [str(dlg.FileName)]
+            lbl_ar_source.Text = "PDF selected: " + os.path.basename(state["intakePath"])
+            lbl_ar_source.Foreground = _B_TXT_BODY
+            _apply_row_status(ar_row_intake, "working", "SELECTED")
+            btn_ar_start.IsEnabled = True
+            _log("Auto-Run intake PDF set: " + state["intakePath"])
+
+    def _on_ar_select_files(sender, args):
+        dlg = OpenFileDialog()
+        dlg.Multiselect = True
+        dlg.Filter = "Drawings|*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.dxf;*.dwg|All Files|*.*"
+        if dlg.ShowDialog():
+            files = [str(f) for f in dlg.FileNames]
+            state["intakePath"] = None
+            state["intakeFiles"] = files
+            lbl_ar_source.Text = "{0} drawing file(s) selected.".format(len(files))
+            lbl_ar_source.Foreground = _B_TXT_BODY
+            _apply_row_status(ar_row_intake, "working", "SELECTED")
+            btn_ar_start.IsEnabled = len(files) > 0
+            _log("Auto-Run intake files set: " + str(len(files)))
+
+    btn_ar_folder.Click += _on_ar_select_folder
+    btn_ar_pdf.Click += _on_ar_select_pdf
+    btn_ar_files.Click += _on_ar_select_files
+    btn_ar_start.Click += lambda s, a: _log("Batch Auto-Run orchestrator connects in Slice 2/3; use Manual Run -> Auto-Run for single-floor now.")
+    btn_ar_stop.Click += lambda s, a: _on_cancel(s, a)
 
     def _on_new_proj(sender, args):
         try:
@@ -1287,14 +2039,13 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 raw_els = res.get("elements") or []
                 state["elements"] = [builder.normalize_element_record(e) for e in raw_els]
                 _log("Step 1 complete: extracted {0} elements.".format(len(state["elements"])))
-                # On upper floors, automatically attempt origin alignment to Level 1 immediately
                 if float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or "")):
                     _set_progress(68, "Phase 2/6 — Aligning upper floor origin to Level 1...", active_phase=1, status="running")
                     _on_auto_align(None, None)
                 _set_progress(100, "Step 1 complete — proceed to Step 2 / Step 3.", active_phase=1, status="done")
             except Exception as ex:
                 _log("Upload & Analyze failed: " + str(ex))
-                _set_progress(0, "Extraction failed — check log below.", active_phase=0, status="error")
+                _set_progress(0, "Extraction failed — check Settings -> Logs.", active_phase=0, status="error")
             finally:
                 state["busy"] = False
                 _update_gates()
@@ -1304,8 +2055,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
     def _on_learn_folder(sender, args):
         try:
-            import clr as _clr
-            _clr.AddReference("System.Windows.Forms")
+            clr.AddReference("System.Windows.Forms")
             from System.Windows.Forms import FolderBrowserDialog, DialogResult as WinFormsDR
             fd = FolderBrowserDialog()
             fd.Description = "Select study folder (PDFs, images, DXF/DWG, exported .rfa families) for read-only learning manifest"
@@ -1316,6 +2066,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 _log("LEARN FOLDER OK: id={0} label='{1}' files={2} counts={3}".format(
                     res.get("studyId"), res.get("folderLabel"), res.get("totalFiles", 0), str(counts)))
                 _log("  manifest: " + str(res.get("manifestPath") or ""))
+                _refresh_scoreboard()
         except Exception as ex:
             _log("Learn Folder failed: " + str(ex))
 
@@ -1325,13 +2076,11 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         if not state["floorId"]:
             _log("Select an active floor before running Auto-Run.")
             return
-        # Step 1: ensure elements exist (upload if needed)
         if not state.get("elements"):
             _on_upload(None, None)
         if not state.get("elements"):
             _log("Auto-Run stopped: no extracted elements found.")
             return
-        # Step 2: align origin / extend exterior columns for upper floors if calibrated
         is_upper = float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or ""))
         if is_upper and not state.get("calibration"):
             try:
@@ -1339,14 +2088,13 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             except Exception:
                 pass
         if not state.get("calibration"):
-            _log("Auto-Run paused: set Origin X/Y & px/ft in Step 2 (or click Save Origin), then click Auto-Run again.")
+            _log("Auto-Run paused: set Origin X/Y & px/ft in Settings -> Advanced, then click Auto-Run again.")
             return
         if is_upper:
             try:
                 _on_extend_cols(None, None)
             except Exception:
                 pass
-        # Explicit user confirmation gate (never bypass approval silently!)
         msg = (
             "Auto-Run ready to approve and build '{0}' in Revit 2024:\n"
             "  - Elements: {1}\n"
@@ -1411,6 +2159,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     def _on_two_pt(sender, args):
         state["twoPtActive"] = True
         state["twoPtFirstPx"] = None
+        _switch_page("manual")
         _log("2-Pt Calibrate active: click Point 1, then Point 2 on the canvas.")
 
     def _on_canvas_click(sender, args):
@@ -1431,8 +2180,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             real_str = forms.ask_for_string(default="10", prompt="Enter real distance between the 2 clicked points (feet):")
             if real_str:
                 dist_ft = float(real_str)
-                img_w = 709.0
-                img_h = 1050.0
+                img_w = float(state.get("imageWPx") or 709.0)
+                img_h = float(state.get("imageHPx") or 1050.0)
                 fit = min((float(overlay_canvas.Width) - 16.0) / img_w, (float(overlay_canvas.Height) - 16.0) / img_h)
                 ppf = (dist_px / max(fit, 1e-6)) / dist_ft
                 txt_ppf.Text = "{0:.2f}".format(ppf)
@@ -1520,14 +2269,12 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         with open(fx_path, "r") as f:
             ext = json.load(f)
         state["extraction"] = ext
-        # Always switch underlay to the matching floor's fixture image
         if img_path:
             state["planPath"] = img_path
             iw, ih = _get_image_size(img_path)
             if iw > 0 and ih > 0:
                 state["imageWPx"] = iw
                 state["imageHPx"] = ih
-            # Upload fixture image if this floor has no plan uploaded yet so Align to L1 works
             if state["floorId"] and not state.get("planId"):
                 try:
                     up = _upload_plan_file(env, state["floorId"], img_path)
@@ -1537,10 +2284,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         state["elements"] = extraction_to_elements(
             ext, float(txt_w1.Text or 10), float(txt_w2.Text or 5), float(txt_c1.Text or 10), float(txt_ht.Text or 10), keep_fixture_widths=True
         )
-        # Sync fixture elements to SQLite so THINK-BEFORE-EXECUTE & Extend L1 Ext Cols see the real floor!
         if state["floorId"]:
             _sync_elements_to_backend(state["floorId"], state["elements"])
-        # Check for potential blocking/duplicate walls and highlight in red on canvas
         pre = builder.prepare_floor_elements_for_build(
             state["elements"], existing_grids=ext.get("grids") or [], is_upper_floor=is_l2,
             floor_prefix="L2" if is_l2 else "GF",
@@ -1548,21 +2293,13 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         blockages = pre.get("blockages") or []
         state["flaggedWallIds"] = set(b["wallId"].split("__S")[0] for b in blockages if b.get("wallId"))
         state["approved"] = False
-        _log("Loaded fixture '{0}': {1} elements (upper={2}, pre-check: {3} footings synth, {4} walls sliced, {5} beams synth, {6} openings nudged, {7} blockage warnings).".format(
-            fx_name, len(state["elements"]), is_l2, pre["stats"]["footingsSynth"], pre["stats"]["wallsSliced"],
-            pre["stats"]["beamsSynth"], pre["stats"]["openingsAdjusted"], pre["stats"]["blockageWarnings"]))
-        if blockages:
-            for b in blockages:
-                _log("  [RED BLOCKAGE] {0}: {1}".format(b["wallId"], b["reason"]))
+        _log("Loaded fixture '{0}': {1} elements (upper={2}).".format(fx_name, len(state["elements"]), is_l2))
         if not state["calibration"]:
             if is_l2:
-                txt_ox.Text = "54"
-                txt_oy.Text = "129.5"
-                txt_ppf.Text = "16.5"
+                txt_ox.Text = "54"; txt_oy.Text = "129.5"; txt_ppf.Text = "16.5"
             else:
-                txt_ox.Text = "14"
-                txt_oy.Text = "164"
-                txt_ppf.Text = "16.5"
+                txt_ox.Text = "14"; txt_oy.Text = "164"; txt_ppf.Text = "16.5"
+        _switch_page("manual")
         _update_gates()
         _redraw_canvas()
 
@@ -1571,7 +2308,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             _log("Select an upper floor (e.g. Level 2) before extending exterior columns.")
             return
         try:
-            # Ensure backend SQLite holds the active floor's exact elements first!
             if state["elements"]:
                 _sync_elements_to_backend(state["floorId"], state["elements"])
             res = _backend_request(env, "POST", "/api/floors/{0}/extend-columns-from-below".format(state["floorId"]), {})
@@ -1581,7 +2317,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 res.get("keptUpperInternalCount", 0)))
             for w in (res.get("openingClearanceWarnings") or []):
                 _log("  [CLEARANCE WARN] " + str(w))
-            # Merge extended columns directly into memory — NEVER wipe existing floor elements!
             ext_cols = res.get("extendedColumns") or []
             if ext_cols:
                 existing_ids = set(e.get("id") for e in (state["elements"] or []) if e.get("id"))
@@ -1590,7 +2325,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                         state["elements"].append(ec)
                         existing_ids.add(ec.get("id"))
             state["approved"] = False
-            _log("Review updated overlay, then click '3. Approve Overlay' to unlock build ({0} elements ready).".format(len(state["elements"])))
             _update_gates()
             _redraw_canvas()
         except Exception as ex:
@@ -1647,14 +2381,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         else:
             elems = pre["elements"]
 
-        st = pre["stats"]
-        _log("Pre-build geometry: cols={0} (deduped={1}), footings={2}+{3} synth, walls={4}->{5} sliced, beams={6}+{7} synth (widthMatched={8}, openAirDropped={9}, stubsDropped={10}), openings_adjusted={11}, blockages={12}".format(
-            st["columns"], st["columnsDeduped"], st["footingsOrig"], st["footingsSynth"],
-            st["wallsOrig"], st["wallsSliced"], st["beamsOrig"], st["beamsSynth"],
-            st["beamsWidthMatched"], st.get("beamsOpenAirDropped", 0), st.get("beamsStubsDropped", 0),
-            st["openingsAdjusted"], st["blockageWarnings"]))
-
-        # Component 7: Ambiguity guard before modifying Revit document
         ambs = builder.find_ambiguities(elems, min_confidence=0.80)
         if ambs:
             lines = ["Ambiguous / low-confidence elements found:"]
@@ -1675,8 +2401,12 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         top_lvl_name = "Level {0}".format(int(round(top_elev_ft / max(floor_ht, 1.0))) + 1)
         env_dir = env.get("BEAMFORGE_DATA_DIR")
         grids_data = pre.get("grids") or raw_grids
+        allow_brick = bool(chk_allow_brick.IsChecked)
+        ext_mat = "brick" if allow_brick else "concrete-smooth"
+        wall_plinth = bool(chk_plinth.IsChecked)
+        trim_top_cols = bool(chk_trim_cols.IsChecked)
+        add_roof_slab = bool(chk_roof_slab.IsChecked)
 
-        # Think-Before-Execute AI Pre-Flight Reasoning Gate (sync prepared elements first so AI thinks over REAL geometry!)
         state["busy"] = True
         state["busyStart"] = _time.time()
         _update_gates()
@@ -1711,7 +2441,6 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
         state["cancelRequested"] = False
         _set_progress(15, "Phase 3/6 — Queued build in Revit 2024 ExternalEvent...", active_phase=2, status="running")
-        _log("Queued build in Revit ExternalEvent context (normalized ft JSON v2.0, {0} datum grids)...".format(len(grids_data)))
 
         def _find_floor_plan_view(target_doc):
             av = target_doc.ActiveView
@@ -1738,18 +2467,12 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     return
 
                 built_ids = []
-                counts = {}
-
-                # 1. Detail lines check layer (always in a valid 2D FloorPlan ViewPlan!)
                 t_dl = Transaction(active_doc, "Beamforge: detail_lines")
                 t_dl.Start()
                 try:
                     shared_params.ensure_shared_parameters(active_doc, env_dir)
                     dl_res = detail_lines.create_detail_reference_layer(active_doc, plan_view, elems)
                     state["detailRefs"] = dl_res["refs"]
-                    counts["detail_lines"] = len(dl_res["refs"])
-                    _log("detail_lines: created {0} (bfRefParamSupported={1}, usedFallbackStyle={2})".format(
-                        len(dl_res["refs"]), dl_res["bfRefParamSupported"], dl_res["usedFallbackStyle"]))
                     t_dl.Commit()
                     if floor_id_val and dl_res["refs"]:
                         try:
@@ -1763,9 +2486,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     except Exception:
                         pass
                     _log("detail_lines FAILED: " + str(ex))
-                _set_progress(28, "Phase 4/6 — Building exterior shell (W1 + C1) & datum grids...", active_phase=3, status="running")
 
-                # 2. Exterior shell (W1 + C1) — preNormalized=True (already sliced around columns, footings 100% on L1 only!)
+                _set_progress(28, "Phase 4/6 — Building exterior shell (W1 + C1) & datum grids...", active_phase=3, status="running")
                 ext_elems = [e for e in elems if (e["category"] == "wall" and (e["geometry"].get("kind") == "external")) or e["category"] == "column"]
                 job_ext = {
                     "jobId": uuid.uuid4().hex,
@@ -1779,52 +2501,35 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     "datum": norm_pkg.get("datum"),
                     "footprintPoly": pre.get("footprintPoly") or [],
                     "centroid": pre.get("centroid"),
-                    "wallBaseToPlinth": True,
-                    "trimTopFloorColumnsToBeamTop": True,
-                    "addRoofSlab": False,
+                    "wallBaseToPlinth": wall_plinth,
+                    "trimTopFloorColumnsToBeamTop": trim_top_cols,
+                    "addRoofSlab": add_roof_slab,
                     "isTopFloor": is_upper_floor,
-                    "exteriorMaterial": "concrete-smooth",
+                    "exteriorMaterial": ext_mat,
                     "interiorMaterial": "gypsum",
-                    "allowBrick": False,
+                    "allowBrick": allow_brick,
                     "transactionOrder": ["columns", "walls"],
                     "elements": ext_elems,
                     "contextElements": elems,
                     "createAnnotations": False,
                 }
                 res_ext = builder.execute_job(active_doc, env, job_ext)
-                ds = res_ext.get("datumStats") or {}
-                if ds.get("levelsCreated") or ds.get("gridsCreated"):
-                    _log("datum init: levelsCreated={0}, gridsCreated={1} (BF_ID tagged)".format(
-                        ds.get("levelsCreated", 0), ds.get("gridsCreated", 0)))
                 for o in (res_ext.get("outcomes") or []):
                     built_ids.append(o["bfId"])
                 ext_errs = res_ext.get("errors") or []
-                counts["exterior_shell"] = len(res_ext.get("outcomes") or [])
-                _log("exterior_shell (W1+C1): new={0} updated={1} skipped={2} invalid={3}, extWallsFlipped={4}".format(
-                    res_ext.get("newCount", 0), res_ext.get("updatedCount", 0),
-                    res_ext.get("skippedCount", 0), res_ext.get("invalidCount", 0),
-                    res_ext.get("extWallsFlipped", 0)))
-                for wd in (res_ext.get("wallDiag") or [])[:5]:
-                    _log("  [wall diag] " + str(wd))
-                for err in ext_errs[:5]:
-                    _log("  [ext err] {0}: {1}".format(err.get("bfId"), err.get("message")))
                 _set_progress(52, "Phase 4/6 — Exterior verify gate checking W1 + C1...", active_phase=3, status="running")
 
-                # 3. Exterior Verify Gate — halt before W2 interior if failed!
                 gate = builder.check_exterior_verify_gate(built_ids, elems)
                 if not gate["ok"]:
                     _log("VERIFY GATE FAILED — stopping before W2 interior. Missing: " + str(gate["missingExteriorOrColumns"]))
                     _set_progress(52, "Verify gate FAILED — stopped before W2 interior.", active_phase=3, status="error")
                     return
-                _log("verify_gate: PASS (all W1 + C1 verified before W2)")
-
                 if state["cancelRequested"]:
                     _log("Build cancelled after verify gate.")
                     _set_progress(52, "Cancelled cleanly after exterior verify gate.", active_phase=3, status="cancelled")
                     return
-                _set_progress(62, "Phase 5/6 — Building W2, beams, slabs, footings & openings...", active_phase=4, status="running")
 
-                # 4. Remaining sequence: F1 (L1 only), B1 (full grid!), W2, S1, stair, D/WIN
+                _set_progress(62, "Phase 5/6 — Building W2, beams, slabs, footings & openings...", active_phase=4, status="running")
                 rem_elems = [e for e in elems if e not in ext_elems]
                 rem_order = ["beams", "walls", "slabs", "stairs", "openings"] if is_upper_floor else ["foundation", "beams", "walls", "slabs", "stairs", "openings"]
                 job_rem = {
@@ -1838,44 +2543,30 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     "preNormalized": True,
                     "footprintPoly": pre.get("footprintPoly") or [],
                     "centroid": pre.get("centroid"),
-                    "wallBaseToPlinth": True,
-                    "trimTopFloorColumnsToBeamTop": True,
-                    "addRoofSlab": False,
+                    "wallBaseToPlinth": wall_plinth,
+                    "trimTopFloorColumnsToBeamTop": trim_top_cols,
+                    "addRoofSlab": add_roof_slab,
                     "isTopFloor": is_upper_floor,
-                    "exteriorMaterial": "concrete-smooth",
+                    "exteriorMaterial": ext_mat,
                     "interiorMaterial": "gypsum",
-                    "allowBrick": False,
+                    "allowBrick": allow_brick,
                     "transactionOrder": rem_order,
                     "elements": rem_elems,
                     "contextElements": elems,
                     "createAnnotations": False,
                 }
                 res_rem = builder.execute_job(active_doc, env, job_rem)
-                for o in (res_rem.get("outcomes") or []):
-                    built_ids.append(o["bfId"])
                 rem_errs = res_rem.get("errors") or []
-                _log("remaining groups (F1/B1/W2/S1/stair/D/WIN): new={0} updated={1} skipped={2} invalid={3}, extOpeningsFlipped={4}".format(
-                    res_rem.get("newCount", 0), res_rem.get("updatedCount", 0),
-                    res_rem.get("skippedCount", 0), res_rem.get("invalidCount", 0),
-                    res_rem.get("extOpeningsFlipped", 0)))
-                for err in rem_errs[:10]:
-                    _log("  [rem err] {0} ({1}): {2}".format(err.get("bfId"), err.get("group"), err.get("message")))
                 _set_progress(88, "Phase 6/6 — Live Revit read-back compare by BF_ID...", active_phase=5, status="running")
 
-                # 5. Genuine live Revit read-back compare by BF_ID (never list-vs-list!) + disconnected check
                 rb = builder.readback_from_revit_doc(active_doc, elems)
                 _log("READ-BACK COMPARE (live doc): ok={0}, queried={1}/{2}, mismatches={3}, disconnected={4}".format(
                     rb["ok"], rb.get("queriedCount", 0), len(elems), len(rb["mismatches"]), rb.get("disconnectedCount", 0)))
-                for mm in (rb.get("mismatches") or [])[:5]:
-                    _log("  [readback] {0}: {1}".format(mm.get("bfId"), mm.get("kind") or mm.get("message")))
 
-                # 6. Persisted JSON import log summary table
                 tot_new = int(res_ext.get("newCount", 0)) + int(res_rem.get("newCount", 0))
                 tot_upd = int(res_ext.get("updatedCount", 0)) + int(res_rem.get("updatedCount", 0))
                 tot_skp = int(res_ext.get("skippedCount", 0)) + int(res_rem.get("skippedCount", 0))
                 tot_inv = int(res_ext.get("invalidCount", 0)) + int(res_rem.get("invalidCount", 0))
-                skp_ids = list(res_ext.get("skippedIds") or []) + list(res_rem.get("skippedIds") or [])
-                all_errs = list(ext_errs) + list(rem_errs)
                 summary = {
                     "floorId": floor_id_val,
                     "floorName": floor_name,
@@ -1883,8 +2574,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     "updatedCount": tot_upd,
                     "skippedCount": tot_skp,
                     "invalidCount": tot_inv,
-                    "skippedIds": skp_ids,
-                    "errors": all_errs,
+                    "skippedIds": list(res_ext.get("skippedIds") or []) + list(res_rem.get("skippedIds") or []),
+                    "errors": list(ext_errs) + list(rem_errs),
                     "datumStats": res_ext.get("datumStats") or {},
                     "readbackOk": rb["ok"],
                     "readbackMismatches": len(rb["mismatches"]),
@@ -1988,7 +2679,39 @@ def show_panel(doc=None, floor_id=None, run_id=None):
 
     btn_cancel.Click += _on_cancel
 
-    win.Content = scroller
-    _check_health_and_load()
+    _switch_page(initial_page)
+    _update_gates()
+
+    # Expose handles cleanly for headless screenshot/verification harnesses & show_panel
+    handles = {
+        "switch_page": _switch_page,
+        "set_agent_chip": _set_agent_chip,
+        "apply_row_status": _apply_row_status,
+        "check_health_and_load": _check_health_and_load,
+        "health_lbl": health_lbl,
+        "backend_dot": backend_dot,
+        "lbl_top_proj": lbl_top_proj,
+        "ar_rows": {
+            "intake": ar_row_intake,
+            "gf": ar_row_gf,
+            "upper": ar_row_upper,
+            "verify": ar_row_verify,
+            "sel": ar_row_sel,
+        },
+        "ar_prog": ar_prog,
+        "ar_prog_lbl": ar_prog_lbl,
+    }
+    if return_handles:
+        return win, handles
+    return win
+
+
+def show_panel(doc=None, floor_id=None, run_id=None):
+    """Open the complete modeless Beamforge WPF workflow panel inside Revit 2024."""
+    win, handles = build_panel_window(doc=doc, floor_id=floor_id, run_id=run_id, headless=False, return_handles=True)
     win.Show()
+    try:
+        handles["check_health_and_load"]()
+    except Exception:
+        pass
     return win

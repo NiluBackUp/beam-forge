@@ -84,7 +84,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("32. Rebuild Verdict Fixes 1-7: Installer Scripts, Flush Concrete/Gypsum, Stray Col Drop, Stair Tag Tx & Real Provider Health", () => TestRebuildVerdictFixesAsync(rootDir)),
     ("33. Tie-Break Routing (Gemini+Groq First, Z.ai 45s Deadline Void), OpenRouter Resolver & CF/SambaNova Text-Features VoteType", () => TestTieBreakRoutingAndSubstitutesAsync(rootDir)),
     ("34. Live ElementRecord JSON Normalization Guard (No 14->1 Column Collapse, No Fake Ambiguities)", () => TestLiveElementRecordNormalizationGuardAsync(rootDir)),
-    ("35. Self-Learning Loop Slice 1: Experience Store, Scoreboard, Lessons, Replay Gate, Rollback, Folder Ingest & Auto-Run", () => TestSelfLearningLoopSlice1Async(rootDir))
+    ("35. Self-Learning Loop Slice 1: Experience Store, Scoreboard, Lessons, Replay Gate, Rollback, Folder Ingest & Auto-Run", () => TestSelfLearningLoopSlice1Async(rootDir)),
+    ("36. Auto-Run UI v2 Slice 1: Dark Slate Emerald Sidebar Shell (4 Nav Buttons, Collapsed Advanced/Logs, 4 Status Colors)", () => TestSidebarUiShellSlice1Async(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3643,6 +3644,33 @@ static async Task TestSelfLearningLoopSlice1Async(string root)
         try { Directory.Delete(tmp, true); } catch { }
     }
     Console.WriteLine("    [SelfLearning] tables=OK lessons=OK selectorPrio=OK gateBlockedBad=OK rollback=OK folderIngest=OK autoRun=OK");
+}
+
+static async Task TestSidebarUiShellSlice1Async(string root)
+{
+    var panelPath = Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py");
+    var py = await File.ReadAllTextAsync(panelPath);
+    // 4 sidebar buttons only
+    Assert(py.Contains("btn_nav_auto = _sb_btn(\"Auto Run\")") &&
+           py.Contains("btn_nav_manual = _sb_btn(\"Manual Run\")") &&
+           py.Contains("btn_nav_settings = _sb_btn(\"Settings\")") &&
+           py.Contains("btn_nav_exit = _sb_btn(\"Exit\")"),
+        "Sidebar must define exactly 4 nav buttons: Auto Run, Manual Run, Settings, Exit");
+    // Dark slate + emerald theme + 4 status colors
+    Assert(py.Contains("#0F172A") && py.Contains("#10B981") && py.Contains("#3B82F6") && py.Contains("#F59E0B") && py.Contains("#EF4444"),
+        "UI must apply dark slate + emerald palette with blue/amber/green/red status colors");
+    // Logs & Advanced collapsed by default inside Settings
+    Assert(py.Contains("exp_logs.IsExpanded = False") && py.Contains("exp_adv.IsExpanded = False"),
+        "Logs and Advanced expanders must start collapsed by default");
+    // Concrete/gypsum default, brick off
+    Assert(py.Contains("chk_allow_brick.IsChecked = False") && py.Contains("\"concrete-smooth\"") && py.Contains("\"gypsum\""),
+        "Default materials must be smooth cast concrete exterior + gypsum interior with allowBrick off");
+    // Headless builder + Probe Providers wired + no Frame navigation
+    Assert(py.Contains("def build_panel_window(") && py.Contains("/api/ai/providers/probe") && !py.Contains("NavigationService"),
+        "panel_ui.py must switch pages via Visibility (no Frame) and expose headless builder + live probe");
+    // Ensure old IronPython 2.7 hazards aren't introduced
+    Assert(!py.Contains("daemon="), "panel_ui.py must never pass daemon= kwarg to Thread.__init__ in IronPython 2.7");
+    Console.WriteLine("    [SidebarSlice1] nav4=OK palette=OK expandersCollapsed=OK concreteDefault=OK probe=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)
