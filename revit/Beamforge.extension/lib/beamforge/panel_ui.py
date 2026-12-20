@@ -623,6 +623,10 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     btn_new_floor = _btn("+ Floor")
     btn_upload = _btn("Upload & Analyze Plan")
     btn_load_fix = _btn("Load Demo")
+    btn_auto_run = _btn("Auto-Run")
+    btn_auto_run.ToolTip = "Runs Upload/Analyze -> Align/Extend -> single confirm gate -> Think & Build in one click."
+    btn_learn_folder = _btn("Learn Folder")
+    btn_learn_folder.ToolTip = "Select a local study folder (PDFs, images, DXF/DWG, exported .rfa) to ingest read-only for self-learning."
     pf_row.Children.Add(_label("Project:"))
     pf_row.Children.Add(cmb_proj)
     pf_row.Children.Add(_label("Floor:"))
@@ -631,6 +635,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     pf_row.Children.Add(btn_new_floor)
     pf_row.Children.Add(btn_upload)
     pf_row.Children.Add(btn_load_fix)
+    pf_row.Children.Add(btn_auto_run)
+    pf_row.Children.Add(btn_learn_folder)
     step1_inner.Children.Add(pf_row)
     root.Children.Add(step1_card)
 
@@ -1295,6 +1301,74 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                 _redraw_canvas()
 
     btn_upload.Click += _on_upload
+
+    def _on_learn_folder(sender, args):
+        try:
+            import clr as _clr
+            _clr.AddReference("System.Windows.Forms")
+            from System.Windows.Forms import FolderBrowserDialog, DialogResult as WinFormsDR
+            fd = FolderBrowserDialog()
+            fd.Description = "Select study folder (PDFs, images, DXF/DWG, exported .rfa families) for read-only learning manifest"
+            if fd.ShowDialog() == WinFormsDR.OK and fd.SelectedPath:
+                _log("Ingesting study folder (read-only hashes/metadata)...")
+                res = _backend_request(env, "POST", "/api/learning/ingest-folder", {"folderPath": str(fd.SelectedPath)}, timeout_sec=60)
+                counts = res.get("countsByExtension") or {}
+                _log("LEARN FOLDER OK: id={0} label='{1}' files={2} counts={3}".format(
+                    res.get("studyId"), res.get("folderLabel"), res.get("totalFiles", 0), str(counts)))
+                _log("  manifest: " + str(res.get("manifestPath") or ""))
+        except Exception as ex:
+            _log("Learn Folder failed: " + str(ex))
+
+    btn_learn_folder.Click += _on_learn_folder
+
+    def _on_auto_run(sender, args):
+        if not state["floorId"]:
+            _log("Select an active floor before running Auto-Run.")
+            return
+        # Step 1: ensure elements exist (upload if needed)
+        if not state.get("elements"):
+            _on_upload(None, None)
+        if not state.get("elements"):
+            _log("Auto-Run stopped: no extracted elements found.")
+            return
+        # Step 2: align origin / extend exterior columns for upper floors if calibrated
+        is_upper = float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or ""))
+        if is_upper and not state.get("calibration"):
+            try:
+                _on_auto_align(None, None)
+            except Exception:
+                pass
+        if not state.get("calibration"):
+            _log("Auto-Run paused: set Origin X/Y & px/ft in Step 2 (or click Save Origin), then click Auto-Run again.")
+            return
+        if is_upper:
+            try:
+                _on_extend_cols(None, None)
+            except Exception:
+                pass
+        # Explicit user confirmation gate (never bypass approval silently!)
+        msg = (
+            "Auto-Run ready to approve and build '{0}' in Revit 2024:\n"
+            "  - Elements: {1}\n"
+            "  - Origin: ({2}, {3}) px @ {4} px/ft\n"
+            "  - Floor role: {5}\n\n"
+            "Proceed to Approve Overlay & Think/Build?"
+        ).format(
+            state.get("floorName") or "Floor",
+            len(state.get("elements") or []),
+            state["calibration"].get("originXPx"),
+            state["calibration"].get("originYPx"),
+            state["calibration"].get("pixelsPerFoot"),
+            "Upper (zero footings)" if is_upper else "Ground (footings + plinth)",
+        )
+        ans = MessageBox.Show(msg, "Auto-Run — Confirm Approve & Build", MessageBoxButton.YesNo, MessageBoxImage.Question)
+        if ans != MessageBoxResult.Yes:
+            _log("Auto-Run cancelled before Approve/Build.")
+            return
+        _on_approve(None, None)
+        _on_build(None, None)
+
+    btn_auto_run.Click += _on_auto_run
 
     def _save_cal_values(ox, oy, ppf, w=0, h=0, src="revit-panel"):
         if not state["floorId"]:

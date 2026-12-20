@@ -30,6 +30,7 @@ public sealed class BeamforgeAppContext : IDisposable
     public IGeminiClient Gemini { get; }
     public bool HasInjectedSingleClient { get; }
     public AiOrchestratorTeam Orchestrator { get; }
+    public SelfLearningStore Learning { get; }
     public ExtractionPipeline Pipeline { get; }
     public ProgressTracker Progress { get; }
     public IReadOnlyList<string> AppliedMigrations { get; }
@@ -57,6 +58,7 @@ public sealed class BeamforgeAppContext : IDisposable
         HasInjectedSingleClient = geminiClient is not null;
         Gemini = geminiClient ?? AiProviderFactory.Create(Env);
         Orchestrator = new AiOrchestratorTeam(Env);
+        Learning = new SelfLearningStore(Db, Env.DataDir);
         Pipeline = new ExtractionPipeline(Env, Repo, Parameters, Gemini);
         Progress = new ProgressTracker();
     }
@@ -1383,7 +1385,8 @@ public static class BeamforgeServer
             var options = (node?["options"] as JsonArray)?.Select(x => x?.GetValue<string>() ?? "").Where(s => s.Length > 0).ToList();
             double? prob = node?["probability"]?.GetValue<double>();
             LearningLoopExporter.ExportSelectorAnswer(ctx.Env.DataDir, floorId, elementId, field, chosenValue, source, options, prob);
-            return Results.Ok(new { floorId, elementId, field, chosenValue, exported = true });
+            var (lblId, prio) = ctx.Learning.RecordSelectorLabel(null, floorId, elementId, field, options ?? [], chosenValue, prob, source);
+            return Results.Ok(new { floorId, elementId, field, chosenValue, exported = true, labelId = lblId, priorityScore = prio });
         });
 
         // Read-only active-learning queue inspection (Laya low-confidence + provider disagreements)
@@ -1391,6 +1394,96 @@ public static class BeamforgeServer
         {
             var items = LearningLoopExporter.ReadActiveLearningQueue(ctx.Env.DataDir, 100);
             return Results.Ok(new { count = items.Count, items });
+        });
+
+        // --- Self-Learning Loop Slice 1 API (scoreboard, lessons, selector labels, replay eval, rule registry, study folder) ---
+        api.MapGet("/learning/scoreboard", (BeamforgeAppContext ctx) =>
+        {
+            var rows = ctx.Learning.BuildProviderScoreboard(usage: ctx.Orchestrator.Usage);
+            return Results.Ok(new { count = rows.Count, providers = rows });
+        });
+
+        api.MapGet("/learning/lessons", (string? signature, string? elementType, string? provider, BeamforgeAppContext ctx) =>
+        {
+            var lessons = ctx.Learning.RetrieveLessons(signature, elementType, provider, 50);
+            return Results.Ok(new { count = lessons.Count, lessons });
+        });
+
+        api.MapGet("/learning/selector-labels", (BeamforgeAppContext ctx) =>
+        {
+            var labels = ctx.Learning.ListSelectorLabels(100);
+            return Results.Ok(new { count = labels.Count, labels });
+        });
+
+        api.MapPost("/learning/selector-label", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var elId = body?["elementId"]?.GetValue<string>() ?? "";
+            var field = body?["field"]?.GetValue<string>() ?? "wallClass";
+            var choice = body?["userChoice"]?.GetValue<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(elId) || string.IsNullOrWhiteSpace(choice))
+                return Results.BadRequest(new { error = "elementId and userChoice are required." });
+            var floorName = body?["floorName"]?.GetValue<string>() ?? "floor";
+            var runId = body?["runId"]?.GetValue<string>();
+            var options = (body?["options"] as JsonArray)?.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToList() ?? [];
+            double? prob = body?["probability"] is JsonValue pv && pv.TryGetValue<double>(out var dp) ? dp : null;
+            var (lblId, prio) = ctx.Learning.RecordSelectorLabel(runId, floorName, elId, field, options, choice, prob);
+            return Results.Ok(new { labelId = lblId, elementId = elId, field, userChoice = choice, priorityScore = prio });
+        });
+
+        api.MapGet("/learning/registry", (BeamforgeAppContext ctx) =>
+        {
+            var items = ctx.Learning.ListRegistry();
+            return Results.Ok(new { count = items.Count, versions = items });
+        });
+
+        api.MapPost("/learning/registry/candidate", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var scope = body?["scope"]?.GetValue<string>() ?? "cv_thresholds";
+            var desc = body?["description"]?.GetValue<string>() ?? "";
+            var paramsJson = body?["paramsJson"]?.GetValue<string>() ?? "{}";
+            var baseScore = body?["baselineScore"]?.GetValue<double>() ?? 1.0;
+            var candScore = body?["candidateScore"]?.GetValue<double>() ?? 0.0;
+            var id = ctx.Learning.RegisterCandidate(scope, desc, paramsJson, baseScore, candScore);
+            return Results.Ok(new { versionId = id, status = "candidate" });
+        });
+
+        api.MapPost("/learning/registry/{versionId}/promote", async (string versionId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var approvedBy = body?["approvedBy"]?.GetValue<string>() ?? "user";
+            var userApproved = body?["userApproved"]?.GetValue<bool>() ?? false;
+            var gate = ctx.Learning.PromoteVersion(versionId, approvedBy, userApproved);
+            return gate.Allowed && userApproved ? Results.Ok(gate) : Results.Conflict(gate);
+        });
+
+        api.MapPost("/learning/registry/{versionId}/rollback", (string versionId, BeamforgeAppContext ctx) =>
+        {
+            var ok = ctx.Learning.RollbackVersion(versionId);
+            return ok ? Results.Ok(new { versionId, status = "rolled_back" }) : Results.NotFound();
+        });
+
+        api.MapPost("/learning/replay", (BeamforgeAppContext ctx) =>
+        {
+            var rep = ctx.Learning.RunFixtureReplayEval(ctx.Env.RootDirectory);
+            return Results.Ok(rep);
+        });
+
+        api.MapGet("/learning/study-folders", (BeamforgeAppContext ctx) =>
+        {
+            var folders = ctx.Learning.ListStudyFolders();
+            return Results.Ok(new { count = folders.Count, folders });
+        });
+
+        api.MapPost("/learning/ingest-folder", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var body = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var folderPath = body?["folderPath"]?.GetValue<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+                return Results.BadRequest(new { error = "Valid existing folderPath is required." });
+            var res = ctx.Learning.IngestStudyFolder(folderPath);
+            return Results.Ok(res);
         });
 
         // Token-protected multi-floor origin auto-alignment (locks Level 2+ onto Level 1 world origin (0,0))
