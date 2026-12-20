@@ -87,7 +87,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("35. Self-Learning Loop Slice 1: Experience Store, Scoreboard, Lessons, Replay Gate, Rollback, Folder Ingest & Auto-Run", () => TestSelfLearningLoopSlice1Async(rootDir)),
     ("36. Auto-Run UI v2 Slice 1: Dark Slate Emerald Sidebar Shell (4 Nav Buttons, Collapsed Advanced/Logs, 4 Status Colors)", () => TestSidebarUiShellSlice1Async(rootDir)),
     ("37. Auto-Run UI v2 Slice 2: Batch Intake Classifier, Floor Order, Thumb API & Traversal Guard", () => TestAutoRunIntakeSlice2Async(rootDir)),
-    ("38. Auto-Run UI v2 Slice 3-4: State Machine, Weighted Progress, Confidence Gate, No Double Run, Hash Resume & Watchdog", () => TestAutoRunOrchestratorSlice3And4Async(rootDir))
+    ("38. Auto-Run UI v2 Slice 3-4: State Machine, Weighted Progress, Confidence Gate, No Double Run, Hash Resume & Watchdog", () => TestAutoRunOrchestratorSlice3And4Async(rootDir)),
+    ("39. Auto-Run UI v2 Slice 5: Step Gallery Frozen Thumbs, Result Summary, Plan Preview, Retry/Resume & IPy Closure Safety", () => TestAutoRunGallerySlice5Async(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -3858,6 +3859,20 @@ static async Task TestAutoRunOrchestratorSlice3And4Async(string root)
         try { Directory.Delete(tmp, true); } catch { }
     }
     Console.WriteLine("    [AutoRunSlice3-4] gate=OK doubleRun409=OK weighted50/100=OK selectorPause=OK hashResume=OK watchdog=OK");
+}
+
+static async Task TestAutoRunGallerySlice5Async(string root)
+{
+    var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+    Assert(panelPy.Contains("BitmapCacheOption.OnLoad") && panelPy.Contains("bi.Freeze()"),
+        "Step gallery thumbnail loader must use BitmapCacheOption.OnLoad + Freeze() to avoid disk locks");
+    Assert(panelPy.Contains("def _render_step_gallery_panel(") && panelPy.Contains("def _apply_autorun_snapshot_impl(") && panelPy.Contains("def _make_ar_handlers("),
+        "Auto-Run gallery/handlers must live at module level to stay under IronPython 2.7 MutableTuple 128-cell limit");
+    Assert(panelPy.Contains("Retry Failed") && panelPy.Contains("Resume") && panelPy.Contains("Step Gallery Screenshots"),
+        "Auto-Run gallery must include result-first summary, Retry Failed, and Resume controls");
+    Assert(panelPy.Contains("/api/autorun/intake") && panelPy.Contains("/api/autorun/runs/{0}/approve") && panelPy.Contains("Auto-Run — Approve Plan Preview"),
+        "Auto-Run must call intake -> explicit Plan Preview approval -> approve endpoint");
+    Console.WriteLine("    [GallerySlice5] frozenThumbs=OK moduleScopeIPy=OK resultSummary=OK planPreviewGate=OK");
 }
 
 static async Task<int> RunLiveOrchestratorProofAsync(string root)
