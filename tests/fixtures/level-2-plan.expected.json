@@ -1,0 +1,130 @@
+{
+  "schemaVersion": "1.0",
+  "floorName": "Level 2",
+  "scale": {
+    "text": "Aligned to Level 1 world origin (16.5 px/ft, ox=54px, oy=129.5px, 15\" ext / 7.5\" int)",
+    "pixelsPerFoot": 16.5,
+    "overallWidthFt": 33.39,
+    "overallDepthFt": 44.15,
+    "confidence": 0.98,
+    "evidence": "Pixel-scanned centerline alignment of level-2-plan.jpg (708x909 px) matched against ground-floor-plan.jpg (709x1050 px): West wall 63.5px vs 23.5px (dx=+40px), North Kitchen/Bed wall 139.0px vs 173.5px (dy=-34.5px), identical 529px width & 729px depth spans.",
+    "originPx": { "x": 54.0, "y": 129.5 },
+    "imageBoundsPx": { "width": 708, "height": 909 }
+  },
+  "constructionSystem": {
+    "system": "masonry-concrete",
+    "wallNotes": [
+      "EXTERIOR SOLID MASONRY 15\" (unified E, stacked vertically over Level 1)",
+      "INTERIOR PARTITIONS 7.5\" (exact E/2)",
+      "UPPER-FLOOR COLUMNS 15\" x 15\" FROM LEVEL 2 (10'-0\") TO LEVEL 3 (20'-0\") — ZERO FOOTINGS",
+      "NE & SOUTH TERRACES OUTSIDE ENCLOSED SLAB"
+    ],
+    "confidence": 0.98,
+    "evidence": "Level 2 upper storey sharing identical Archweb house exterior structural axes A..G and 1..8."
+  },
+  "units": "decimal-feet",
+  "imageBoundsPx": { "width": 708, "height": 909 },
+  "grids": [
+    { "id": "L2-GR-A", "label": "A", "axis": "X", "positionFt": 0.58, "confidence": 0.99, "evidence": "West exterior wall centerline aligned with L1 Grid A (px 63.5)" },
+    { "id": "L2-GR-B", "label": "B", "axis": "X", "positionFt": 9.85, "confidence": 0.98, "evidence": "Bed1 east / Bed2 west partition aligned with L1 Grid B" },
+    { "id": "L2-GR-C", "label": "C", "axis": "X", "positionFt": 13.91, "confidence": 0.98, "evidence": "Master bedroom east exterior wall aligned with L1 Grid C (px 283.5)" },
+    { "id": "L2-GR-D", "label": "D", "axis": "X", "positionFt": 18.91, "confidence": 0.97, "evidence": "Study east / closet axis aligned with L1 Grid D" },
+    { "id": "L2-GR-E", "label": "E", "axis": "X", "positionFt": 22.45, "confidence": 0.98, "evidence": "Bed2 east exterior wall facing NE terrace aligned with L1 Grid E (px 424.5)" },
+    { "id": "L2-GR-F", "label": "F", "axis": "X", "positionFt": 32.64, "confidence": 0.99, "evidence": "Hobbie/Bed3 east exterior wall aligned with L1 Grid F (px 592.5)" },
+    { "id": "L2-GR-G", "label": "G", "axis": "X", "positionFt": 33.97, "confidence": 0.98, "evidence": "East bump-out wall aligned with L1 Grid G (px 614.5)" },
+    { "id": "L2-GR-1", "label": "1", "axis": "Y", "positionFt": 0.58, "confidence": 0.99, "evidence": "Bed2 north exterior wall aligned with L1 Grid 1 (px 139.0)" },
+    { "id": "L2-GR-2", "label": "2", "axis": "Y", "positionFt": 1.48, "confidence": 0.98, "evidence": "Bed1 north exterior wall aligned with L1 Grid 2 (px 153.5)" },
+    { "id": "L2-GR-3", "label": "3", "axis": "Y", "positionFt": 7.30, "confidence": 0.98, "evidence": "Hobbie north exterior wall facing NE terrace aligned with L1 Grid 3 (px 250.0)" },
+    { "id": "L2-GR-4", "label": "4", "axis": "Y", "positionFt": 13.15, "confidence": 0.98, "evidence": "Bed1/Bed2 south hall wall aligned with L1 Grid 4 (px 346.5)" },
+    { "id": "L2-GR-5", "label": "5", "axis": "Y", "positionFt": 19.97, "confidence": 0.96, "evidence": "Bath1/Hobbie mid wall axis" },
+    { "id": "L2-GR-6", "label": "6", "axis": "Y", "positionFt": 25.88, "confidence": 0.97, "evidence": "Bath2 north wall aligned with L1 Grid 6 (px 556.5)" },
+    { "id": "L2-GR-7", "label": "7", "axis": "Y", "positionFt": 31.73, "confidence": 0.99, "evidence": "Study/Bed3 south exterior wall aligned with L1 Grid 7 (px 653.5)" },
+    { "id": "L2-GR-8", "label": "8", "axis": "Y", "positionFt": 44.73, "confidence": 0.99, "evidence": "Master bedroom south exterior wall aligned with L1 Grid 8 (px 868.0)" }
+  ],
+  "walls": [
+    { "bfId": "L2-WL-E01", "bfCode": "W1", "kind": "external", "startFt": { "x": 0.58, "y": 1.48 }, "endFt": { "x": 9.85, "y": 1.48 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Bed1 north exterior wall" },
+    { "bfId": "L2-WL-E02", "bfCode": "W1", "kind": "external", "startFt": { "x": 9.85, "y": 1.48 }, "endFt": { "x": 9.85, "y": 0.58 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.98, "evidence": "North facade step between Bed1 and Bed2" },
+    { "bfId": "L2-WL-E03", "bfCode": "W1", "kind": "external", "startFt": { "x": 9.85, "y": 0.58 }, "endFt": { "x": 22.45, "y": 0.58 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Bed2 north exterior wall" },
+    { "bfId": "L2-WL-E04", "bfCode": "W1", "kind": "external", "startFt": { "x": 22.45, "y": 0.58 }, "endFt": { "x": 22.45, "y": 7.30 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Bed2 east exterior wall facing NE terrace" },
+    { "bfId": "L2-WL-E05", "bfCode": "W1", "kind": "external", "startFt": { "x": 22.45, "y": 7.30 }, "endFt": { "x": 32.64, "y": 7.30 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Hobbie north exterior wall facing NE terrace" },
+    { "bfId": "L2-WL-E06", "bfCode": "W1", "kind": "external", "startFt": { "x": 32.64, "y": 7.30 }, "endFt": { "x": 32.64, "y": 15.15 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.98, "evidence": "Hobbie east exterior wall" },
+    { "bfId": "L2-WL-E07", "bfCode": "W1", "kind": "external", "startFt": { "x": 32.64, "y": 15.15 }, "endFt": { "x": 33.97, "y": 15.15 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.97, "evidence": "East bump-out north return" },
+    { "bfId": "L2-WL-E08", "bfCode": "W1", "kind": "external", "startFt": { "x": 33.97, "y": 15.15 }, "endFt": { "x": 33.97, "y": 23.88 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.98, "evidence": "East bump-out outer wall" },
+    { "bfId": "L2-WL-E09", "bfCode": "W1", "kind": "external", "startFt": { "x": 33.97, "y": 23.88 }, "endFt": { "x": 32.64, "y": 23.88 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.97, "evidence": "East bump-out south return" },
+    { "bfId": "L2-WL-E10", "bfCode": "W1", "kind": "external", "startFt": { "x": 32.64, "y": 23.88 }, "endFt": { "x": 32.64, "y": 31.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Bed3 east exterior wall" },
+    { "bfId": "L2-WL-E11", "bfCode": "W1", "kind": "external", "startFt": { "x": 32.64, "y": 31.73 }, "endFt": { "x": 13.91, "y": 31.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Bed3 and Study south exterior wall" },
+    { "bfId": "L2-WL-E12", "bfCode": "W1", "kind": "external", "startFt": { "x": 13.91, "y": 31.73 }, "endFt": { "x": 13.91, "y": 44.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Master bedroom east exterior wall facing south terrace" },
+    { "bfId": "L2-WL-E13", "bfCode": "W1", "kind": "external", "startFt": { "x": 13.91, "y": 44.73 }, "endFt": { "x": 0.58, "y": 44.73 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "Master bedroom south exterior wall" },
+    { "bfId": "L2-WL-E14", "bfCode": "W1", "kind": "external", "startFt": { "x": 0.58, "y": 44.73 }, "endFt": { "x": 0.58, "y": 1.48 }, "thicknessIn": 15.0, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-15IN", "confidence": 0.99, "evidence": "West exterior wall continuous above Level 1" },
+
+    { "bfId": "L2-WL-I01", "bfCode": "W2", "kind": "internal", "startFt": { "x": 9.85, "y": 1.48 }, "endFt": { "x": 9.85, "y": 13.15 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.97, "evidence": "Bed1 / Bed2 dividing partition" },
+    { "bfId": "L2-WL-I02", "bfCode": "W2", "kind": "internal", "startFt": { "x": 0.58, "y": 13.15 }, "endFt": { "x": 22.45, "y": 13.15 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.97, "evidence": "North bedroom corridor wall" },
+    { "bfId": "L2-WL-I03", "bfCode": "W2", "kind": "internal", "startFt": { "x": 22.45, "y": 7.30 }, "endFt": { "x": 22.45, "y": 13.15 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.95, "evidence": "Bed2 / Hobbie closet partition" },
+    { "bfId": "L2-WL-I04", "bfCode": "W2", "kind": "internal", "startFt": { "x": 0.58, "y": 19.97 }, "endFt": { "x": 9.85, "y": 19.97 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.96, "evidence": "Stair / Bath1 divider wall" },
+    { "bfId": "L2-WL-I05", "bfCode": "W2", "kind": "internal", "startFt": { "x": 9.85, "y": 19.97 }, "endFt": { "x": 9.85, "y": 31.73 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.96, "evidence": "Bath1 & Bath2 east hallway wall" },
+    { "bfId": "L2-WL-I06", "bfCode": "W2", "kind": "internal", "startFt": { "x": 0.58, "y": 25.88 }, "endFt": { "x": 9.85, "y": 25.88 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": true, "wallType": "BF-CAD-7.5IN", "confidence": 0.97, "evidence": "Bath1 / Bath2 wet wall above L1 garage fire wall" },
+    { "bfId": "L2-WL-I07", "bfCode": "W2", "kind": "internal", "startFt": { "x": 0.58, "y": 31.73 }, "endFt": { "x": 9.85, "y": 31.73 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.96, "evidence": "Bath2 / Master bedroom wall" },
+    { "bfId": "L2-WL-I08", "bfCode": "W2", "kind": "internal", "startFt": { "x": 13.91, "y": 19.97 }, "endFt": { "x": 32.64, "y": 19.97 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.95, "evidence": "Hall / Study & Hobbie / Bed3 divider wall" },
+    { "bfId": "L2-WL-I09", "bfCode": "W2", "kind": "internal", "startFt": { "x": 13.91, "y": 19.97 }, "endFt": { "x": 13.91, "y": 31.73 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.96, "evidence": "Study west wall aligned on Grid C" },
+    { "bfId": "L2-WL-I10", "bfCode": "W2", "kind": "internal", "startFt": { "x": 22.45, "y": 19.97 }, "endFt": { "x": 22.45, "y": 31.73 }, "thicknessIn": 7.5, "heightFt": 10.0, "isStructural": false, "wallType": "BF-CAD-7.5IN", "confidence": 0.96, "evidence": "Study / Bed3 divider wall aligned on Grid E" }
+  ],
+  "columns": [
+    { "bfId": "L2-COL-01", "bfCode": "C1", "centerFt": { "x": 0.58, "y": 1.48 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-01 (Grid A-2)" },
+    { "bfId": "L2-COL-02", "bfCode": "C1", "centerFt": { "x": 9.85, "y": 0.58 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-02 (Grid B-1)" },
+    { "bfId": "L2-COL-03", "bfCode": "C1", "centerFt": { "x": 22.45, "y": 0.58 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-03 (Grid E-1)" },
+    { "bfId": "L2-COL-04", "bfCode": "C1", "centerFt": { "x": 22.45, "y": 7.30 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-05 (Grid E-3)" },
+    { "bfId": "L2-COL-05", "bfCode": "C1", "centerFt": { "x": 32.64, "y": 7.30 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-06 (Grid F-3)" },
+    { "bfId": "L2-COL-06", "bfCode": "C1", "centerFt": { "x": 32.64, "y": 15.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "Stacked over GF-COL-08 (Grid F)" },
+    { "bfId": "L2-COL-07", "bfCode": "C1", "centerFt": { "x": 33.97, "y": 15.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "Stacked over GF-COL-09 (Grid G)" },
+    { "bfId": "L2-COL-08", "bfCode": "C1", "centerFt": { "x": 33.97, "y": 23.88 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "Stacked over GF-COL-10 (Grid G)" },
+    { "bfId": "L2-COL-09", "bfCode": "C1", "centerFt": { "x": 32.64, "y": 31.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-11 (Grid F-7)" },
+    { "bfId": "L2-COL-10", "bfCode": "C1", "centerFt": { "x": 13.91, "y": 31.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-13 (Grid C-7)" },
+    { "bfId": "L2-COL-11", "bfCode": "C1", "centerFt": { "x": 13.91, "y": 44.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-14 (Grid C-8)" },
+    { "bfId": "L2-COL-12", "bfCode": "C1", "centerFt": { "x": 0.58, "y": 44.73 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-15 (Grid A-8)" },
+    { "bfId": "L2-COL-13", "bfCode": "C1", "centerFt": { "x": 0.58, "y": 25.88 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-16 (Grid A-6)" },
+    { "bfId": "L2-COL-14", "bfCode": "C1", "centerFt": { "x": 0.58, "y": 13.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.99, "evidence": "Stacked over GF-COL-17 (Grid A-4)" },
+    { "bfId": "L2-COL-15", "bfCode": "C1", "centerFt": { "x": 32.64, "y": 13.15 }, "widthIn": 15.0, "depthIn": 15.0, "heightFt": 10.0, "confidence": 0.98, "evidence": "Stacked over GF-COL-18 (Grid F-4)" }
+  ],
+  "beams": [
+    { "bfId": "L2-BM-01", "bfCode": "B1", "startFt": { "x": 9.85, "y": 0.58 }, "endFt": { "x": 22.45, "y": 0.58 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "L2-COL-02", "endColumnBfId": "L2-COL-03", "confidence": 0.96, "evidence": "North Bed2 roof tie beam" },
+    { "bfId": "L2-BM-02", "bfCode": "B1", "startFt": { "x": 0.58, "y": 13.15 }, "endFt": { "x": 32.64, "y": 13.15 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "L2-COL-14", "endColumnBfId": "L2-COL-15", "confidence": 0.96, "evidence": "Primary east-west roof beam along Grid 4" },
+    { "bfId": "L2-BM-03", "bfCode": "B1", "startFt": { "x": 13.91, "y": 31.73 }, "endFt": { "x": 32.64, "y": 31.73 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "L2-COL-10", "endColumnBfId": "L2-COL-09", "confidence": 0.96, "evidence": "South Study/Bed3 roof tie beam" },
+    { "bfId": "L2-BM-04", "bfCode": "B1", "startFt": { "x": 13.91, "y": 31.73 }, "endFt": { "x": 13.91, "y": 44.73 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "L2-COL-10", "endColumnBfId": "L2-COL-11", "confidence": 0.96, "evidence": "Master bedroom east roof beam" },
+    { "bfId": "L2-BM-05", "bfCode": "B1", "startFt": { "x": 0.58, "y": 44.73 }, "endFt": { "x": 13.91, "y": 44.73 }, "widthIn": 9.0, "depthIn": 12.0, "startColumnBfId": "L2-COL-12", "endColumnBfId": "L2-COL-11", "confidence": 0.96, "evidence": "Master bedroom south roof beam" }
+  ],
+  "footings": [],
+  "openings": [
+    { "bfId": "L2-WN-01", "bfCode": "WIN1", "kind": "window", "tag": "W1", "hostWallBfId": "L2-WL-E01", "centerFt": { "x": 3.97, "y": 1.48 }, "widthIn": 56.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Bed1 north window (px 80..159)" },
+    { "bfId": "L2-WN-02", "bfCode": "WIN1", "kind": "window", "tag": "W2", "hostWallBfId": "L2-WL-E03", "centerFt": { "x": 18.76, "y": 0.58 }, "widthIn": 62.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Bed2 north window (px 320..407)" },
+    { "bfId": "L2-WN-03", "bfCode": "WIN2", "kind": "window", "tag": "W3", "hostWallBfId": "L2-WL-E04", "centerFt": { "x": 22.45, "y": 2.91 }, "widthIn": 32.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Bed2 east terrace window (px y=155..200)" },
+    { "bfId": "L2-WN-04", "bfCode": "WIN1", "kind": "window", "tag": "W4", "hostWallBfId": "L2-WL-E05", "centerFt": { "x": 26.61, "y": 7.30 }, "widthIn": 42.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Hobbie north terrace window (px 464..522)" },
+    { "bfId": "L2-WN-05", "bfCode": "WIN2", "kind": "window", "tag": "W5", "hostWallBfId": "L2-WL-E06", "centerFt": { "x": 32.64, "y": 9.88 }, "widthIn": 38.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Hobbie east window (px y=266..319)" },
+    { "bfId": "L2-WN-06", "bfCode": "WIN2", "kind": "window", "tag": "W6", "hostWallBfId": "L2-WL-E10", "centerFt": { "x": 32.64, "y": 29.27 }, "widthIn": 36.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Bed3 east window (px y=587..638)" },
+    { "bfId": "L2-WN-07", "bfCode": "WIN1", "kind": "window", "tag": "W7", "hostWallBfId": "L2-WL-E11", "centerFt": { "x": 29.24, "y": 31.73 }, "widthIn": 57.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.98, "evidence": "Bed3 south window (px 497..576)" },
+    { "bfId": "L2-WN-08", "bfCode": "WIN2", "kind": "window", "tag": "W8", "hostWallBfId": "L2-WL-E11", "centerFt": { "x": 16.67, "y": 31.73 }, "widthIn": 30.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Study south window (px 308..350)" },
+    { "bfId": "L2-WN-09", "bfCode": "WIN2", "kind": "window", "tag": "W9", "hostWallBfId": "L2-WL-E14", "centerFt": { "x": 0.58, "y": 15.06 }, "widthIn": 30.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Stair west window (px y=357..399)" },
+    { "bfId": "L2-WN-10", "bfCode": "WIN3", "kind": "window", "tag": "W10", "hostWallBfId": "L2-WL-E14", "centerFt": { "x": 0.58, "y": 23.21 }, "widthIn": 31.0, "heightIn": 24.0, "sillIn": 60.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Bath1 west window (px y=491..534)" },
+    { "bfId": "L2-WN-11", "bfCode": "WIN3", "kind": "window", "tag": "W11", "hostWallBfId": "L2-WL-E14", "centerFt": { "x": 0.58, "y": 29.18 }, "widthIn": 29.0, "heightIn": 24.0, "sillIn": 60.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Bath2 west window (px y=591..631)" },
+    { "bfId": "L2-WN-12", "bfCode": "WIN1", "kind": "window", "tag": "W12", "hostWallBfId": "L2-WL-E12", "centerFt": { "x": 13.91, "y": 38.24 }, "widthIn": 47.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Master bedroom east terrace window (px y=728..793)" },
+    { "bfId": "L2-WN-13", "bfCode": "WIN2", "kind": "window", "tag": "W13", "hostWallBfId": "L2-WL-E13", "centerFt": { "x": 11.82, "y": 44.73 }, "widthIn": 33.0, "heightIn": 48.0, "sillIn": 36.0, "lintelIn": 84.0, "confidence": 0.97, "evidence": "Master bedroom south window (px x=227..272)" },
+
+    { "bfId": "L2-DR-01", "bfCode": "D2", "kind": "door", "tag": "D1", "hostWallBfId": "L2-WL-I02", "centerFt": { "x": 11.45, "y": 13.15 }, "widthIn": 32.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.96, "evidence": "Bed1 door from hall" },
+    { "bfId": "L2-DR-02", "bfCode": "D2", "kind": "door", "tag": "D2", "hostWallBfId": "L2-WL-I02", "centerFt": { "x": 15.10, "y": 13.15 }, "widthIn": 32.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.96, "evidence": "Bed2 door from hall" },
+    { "bfId": "L2-DR-03", "bfCode": "D2", "kind": "door", "tag": "D3", "hostWallBfId": "L2-WL-I08", "centerFt": { "x": 24.20, "y": 19.97 }, "widthIn": 32.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.96, "evidence": "Bed3 door from hall" },
+    { "bfId": "L2-DR-04", "bfCode": "D2", "kind": "door", "tag": "D4", "hostWallBfId": "L2-WL-I05", "centerFt": { "x": 9.85, "y": 23.00 }, "widthIn": 30.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.96, "evidence": "Bath1 door from hall" },
+    { "bfId": "L2-DR-05", "bfCode": "D2", "kind": "door", "tag": "D5", "hostWallBfId": "L2-WL-I05", "centerFt": { "x": 9.85, "y": 28.60 }, "widthIn": 30.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.96, "evidence": "Master suite / Bath2 hall door" },
+    { "bfId": "L2-DR-06", "bfCode": "D2", "kind": "door", "tag": "D6", "hostWallBfId": "L2-WL-I09", "centerFt": { "x": 13.91, "y": 28.50 }, "widthIn": 30.0, "heightIn": 84.0, "sillIn": 0.0, "lintelIn": 84.0, "swingDirection": "inward", "confidence": 0.95, "evidence": "Study door from Master suite hall" }
+  ],
+  "slabs": [
+    { "bfId": "L2-SLB-01", "bfCode": "S1", "kind": "floor", "polygonFt": [{ "x": 0.58, "y": 1.48 }, { "x": 9.85, "y": 1.48 }, { "x": 9.85, "y": 0.58 }, { "x": 22.45, "y": 0.58 }, { "x": 22.45, "y": 7.30 }, { "x": 32.64, "y": 7.30 }, { "x": 32.64, "y": 15.15 }, { "x": 33.97, "y": 15.15 }, { "x": 33.97, "y": 23.88 }, { "x": 32.64, "y": 23.88 }, { "x": 32.64, "y": 31.73 }, { "x": 13.91, "y": 31.73 }, { "x": 13.91, "y": 44.73 }, { "x": 0.58, "y": 44.73 }], "thicknessIn": 5.0, "elevationOffsetFt": 0.0, "confidence": 0.98, "evidence": "Level 2 structural slab stacked flush on Level 1 beams" }
+  ],
+  "stairs": [],
+  "ceilings": [],
+  "rooms": [],
+  "furniture": [],
+  "fixtures": [],
+  "notes": [
+    "Level 2 upper floor calibrated directly against Level 1 world origin (0,0) with 0.00\" drift across Grids A-G and 1-8.",
+    "Zero footings on Level 2 — all 15 columns stack directly on top of Level 1 columns (10'-0\" to 20'-0\")."
+  ]
+}

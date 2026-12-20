@@ -38,7 +38,11 @@ if (args.Length > 0 && args[0] == "--semantic-proof")
 }
 if (args.Length > 0 && args[0] == "--bench")
 {
-    return RunSyntheticBenchmarkCli();
+    return RunSyntheticBenchmarkCli(multiProject: args.Contains("--multi"));
+}
+if (args.Length > 0 && args[0] == "--train-corpus")
+{
+    return RunTrainCorpusCli(rootDir);
 }
 var tests = new List<(string Name, Func<Task> Body)>
 {
@@ -66,7 +70,10 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("22. Free AI Semantic Layer, Fallback Chain, Crops, Count Sanity & Key Redaction", () => TestFreeAiSemanticAndFallbackAsync(rootDir)),
     ("23. Laya Decision Gate: Offline Graceful Skip, Threshold Selector & Disagreement Flagging", () => TestLayaDecisionGateAsync(rootDir)),
     ("24. Learning Loop Exporter & /api/ai/providers Key-Safe Matrix", () => TestLearningLoopAndProviderMatrixAsync(rootDir)),
-    ("25. Synthetic Benchmark Harness, Selector Answer Export & Active-Learning Queue", () => TestSyntheticBenchAndActiveLearningAsync(rootDir))
+    ("25. Synthetic Benchmark Harness, Selector Answer Export & Active-Learning Queue", () => TestSyntheticBenchAndActiveLearningAsync(rootDir)),
+    ("26. Multi-Project Synthetic Suite, Corpus JSONL Export & Local Decision Model Training", () => TestMultiProjectTrainingAndEvalAsync(rootDir)),
+    ("27. Level 2 Auto-Align Origin, Vertical Load Path & Think-Before-Execute Gate", () => TestLevel2AlignmentAndThinkGateAsync(rootDir)),
+    ("28. Extend ONLY Exterior L1 Columns Upward (Skip Internal Pier/Canopy & Keep L2 Openings)", () => TestExtendExteriorColumnsRuleAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -1812,13 +1819,13 @@ static async Task TestLayaDecisionGateAsync(string root)
     Assert(hiReport.CanAutoApprove && hiReport.SelectorItems.Count == 0, "High-confidence agreeing result should allow auto-approve");
 }
 
-static int RunSyntheticBenchmarkCli()
+static int RunSyntheticBenchmarkCli(bool multiProject = false)
 {
-    var results = SyntheticPlanBenchmark.RunSuite();
+    var results = multiProject ? SyntheticPlanBenchmark.RunMultiProjectSuite() : SyntheticPlanBenchmark.RunSuite();
     int failed = 0;
     foreach (var r in results)
     {
-        Console.WriteLine($"SYNTH_BENCH variant={r.VariantName} image={r.ImageWidthPx}x{r.ImageHeightPx} pass={r.Passed}");
+        Console.WriteLine($"SYNTH_BENCH archetype={r.ArchetypeName} variant={r.VariantName} image={r.ImageWidthPx}x{r.ImageHeightPx} pass={r.Passed}");
         foreach (var b in new[] { r.Report.Walls, r.Report.Columns, r.Report.Windows, r.Report.Doors })
         {
             Console.WriteLine($"  [bench] {b.Category,-8} exp={b.ExpectedCount,2} det={b.DetectedCount,2} matched={b.Matched,2} missed={b.Missed,2} extra={b.Extra,2} maxErrIn={b.MaxErrorIn,5:0.00} meanErrIn={b.MeanErrorIn,5:0.00}");
@@ -1829,14 +1836,290 @@ static int RunSyntheticBenchmarkCli()
             failed++;
         }
     }
+    Console.WriteLine($"SYNTH_BENCH_SUMMARY total={results.Count} passed={results.Count - failed} failed={failed}");
     return failed == 0 ? 0 : 1;
+}
+
+static int RunTrainCorpusCli(string root)
+{
+    var (examples, projCount) = LocalDecisionTrainer.BuildMultiProjectCorpus(root, proceduralProjectCount: 60, seed: 2026);
+    var jsonlPath = Path.Combine(root, "model-training", "exports", "multi-project-decisions.jsonl");
+    var modelPath = Path.Combine(root, "model-training", "weights", "local-decision-model.json");
+    LocalDecisionTrainer.ExportCorpusJsonl(examples, jsonlPath);
+    var artifact = LocalDecisionTrainer.TrainAndEvaluate(examples);
+    LocalDecisionTrainer.SaveModelArtifact(artifact, modelPath);
+
+    Console.WriteLine($"TRAIN_CORPUS projects={projCount} trainProjects={artifact.TrainProjectCount} valProjects={artifact.ValidationProjectCount} examples={examples.Count}");
+    Console.WriteLine($"  exported_jsonl={Path.GetRelativePath(root, jsonlPath)}");
+    Console.WriteLine($"  exported_model={Path.GetRelativePath(root, modelPath)}");
+    foreach (var (task, m) in artifact.Tasks.OrderBy(kv => kv.Key))
+    {
+        Console.WriteLine($"  [task] {task,-24} trN={m.TrainMetrics.Count,4} trAcc={m.TrainMetrics.Accuracy:0.000} trF1={m.TrainMetrics.F1:0.000} | vaN={m.ValidationMetrics.Count,3} vaPos={m.ValidationMetrics.Positives,3} vaAcc={m.ValidationMetrics.Accuracy:0.000} vaPrec={m.ValidationMetrics.Precision:0.000} vaRec={m.ValidationMetrics.Recall:0.000} vaF1={m.ValidationMetrics.F1:0.000} vaBrier={m.ValidationMetrics.BrierScore:0.0000}");
+    }
+    return 0;
+}
+
+static async Task TestExtendExteriorColumnsRuleAsync(string root)
+{
+    var l1 = JsonSerializer.Deserialize<FloorExtraction>(
+        await File.ReadAllTextAsync(Path.Combine(root, "tests", "fixtures", "ground-floor-plan.expected.json")), JsonDefaults.Options)!;
+    var l2 = JsonSerializer.Deserialize<FloorExtraction>(
+        await File.ReadAllTextAsync(Path.Combine(root, "tests", "fixtures", "level-2-plan.expected.json")), JsonDefaults.Options)!;
+
+    // 1. Direct rule test: L1 has 16 exterior columns (15 already on L2 + GF-COL-12 missing), 2 skipped (GF-COL-04 terrace canopy, GF-COL-07 central pier)
+    var report = PlanOriginAligner.ExtendExteriorColumnsForNextFloor(l1, l2, upperFloorHeightFt: 10.0);
+    Assert(report.AlreadyPresentCount == 15, $"Expected 15 exterior columns already on L2, got {report.AlreadyPresentCount}");
+    Assert(report.ExtendedExteriorCount == 1, $"Expected 1 missing exterior column (GF-COL-12) extended upward, got {report.ExtendedExteriorCount}");
+    Assert(report.SkippedInternalOrCanopyCount == 2, $"Expected 2 skipped (GF-COL-04 canopy + GF-COL-07 central pier), got {report.SkippedInternalOrCanopyCount}");
+    Assert(report.SkippedLowerColumnIds.Contains("GF-COL-07") && report.SkippedLowerColumnIds.Contains("GF-COL-04"),
+        $"Must skip GF-COL-07 & GF-COL-04, got: {string.Join(", ", report.SkippedLowerColumnIds)}");
+    Assert(report.OpeningClearanceWarnings.Count == 1 && report.OpeningClearanceWarnings[0].Contains("L2-WN-08"),
+        $"Expected jamb clearance warning on L2-WN-08 vs extended GF-COL-12, got: {string.Join("; ", report.OpeningClearanceWarnings)}");
+
+    // 2. Verify upper floor keeps its OWN distinct internal columns and its OWN distinct openings
+    var l2WithCustomInternal = JsonSerializer.Deserialize<FloorExtraction>(
+        await File.ReadAllTextAsync(Path.Combine(root, "tests", "fixtures", "level-2-plan.expected.json")), JsonDefaults.Options)!;
+    l2WithCustomInternal.Columns.Add(new ExtractedColumn("L2-INT-01", "C1", new(16.0, 20.0), 12.0, 12.0, 10.0, 0.95, "L2-own-internal"));
+    var r2 = PlanOriginAligner.ExtendExteriorColumnsForNextFloor(l1, l2WithCustomInternal, 10.0);
+    Assert(r2.KeptUpperInternalCount == 1, $"Expected L2's own internal column kept, got {r2.KeptUpperInternalCount}");
+
+    // 3. Backend endpoint auth + persistence test (must NOT copy L1 openings or GF-COL-07 pier)
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_extc_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var envPath = Path.Combine(tmp, "ec.env");
+        await File.WriteAllTextAsync(envPath,
+            $"BEAMFORGE_DATA_DIR={tmp}\nBEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}\nBEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}\nBEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}\nFAMILY_CACHE_DIR={Path.Combine(tmp, "fc")}\nBEAMFORGE_BRIDGE_TOKEN=ec-tok\n");
+        using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("ec-tok")));
+        var memServer = new InMemoryTestServer();
+        await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+        await app.StartAsync();
+        try
+        {
+            using var http = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8789") };
+            var projId = JsonNode.Parse(await (await http.PostAsync("/api/projects", JsonBody(new { name = "ExtCol Rule", revitVersion = 2024 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+            var f1Id = JsonNode.Parse(await (await http.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Level 1", levelElevationFt = 0, floorHeightFt = 10, sortOrder = 1 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+            var f2Id = JsonNode.Parse(await (await http.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Level 2", levelElevationFt = 10, floorHeightFt = 10, sortOrder = 2 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+
+            var f1 = ctx.Repo.GetFloor(f1Id)!;
+            var f2 = ctx.Repo.GetFloor(f2Id)!;
+            ctx.Repo.ReplaceFloorElementsFromDraft(projId, f1Id, ExtractionPipeline.MaterializeElements(projId, f1, l1));
+            ctx.Repo.ReplaceFloorElementsFromDraft(projId, f2Id, ExtractionPipeline.MaterializeElements(projId, f2, l2));
+
+            // Unauthorized rejected
+            var unauth = await http.PostAsync($"/api/floors/{f2Id}/extend-columns-from-below", JsonBody(new { }));
+            Assert(unauth.StatusCode == HttpStatusCode.Unauthorized, "extend-columns-from-below must require bridge token");
+
+            // Authenticated succeeds and adds only 1 exterior column (keeps L2's 13 windows + 6 doors untouched!)
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{f2Id}/extend-columns-from-below") { Content = JsonBody(new { }) };
+            req.Headers.Add("X-Beamforge-Token", "ec-tok");
+            var resNode = JsonNode.Parse(await (await http.SendAsync(req)).Content.ReadAsStringAsync())!;
+            Assert(resNode["extendedExteriorCount"]!.GetValue<int>() == 1, "Expected 1 extended exterior column via API");
+            Assert(resNode["skippedInternalOrCanopyCount"]!.GetValue<int>() == 2, "Expected 2 skipped via API");
+
+            var afterEls = ctx.Repo.ListElementsForFloor(f2Id);
+            Assert(afterEls.Count(e => e.Category == "column") == 16, $"Expected 16 columns on L2 after extending exterior cols, got {afterEls.Count(e => e.Category == "column")}");
+            Assert(afterEls.Count(e => e.Category == "window") == 13, "L2 must keep its own 13 windows (never copy L1)");
+            Assert(afterEls.Count(e => e.Category == "door") == 6, "L2 must keep its own 6 doors (never copy L1)");
+            Assert(afterEls.Count(e => e.Category == "footing") == 0, "L2 must keep 0 footings");
+            Console.WriteLine($"    [Extend L1->L2] extended={resNode["extendedExteriorCount"]} alreadyOnL2={resNode["alreadyPresentCount"]} skipped={resNode["skippedLowerColumnIds"]} warnings={resNode["openingClearanceWarnings"]}");
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestLevel2AlignmentAndThinkGateAsync(string root)
+{
+    var l1ImgPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.jpg");
+    var l2ImgPath = Path.Combine(root, "tests", "fixtures", "level-2-plan.jpg");
+    var l1JsonPath = Path.Combine(root, "tests", "fixtures", "ground-floor-plan.expected.json");
+    var l2JsonPath = Path.Combine(root, "tests", "fixtures", "level-2-plan.expected.json");
+    Assert(File.Exists(l2ImgPath) && File.Exists(l2JsonPath), "Missing level-2-plan fixture files");
+
+    var l1 = JsonSerializer.Deserialize<FloorExtraction>(await File.ReadAllTextAsync(l1JsonPath), JsonDefaults.Options)!;
+    var l2 = JsonSerializer.Deserialize<FloorExtraction>(await File.ReadAllTextAsync(l2JsonPath), JsonDefaults.Options)!;
+
+    // 1. Vertical load-path check: all 15 Level 2 columns must stack straight over Level 1 columns with 0.00" drift!
+    var lp = PlanOriginAligner.VerifyVerticalLoadPath(l1, l2);
+    Assert(lp.UpperColumnCount == 15 && lp.DirectlySupportedColumns == 15 && lp.UnsupportedColumns == 0,
+        $"Expected 15/15 Level 2 columns stacked over Level 1, got {lp.DirectlySupportedColumns}/{lp.UpperColumnCount} (unsupported={lp.UnsupportedColumns})");
+    Assert(lp.MaxExteriorDriftIn <= 0.5, $"Expected <=0.5\" exterior drift between Level 1 & Level 2, got {lp.MaxExteriorDriftIn}\"");
+    Assert(l2.Footings.Count == 0, "Level 2 must have 0 footings");
+
+    // 2. Deterministic raw-pixel auto-align from ground-floor-plan.jpg -> level-2-plan.jpg
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_l2_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var scriptPath = Path.Combine(root, "scripts", "plan_pixels_ocr.ps1");
+        string l1Pix = Path.Combine(tmp, "l1.bfpx"), l1Ocr = Path.Combine(tmp, "l1.json");
+        string l2Pix = Path.Combine(tmp, "l2.bfpx"), l2Ocr = Path.Combine(tmp, "l2.json");
+
+        static void ExtractPixels(string ps1, string img, string pix, string ocr)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("powershell",
+                $"-NoProfile -ExecutionPolicy Bypass -File \"{ps1}\" -ImagePath \"{img}\" -OutPixels \"{pix}\" -OutOcrJson \"{ocr}\"")
+            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            p.WaitForExit(30000);
+            Assert(p.ExitCode == 0, $"plan_pixels_ocr.ps1 failed for {Path.GetFileName(img)}");
+        }
+        ExtractPixels(scriptPath, l1ImgPath, l1Pix, l1Ocr);
+        ExtractPixels(scriptPath, l2ImgPath, l2Pix, l2Ocr);
+
+        var aligned = PlanOriginAligner.AlignToReference(
+            RgbImage.LoadBfpx(l1Pix), 14.0, 164.0, 16.5, RgbImage.LoadBfpx(l2Pix));
+        Assert(Math.Abs(aligned.OriginXPx - 54.0) <= 2.5, $"Expected L2 aligned originX ~54 px, got {aligned.OriginXPx}");
+        Assert(Math.Abs(aligned.OriginYPx - 129.5) <= 2.5, $"Expected L2 aligned originY ~129.5 px, got {aligned.OriginYPx}");
+        Assert(Math.Abs(aligned.PixelsPerFoot - 16.5) <= 0.1, $"Expected L2 aligned scale ~16.5 px/ft, got {aligned.PixelsPerFoot}");
+        Console.WriteLine($"    [Level 2 Auto-Align] {aligned.Summary}");
+
+        // 3. Backend /auto-align + Think-Before-Execute /plan-before-build gate
+        var envPath = Path.Combine(tmp, "l2.env");
+        await File.WriteAllTextAsync(envPath,
+            $"BEAMFORGE_DATA_DIR={tmp}\nBEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}\nBEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}\nBEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}\nFAMILY_CACHE_DIR={Path.Combine(tmp, "fc")}\nBEAMFORGE_BRIDGE_TOKEN=l2-tok\n");
+        using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("l2-tok")));
+        var memServer = new InMemoryTestServer();
+        await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+        await app.StartAsync();
+        try
+        {
+            using var http = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8788") };
+            var projId = JsonNode.Parse(await (await http.PostAsync("/api/projects", JsonBody(new { name = "Stacked House", revitVersion = 2024 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+            var f1Id = JsonNode.Parse(await (await http.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Level 1", levelElevationFt = 0, floorHeightFt = 10, sortOrder = 1 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+            var f2Id = JsonNode.Parse(await (await http.PostAsync($"/api/projects/{projId}/floors", JsonBody(new { name = "Level 2", levelElevationFt = 10, floorHeightFt = 10, sortOrder = 2 }))).Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+
+            var f1 = ctx.Repo.GetFloor(f1Id)!;
+            var f2 = ctx.Repo.GetFloor(f2Id)!;
+            ctx.Repo.ReplaceFloorElementsFromDraft(projId, f1Id, ExtractionPipeline.MaterializeElements(projId, f1, l1));
+            ctx.Repo.ReplaceFloorElementsFromDraft(projId, f2Id, ExtractionPipeline.MaterializeElements(projId, f2, l2));
+            ctx.Repo.SaveFloorCalibration(new FloorCalibrationRecord
+            {
+                FloorId = f1Id, PixelsPerFoot = 16.5, OriginXPx = 14, OriginYPx = 164,
+                ImageWPx = 709, ImageHPx = 1050, RotationDeg = 0, Source = "test", Confirmed = true, UpdatedAt = "2026-12-20"
+            });
+
+            // Unaligned Level 2 must be blocked by Think-Before-Execute gate!
+            using var reqBlock = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{f2Id}/plan-before-build") { Content = JsonBody(new { }) };
+            reqBlock.Headers.Add("X-Beamforge-Token", "l2-tok");
+            var blockNode = JsonNode.Parse(await (await http.SendAsync(reqBlock)).Content.ReadAsStringAsync())!;
+            Assert(blockNode["readyToExecute"]!.GetValue<bool>() == false, "Unaligned Level 2 must NOT pass Think-Before-Execute");
+
+            // Auto-align Level 2 via backend endpoint
+            using var reqAlign = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{f2Id}/auto-align")
+            {
+                Content = JsonBody(new { referenceImageBfpx = l1Pix, targetImageBfpx = l2Pix })
+            };
+            reqAlign.Headers.Add("X-Beamforge-Token", "l2-tok");
+            var alignResp = await http.SendAsync(reqAlign);
+            alignResp.EnsureSuccessStatusCode();
+
+            // Now Think-Before-Execute must return readyToExecute=true with ordered THINK steps!
+            using var reqOk = new HttpRequestMessage(HttpMethod.Post, $"/api/floors/{f2Id}/plan-before-build") { Content = JsonBody(new { }) };
+            reqOk.Headers.Add("X-Beamforge-Token", "l2-tok");
+            var okNode = JsonNode.Parse(await (await http.SendAsync(reqOk)).Content.ReadAsStringAsync())!;
+            Assert(okNode["readyToExecute"]!.GetValue<bool>() == true, $"Expected readyToExecute=true, got warnings={okNode["warnings"]}");
+            Assert(okNode["thinkingSteps"]!.AsArray().Count >= 5, "Expected >=5 Think-Before-Execute reasoning steps");
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+
+    // 4. Static guard: builder.py & panel_ui.py enforce upper-floor zero footings & Think-Before-Execute gate
+    var builderPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "builder.py"));
+    var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+    Assert(builderPy.Contains("is_upper_floor=False") && builderPy.Contains("is_upper = float(level.Elevation) > 0.1"),
+        "builder.py must exclude footings and keep column bases on upper levels");
+    Assert(panelPy.Contains("plan-before-build") && panelPy.Contains("auto-align") && panelPy.Contains("level-2-plan.expected.json"),
+        "panel_ui.py must wire Think-Before-Execute gate, Auto-Align, and Level 2 fixture");
+}
+
+static Task TestMultiProjectTrainingAndEvalAsync(string root)
+{
+    // 1. Saved context snapshot must exist
+    Assert(File.Exists(Path.Combine(root, "docs", "context", "training-context-2026-12-20.md")),
+        "Missing docs/context/training-context-2026-12-20.md");
+
+    // 2. Multi-project procedural corpus + read-only fixtures (no leakage between train/val projects)
+    var (examples, projCount) = LocalDecisionTrainer.BuildMultiProjectCorpus(root, proceduralProjectCount: 40, seed: 2026);
+    Assert(projCount >= 42, $"Expected >=42 projects (40 procedural + 2 fixtures), got {projCount}");
+    Assert(examples.Count >= 1200, $"Expected >=1200 multi-project training examples, got {examples.Count}");
+
+    var artifact = LocalDecisionTrainer.TrainAndEvaluate(examples);
+    Assert(artifact.Tasks.Count == 5, $"Expected 5 trained binary decision tasks, got {artifact.Tasks.Count}");
+    foreach (var (task, m) in artifact.Tasks)
+    {
+        Assert(m.ValidationMetrics.Count >= 8, $"Task '{task}' validation set too small: {m.ValidationMetrics.Count}");
+        Assert(m.ValidationMetrics.Accuracy >= 0.90,
+            $"Task '{task}' held-out validation accuracy too low: {m.ValidationMetrics.Accuracy:0.000}");
+    }
+
+    // 3. Round-trip save/load & calibrated prediction check (exterior wall vs interior wall)
+    var tmpModel = Path.Combine(Path.GetTempPath(), $"bf_model_{Guid.NewGuid():N}.json");
+    try
+    {
+        LocalDecisionTrainer.SaveModelArtifact(artifact, tmpModel);
+        var loaded = LocalDecisionTrainer.LoadModelArtifact(tmpModel);
+        var (extLabel, extConf, extNeedsSel) = loaded.Predict("is_exterior_wall", [1.0, 1.0, 1.0, 28.0, 1.0]);
+        var (intLabel, intConf, _) = loaded.Predict("is_exterior_wall", [0.5, 0.0, 0.0, 12.0, 0.0]);
+        Assert(extLabel == "yes" && extConf >= 0.85 && !extNeedsSel, $"Expected confident exterior wall prediction, got {extLabel} ({extConf:0.00})");
+        Assert(intLabel == "no" && intConf >= 0.85, $"Expected confident interior wall prediction, got {intLabel} ({intConf:0.00})");
+
+        var (clashLabel, clashConf, _) = loaded.Predict("opening_clashes_column", [3.0, 1.8, -0.3, 10.0, 1.0]);
+        Assert(clashLabel == "yes" && clashConf >= 0.75, $"Expected jamb clash detection, got {clashLabel} ({clashConf:0.00})");
+
+        var (terraceLabel, _, _) = loaded.Predict("keep_slab", [180.0, 1.0, 0.0, 5.0]);
+        Assert(terraceLabel == "no", $"Expected outdoor terrace slab reject, got {terraceLabel}");
+
+        // Ground-floor column gets a footing; identical Level 2 column must NOT get a footing!
+        var (l1Ftg, l1Conf, _) = loaded.Predict("column_has_footing", [15.0, 225.0, 1.0, 2.0, 2.0, 0.0]);
+        var (l2Ftg, l2Conf, _) = loaded.Predict("column_has_footing", [15.0, 225.0, 1.0, 2.0, 2.0, 1.0]);
+        Assert(l1Ftg == "yes" && l1Conf >= 0.85, $"Expected L1 column footing=yes, got {l1Ftg} ({l1Conf:0.00})");
+        Assert(l2Ftg == "no" && l2Conf >= 0.85, $"Expected L2 column footing=no, got {l2Ftg} ({l2Conf:0.00})");
+    }
+    finally
+    {
+        try { File.Delete(tmpModel); } catch { }
+    }
+
+    // 4. Verify expanded archetype builder covers all 8 distinct archetypes cleanly
+    Assert(SyntheticPlanBenchmark.DefaultArchetypes.Count == 8, "Expected 8 project archetypes");
+    Assert(SyntheticPlanBenchmark.DefaultVariants.Count == 4, "Expected 4 rendering style variants");
+    var cleanVar = SyntheticPlanBenchmark.DefaultVariants[0];
+    foreach (var arch in SyntheticPlanBenchmark.DefaultArchetypes)
+    {
+        var p = SyntheticPlanBenchmark.BuildArchetypePlan(arch, cleanVar);
+        Assert(p.Walls.Count >= 5 && p.Columns.Count >= 7 && p.Openings.Count >= 6,
+            $"Archetype '{arch}' must contain walls, columns, and openings");
+    }
+
+    // 5. Verify Test 25 compatibility: default RunSuite returns 4 rect-3room variants, all passing
+    var rectResults = SyntheticPlanBenchmark.RunSuite();
+    Assert(rectResults.Count == 4 && rectResults.All(r => r.Passed),
+        $"Expected all 4 rect-3room style variants to pass, failures: {string.Join("; ", rectResults.Where(r => !r.Passed).SelectMany(r => r.Failures))}");
+
+    return Task.CompletedTask;
 }
 
 static async Task TestSyntheticBenchAndActiveLearningAsync(string root)
 {
     // 1. Synthetic benchmark harness across varied thicknesses, poché gray levels, scales & pixel noise
     var benchResults = SyntheticPlanBenchmark.RunSuite();
-    Assert(benchResults.Count == 3, "Expected 3 synthetic benchmark variants");
+    Assert(benchResults.Count == 4, "Expected 4 synthetic benchmark variants");
     foreach (var r in benchResults)
     {
         Assert(r.Passed, $"Synthetic variant '{r.VariantName}' regressed: {string.Join("; ", r.Failures)}");
