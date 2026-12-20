@@ -36,6 +36,13 @@ if (Test-Path $catSrc) {
     New-Item -ItemType Directory -Force -Path $catDstDir | Out-Null
     Copy-Item -Force $catSrc (Join-Path $catDstDir "sample-family-catalogue.json")
 }
+# Ship portable autonomous guide.md (generalized rules only, zero PDF-specific knowledge)
+$guidesSrc = Join-Path $Root "docs\guides"
+if (Test-Path $guidesSrc) {
+    $guidesDst = Join-Path $OutputDir "app\docs\guides"
+    if (Test-Path $guidesDst) { Remove-Item -Recurse -Force $guidesDst }
+    Copy-Item -Recurse -Force $guidesSrc $guidesDst
+}
 Copy-Item -Force (Join-Path $Root ".env.example") (Join-Path $OutputDir "app\.env.example")
 Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $OutputDir "app\LICENSE")
 

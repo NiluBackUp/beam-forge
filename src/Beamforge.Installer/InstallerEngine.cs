@@ -109,6 +109,7 @@ public sealed class InstallerEngine
             Directory.CreateDirectory(catDstDir);
             File.Copy(catSrc, Path.Combine(catDstDir, "sample-family-catalogue.json"), overwrite: true);
         }
+        CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "docs", "guides"), Path.Combine(opts.InstallDir, "docs", "guides"));
         CopyFileIfPresent(Path.Combine(opts.SourceRoot, ".env.example"), Path.Combine(opts.InstallDir, ".env.example"));
         CopyFileIfPresent(Path.Combine(opts.SourceRoot, "LICENSE"), Path.Combine(opts.InstallDir, "LICENSE"));
 

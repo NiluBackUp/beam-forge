@@ -573,3 +573,11 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   3. `3162b2a` — IronPython 2.7 safe `vg_sync.py` (zero bare `.Name`, `OfCategoryId` for `ElementId`, exact `detail_lines.delete_detail_lines_confirmed(doc, ids, len(ids), True)` signature) + bridge routes in `external_event.py` / `startup.py`.
   4. Slice 4 — Classic legacy light **`VG & Sync`** tab in `panel_ui.py` at module scope (`WrapPanel` imported, late-bound `_log` lambda, zero IPy 2.7 closure bloat), visually verified via `legacy_vg_sync.png`.
 - **Rule added:** Always pass `lambda m: _log(m)` when registering module-scope UI builders before local `_log` is defined, always check `detail_lines` / helper signatures before calling inside a Revit `Transaction`, and always use `OfCategoryId(ElementId)` rather than `OfCategory` for `el.Category.Id`.
+
+## 42. Brand-New-Device Autonomous Guide Pack & Generalized Phase 3 Validator (2026-12-20)
+- **Goal:** Ensure a brand-new PC with zero prior knowledge of any specific PDF/images can run autonomously from shipped generalized rules & learnings alone.
+- **Delivered in 3 small commits:**
+  1. `12c49a9` — Consolidated [docs/guides/guide.md](docs/guides/guide.md), machine-readable [config/phase-rules.json](config/phase-rules.json) (zero PDF names, zero coordinates, zero machine paths), and archived brief pack under `docs/briefs/`.
+  2. `f6b76a6` — `AutonomousGuideLoader.cs` (loads portable guide + rules, builds compact `<1K char` prompt digest, runs generalized Phase 3 validator checking upper-floor footings, `W2 < W1` thickness hierarchy, `< 0.90 ft` opening jamb clearance, and unsunken wet-area slabs, plus explicit `ComputeExplicitCalibration`) + `Test 47`.
+  3. Wired `Guides` into `BeamforgeAppContext`, exposed `/api/guides/summary`, `/api/guides/digest`, `/api/guides/calibration-formula`, `/api/floors/{floorId}/phase-validate`, and shipped `docs/guides/` inside both `build-release.ps1` and `InstallerEngine.cs` (`config/` is already shipped in full).
+- **Rule added:** Keep shipped AI guides strictly generalized (never embed specific PDF filenames, sample coordinates, or personal paths), enforce a test asserting zero leakage, and run `RunPhaseValidationGate` against synthetic unseen floor plans.

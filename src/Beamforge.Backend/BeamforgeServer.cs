@@ -34,6 +34,7 @@ public sealed class BeamforgeAppContext : IDisposable
     public AiOrchestratorTeam Orchestrator { get; }
     public SelfLearningStore Learning { get; }
     public AutoRunOrchestrator AutoRun { get; }
+    public AutonomousGuideLoader Guides { get; }
     public ExtractionPipeline Pipeline { get; }
     public ProgressTracker Progress { get; }
     public IReadOnlyList<string> AppliedMigrations { get; }
@@ -64,6 +65,7 @@ public sealed class BeamforgeAppContext : IDisposable
         Orchestrator = new AiOrchestratorTeam(Env);
         Learning = new SelfLearningStore(Db, Env.DataDir);
         AutoRun = new AutoRunOrchestrator(Db, Learning);
+        Guides = new AutonomousGuideLoader(Env.RootDirectory);
         Pipeline = new ExtractionPipeline(Env, Repo, Parameters, Gemini);
         Progress = new ProgressTracker();
     }
@@ -2000,6 +2002,35 @@ public static class BeamforgeServer
                 AppliedToRevit = appliedRevit,
                 Error = revitErr
             });
+        });
+
+        // --- Brand-New-Device Portable Guides & Generalized Phase 3 Validator ---
+        api.MapGet("/guides/summary", (BeamforgeAppContext ctx) => Results.Ok(ctx.Guides.Summary));
+
+        api.MapGet("/guides/digest", (BeamforgeAppContext ctx) => Results.Ok(new
+        {
+            loaded = ctx.Guides.Summary.Loaded,
+            schemaVersion = ctx.Guides.Summary.SchemaVersion,
+            digest = ctx.Guides.BuildPromptDigest()
+        }));
+
+        api.MapGet("/guides/calibration-formula", (double? measuredPx, double? knownFeet) =>
+        {
+            if (!measuredPx.HasValue || !knownFeet.HasValue)
+                return Results.Ok(new { calibrated = false, formula = "pixelsPerFoot = measuredPx / knownFeet", note = "Supply explicit measuredPx and knownFeet; Beamforge never invents silent scale defaults." });
+            var (ok, ppf, err) = AutonomousGuideLoader.ComputeExplicitCalibration(measuredPx.Value, knownFeet.Value);
+            return ok
+                ? Results.Ok(new { calibrated = true, measuredPx, knownFeet, pixelsPerFoot = ppf })
+                : Results.BadRequest(new { calibrated = false, error = err });
+        });
+
+        api.MapPost("/floors/{floorId}/phase-validate", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { error = "Floor not found." });
+            var elems = ctx.Repo.ListElementsForFloor(floorId);
+            var report = ctx.Guides.RunPhaseValidationGate(floor, elems);
+            return Results.Ok(report);
         });
 
         api.MapPost("/autorun/runs/{runId}/cancel", (string runId, BeamforgeAppContext ctx) =>
