@@ -549,19 +549,19 @@ def show_panel(doc=None, floor_id=None, run_id=None):
     hdr.Children.Add(left_hdr)
     root.Children.Add(hdr)
 
-    # Compact 5-Agent Team Status Row (Gemini, Z.ai, Groq, OpenRouter, Laya — PASS / OFFLINE / DISABLED)
+    # Compact AI Team Status Row (Gemini, Groq, Z.ai, OpenRouter, Cloudflare, SambaNova, Laya — real health)
     team_row = StackPanel()
     team_row.Orientation = Orientation.Horizontal
     team_row.Margin = Thickness(0, 0, 0, 6)
     team_title = TextBlock()
-    team_title.Text = "5-Agent Team:"
+    team_title.Text = "AI Team:"
     team_title.FontSize = 11.0
     team_title.FontWeight = FontWeights.SemiBold
     team_title.VerticalAlignment = VerticalAlignment.Center
     team_title.Margin = Thickness(0, 0, 6, 0)
     team_row.Children.Add(team_title)
     agent_chips = {}
-    for ag_key, ag_label in (("gemini", "Gemini"), ("zai", "Z.ai"), ("groq", "Groq"), ("openrouter", "OpenRouter"), ("laya", "Laya")):
+    for ag_key, ag_label in (("gemini", "Gemini"), ("groq", "Groq"), ("zai", "Z.ai"), ("openrouter", "OpenRouter"), ("cloudflare", "Cloudflare"), ("sambanova", "SambaNova"), ("laya", "Laya")):
         cb = Border()
         cb.CornerRadius = CornerRadius(3)
         cb.BorderThickness = Thickness(1)
@@ -1084,7 +1084,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             info = _backend_request(env, "GET", "/api/ai/providers", timeout_sec=4)
             by_name = dict((p.get("name", "").lower(), p) for p in (info.get("providers") or []))
             blocked = set(x.lower() for x in (info.get("blockedProviders") or []))
-            for ag_key in ("gemini", "zai", "groq", "openrouter"):
+            for ag_key in ("gemini", "groq", "zai", "openrouter", "cloudflare", "sambanova"):
                 p = by_name.get(ag_key)
                 if ag_key in blocked:
                     _set_agent_chip(ag_key, "DISABLED")
@@ -1111,7 +1111,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
             except Exception:
                 _set_agent_chip("laya", "OFFLINE")
         except Exception:
-            for ag_key in ("gemini", "zai", "groq", "openrouter", "laya"):
+            for ag_key in ("gemini", "groq", "zai", "openrouter", "cloudflare", "sambanova", "laya"):
                 _set_agent_chip(ag_key, "OFFLINE")
 
     def _check_health_and_load():
@@ -1133,7 +1133,7 @@ def show_panel(doc=None, floor_id=None, run_id=None):
         except Exception as ex:
             health_lbl.Text = "Backend OFFLINE"
             health_lbl.Foreground = Brushes.Firebrick
-            for ag_key in ("gemini", "zai", "groq", "openrouter", "laya"):
+            for ag_key in ("gemini", "groq", "zai", "openrouter", "cloudflare", "sambanova", "laya"):
                 _set_agent_chip(ag_key, "OFFLINE")
             _log("Backend offline (" + str(ex) + "). Click 'Start Backend'.")
 

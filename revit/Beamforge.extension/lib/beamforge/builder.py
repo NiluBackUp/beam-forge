@@ -2714,17 +2714,24 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
             return None
         beam_inst = doc.Create.NewFamilyInstance(Line.CreateBound(p1, p2), sym, beam_level, StructuralType.Beam)
         beam_drop = -round(slab_thk_ft, 4)
-        for bip_off in (
+        # Apply beam drop via Z_OFFSET_VALUE ONLY (keep Start/End Level Offsets = 0.0!).
+        # Setting both END0/END1 AND Z_OFFSET_VALUE double-drops beams by -2*slab_thk_ft, leaving a 5" daylight gap!
+        for bip_zero in (
             BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION,
             BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION,
-            BuiltInParameter.Z_OFFSET_VALUE,
         ):
             try:
-                pz = beam_inst.get_Parameter(bip_off)
-                if pz is not None and not pz.IsReadOnly:
-                    pz.Set(beam_drop)
+                pz0 = beam_inst.get_Parameter(bip_zero)
+                if pz0 is not None and not pz0.IsReadOnly:
+                    pz0.Set(0.0)
             except Exception:
                 pass
+        try:
+            pz_off = beam_inst.get_Parameter(BuiltInParameter.Z_OFFSET_VALUE)
+            if pz_off is not None and not pz_off.IsReadOnly:
+                pz_off.Set(beam_drop)
+        except Exception:
+            pass
         return beam_inst
 
     if cat == "footing":
