@@ -28,6 +28,8 @@ public sealed class BeamforgeAppContext : IDisposable
     public UpdateChecker Updates { get; }
     public RevitBridgeClient Bridge { get; }
     public IGeminiClient Gemini { get; }
+    public bool HasInjectedSingleClient { get; }
+    public AiOrchestratorTeam Orchestrator { get; }
     public ExtractionPipeline Pipeline { get; }
     public ProgressTracker Progress { get; }
     public IReadOnlyList<string> AppliedMigrations { get; }
@@ -52,7 +54,9 @@ public sealed class BeamforgeAppContext : IDisposable
         Families = new FamilyManifestService(Env);
         Updates = new UpdateChecker(Env);
         Bridge = new RevitBridgeClient(Env, bridgeHttpClient);
+        HasInjectedSingleClient = geminiClient is not null;
         Gemini = geminiClient ?? AiProviderFactory.Create(Env);
+        Orchestrator = new AiOrchestratorTeam(Env);
         Pipeline = new ExtractionPipeline(Env, Repo, Parameters, Gemini);
         Progress = new ProgressTracker();
     }
@@ -509,7 +513,103 @@ public static class BeamforgeServer
 
             try
             {
-                ctx.Progress.Advance(floor.Id, "Running Gemini 3-Pass AI Extraction & Verification...", 45);
+                // LIVE PRODUCTION PATH: Route raster extraction through Deterministic CV + Online 5-Agent Orchestrator Team!
+                // (Only unit tests that explicitly inject a single MockGeminiClient bypass this to test legacy 3-pass spies.)
+                if (!ctx.HasInjectedSingleClient && !plan.MimeType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cal = ctx.Repo.GetFloorCalibration(floor.Id);
+                    if (cal is null || cal.PixelsPerFoot <= 0)
+                    {
+                        var errCal = "Calibration required before 5-agent extraction: set Origin & Pixels/ft in Step 2 first.";
+                        ctx.Progress.Complete(floor.Id, errCal, "failed-with-reason");
+                        return Results.UnprocessableEntity(new { error = errCal });
+                    }
+
+                    ctx.Progress.Advance(floor.Id, "Running deterministic CV (locked IDs) & OCR...", 25);
+                    var scriptPath = Path.Combine(ctx.Env.RootDirectory, "scripts", "plan_pixels_ocr.ps1");
+                    if (!File.Exists(scriptPath))
+                        throw new FileNotFoundException("Missing scripts/plan_pixels_ocr.ps1 required for deterministic CV.");
+
+                    var tmpDir = Path.Combine(ctx.Env.DataDir, "tmp-cv", Guid.NewGuid().ToString("N")[..8]);
+                    Directory.CreateDirectory(tmpDir);
+                    CandidatePlanGeometry cv;
+                    try
+                    {
+                        var outPix = Path.Combine(tmpDir, "plan.bfpx");
+                        var outOcr = Path.Combine(tmpDir, "ocr.json");
+                        var psi = new System.Diagnostics.ProcessStartInfo("powershell",
+                            $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -ImagePath \"{fullPath}\" -OutPixels \"{outPix}\" -OutOcrJson \"{outOcr}\"")
+                        { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+                        using var proc = System.Diagnostics.Process.Start(psi)
+                            ?? throw new InvalidOperationException("Failed to launch plan_pixels_ocr.ps1");
+                        proc.WaitForExit(30000);
+                        if (proc.ExitCode != 0)
+                            throw new InvalidOperationException($"plan_pixels_ocr.ps1 failed ({proc.ExitCode}): {proc.StandardError.ReadToEnd()}");
+
+                        var rgb = RgbImage.LoadBfpx(outPix);
+                        var tf = new PlanTransform(cal.PixelsPerFoot, new Point2D(cal.OriginXPx, cal.OriginYPx), new ImageBoundsPx(rgb.Width, rgb.Height));
+                        var ocrTokens = new List<OcrToken>();
+                        if (File.Exists(outOcr))
+                        {
+                            try
+                            {
+                                var ocrArr = JsonNode.Parse(await File.ReadAllTextAsync(outOcr, ct)) as JsonArray;
+                                if (ocrArr is not null)
+                                {
+                                    foreach (var item in ocrArr.OfType<JsonObject>())
+                                    {
+                                        var txt = item["text"]?.GetValue<string>() ?? "";
+                                        var cx = item["x"]?.GetValue<double>() ?? 0.0;
+                                        var cy = item["y"]?.GetValue<double>() ?? 0.0;
+                                        if (!string.IsNullOrWhiteSpace(txt))
+                                            ocrTokens.Add(new OcrToken(txt, txt, "room_label", tf.ImageToWorld(cx, cy), new PixelBounds((int)cx, (int)cy, 1, 1), 0.85));
+                                    }
+                                }
+                            }
+                            catch { /* non-fatal OCR parse */ }
+                        }
+                        cv = DeterministicPlanDetector.Detect(rgb, tf, floor.Name, ocrTokens);
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(tmpDir, true); } catch { }
+                    }
+
+                    ctx.Progress.Advance(floor.Id, "Running 5-agent team (Gemini + Z.ai + Groq -> OpenRouter sub -> Laya tie-only)...", 55);
+                    var defaults = ctx.Parameters.ResolveForFloor(ctx.Repo, project, floor);
+                    var voteReport = await ctx.Orchestrator.ClassifyWithTeamAsync(fileBytes, plan.MimeType, cv, floor.Name, defaults, ct);
+
+                    var merged = AiOrchestratorTeam.ApplyTeamReportToLockedGeometry(cv, voteReport, floor.FloorHeightFt);
+                    StructuralLayoutRules.ApplyWallIntersectionColumns(merged, floor.FloorHeightFt, defaults);
+                    var slabThickIn = defaults["structure"]?["slabThicknessIn"]?.GetValue<double>() ?? 5.0;
+                    var issues = GeometryValidator.Validate(merged, floor.FloorHeightFt, slabThickIn);
+                    var overallConf = Math.Round(Math.Clamp(voteReport.AgreementRate > 0 ? voteReport.AgreementRate : 0.75, 0.1, 0.99), 3);
+
+                    ctx.Repo.SaveExtraction(plan.Id, 1, $"orchestrator-{voteReport.OrchestratorMode}",
+                        JsonSerializer.Serialize(new { extraction = merged, voteReport }, JsonDefaults.Options),
+                        overallConf, voteReport.CanAutoApprove ? "ready_for_approval" : "needs_selector");
+
+                    var materialized = ExtractionPipeline.MaterializeElements(project.Id, floor, merged);
+                    ctx.Repo.ReplaceFloorElementsFromDraft(project.Id, floor.Id, materialized);
+
+                    var bundleOrch = new VerificationBundle(
+                        merged, merged, [], issues, overallConf, issues.Any(i => i.Severity == "error"));
+
+                    ctx.Progress.Complete(floor.Id,
+                        $"5-agent team complete ({merged.Walls.Count} walls, {merged.Columns.Count} cols, {merged.Openings.Count} openings, agreement={voteReport.AgreementRate:P0}, selectors={voteReport.SelectorItems.Count}, cacheHit={voteReport.CacheHit}).",
+                        (bundleOrch.HasBlockingErrors || voteReport.SelectorItems.Count > 0) ? "warnings" : "ready");
+                    var orchElements = ctx.Repo.ListElementsForFloor(floor.Id);
+                    return Results.Ok(new
+                    {
+                        verification = bundleOrch,
+                        elements = orchElements,
+                        fromCache = voteReport.CacheHit,
+                        orchestrator = voteReport,
+                        voteReportPath = voteReport.ReportPath
+                    });
+                }
+
+                ctx.Progress.Advance(floor.Id, "Running 3-Pass AI Extraction & Verification (single-client mode)...", 45);
                 var bundle = await ctx.Pipeline.RunThreePassVerificationAsync(plan, fileBytes, floor, project, ct);
                 ctx.Progress.Complete(floor.Id, $"3-pass verification complete ({bundle.Extraction.Walls.Count} walls, {bundle.Extraction.Columns.Count} columns, {bundle.Extraction.Openings.Count} openings).", bundle.HasBlockingErrors ? "warnings" : "ready");
                 var elements = ctx.Repo.ListElementsForFloor(floor.Id);
@@ -1060,34 +1160,138 @@ public static class BeamforgeServer
             return Results.Ok(result);
         });
 
-        // Read-only provider matrix (boolean configuration status ONLY — never returns API keys)
+        // Read-only provider matrix (boolean configuration status & capabilities ONLY — never returns API keys)
         api.MapGet("/ai/providers", (BeamforgeAppContext ctx) =>
         {
-            string[] names = ["gemini", "groq", "openrouter", "zai", "ollama", "muse"];
-            var list = names.Select(n => new
+            string[] names = ["gemini", "zai", "groq", "openrouter", "cloudflare", "sambanova", "ollama", "muse"];
+            var list = names.Select(n =>
             {
-                name = n,
-                configured = AiProviderFactory.IsProviderConfigured(n, ctx.Env),
-                dormant = n == "muse" && ctx.Env.AiProvider != "muse",
-                model = n switch
+                var caps = ProviderCapabilityRegistry.Get(n, ctx.Env);
+                var used = ctx.Orchestrator.Usage.GetUsedToday(n);
+                return new
                 {
-                    "gemini" => ctx.Env.GeminiModel,
-                    "groq" => ctx.Env.GroqModel,
-                    "openrouter" => ctx.Env.OpenRouterModel,
-                    "zai" => ctx.Env.ZaiModel,
-                    "ollama" => ctx.Env.OllamaModel,
-                    "muse" => ctx.Env.MuseModel,
-                    _ => ""
-                }
+                    name = n,
+                    role = caps.Role,
+                    configured = AiProviderFactory.IsProviderConfigured(n, ctx.Env),
+                    dormant = n == "muse" && ctx.Env.AiProvider != "muse",
+                    vision = caps.Vision,
+                    strictJsonSchema = caps.StrictJsonSchema,
+                    maxConcurrent = caps.MaxConcurrent,
+                    dailyBudget = caps.ApproxDailyRequests == int.MaxValue ? -1 : caps.ApproxDailyRequests,
+                    usedToday = used,
+                    remainingToday = caps.ApproxDailyRequests == int.MaxValue ? -1 : Math.Max(0, caps.ApproxDailyRequests - used),
+                    privacyLabel = caps.PrivacyLabel,
+                    freeTierVerified = caps.FreeTierVerified,
+                    model = n switch
+                    {
+                        "gemini" => ctx.Env.GeminiModel,
+                        "zai" => ctx.Env.ZaiModel,
+                        "groq" => ctx.Env.GroqModel,
+                        "openrouter" => ctx.Env.OpenRouterModel,
+                        "cloudflare" => ctx.Env.CloudflareModel,
+                        "sambanova" => ctx.Env.SambaNovaModel,
+                        "ollama" => ctx.Env.OllamaModel,
+                        "muse" => ctx.Env.MuseModel,
+                        _ => ""
+                    }
+                };
             }).ToList();
             return Results.Ok(new
             {
                 activeProvider = ctx.Env.AiProvider,
+                secondOpinion = ctx.Env.AiSecondOpinion,
+                orchestratorMode = ctx.Env.AiOrchestratorMode,
+                voteProviders = ctx.Env.AiVoteProviders,
+                substituteChain = ctx.Env.AiSubstituteChain,
                 fallbackChain = ctx.Env.AiFallbackChain,
+                layaOnlyOnTie = ctx.Env.LayaOnlyOnTie,
                 layaBaseUrl = ctx.Env.LayaBaseUrl,
                 layaThreshold = ctx.Env.LayaProbabilityThreshold,
+                blockedProviders = ProviderCapabilityRegistry.BlockedProviders.Keys.ToList(),
                 providers = list
             });
+        });
+
+        // Read-only daily free-tier usage/budget summary (no secrets, accurate UTC reset)
+        api.MapGet("/ai/usage", (BeamforgeAppContext ctx) =>
+        {
+            var snap = ctx.Orchestrator.Usage.SnapshotToday().Select(e =>
+            {
+                var budget = ctx.Env.GetDailyBudget(e.Provider);
+                var avgMs = e.Requests > 0 ? Math.Round(e.TotalLatencyMs / (double)e.Requests, 1) : 0.0;
+                return new
+                {
+                    e.Provider,
+                    e.DateUtc,
+                    e.Requests,
+                    e.Successes,
+                    e.RateLimited429,
+                    e.SchemaVoids,
+                    e.Errors,
+                    e.TotalLatencyMs,
+                    avgLatencyMs = avgMs,
+                    dailyBudget = budget == int.MaxValue ? -1 : budget,
+                    remainingToday = budget == int.MaxValue ? -1 : Math.Max(0, budget - e.Requests)
+                };
+            }).ToList();
+            return Results.Ok(new { dateUtc = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd"), usage = snap });
+        });
+
+        // Read-only list of saved per-run vote report JSON files
+        api.MapGet("/ai/vote-reports", (BeamforgeAppContext ctx) =>
+        {
+            var files = AiOrchestratorTeam.ListLatestVoteReports(ctx.Env.DataDir, 20);
+            return Results.Ok(new { count = files.Count, reports = files });
+        });
+
+        // Dry-run orchestrator roster & privacy inspection (zero API calls spent)
+        api.MapPost("/ai/orchestrate/plan", (BeamforgeAppContext ctx) =>
+            Results.Ok(ctx.Orchestrator.BuildPlanSummary()));
+
+        // Project-agnostic reusable grid & level guideline templates (rules ONLY — no project coordinates)
+        api.MapGet("/guidelines/template", (BeamforgeAppContext ctx) =>
+        {
+            var gDir = Path.Combine(ctx.Env.RootDirectory, "docs", "guidelines");
+            var gridsPath = Path.Combine(gDir, "grids-guideline-template.csv");
+            var levelsPath = Path.Combine(gDir, "levels-guideline-template.csv");
+            var rulesPath = Path.Combine(gDir, "grid-and-level-rules.md");
+            return Results.Ok(new
+            {
+                rulesOnly = true,
+                gridsTemplateCsv = File.Exists(gridsPath) ? File.ReadAllText(gridsPath) : "",
+                levelsTemplateCsv = File.Exists(levelsPath) ? File.ReadAllText(levelsPath) : "",
+                rulesMarkdown = File.Exists(rulesPath) ? File.ReadAllText(rulesPath) : ""
+            });
+        });
+
+        // Export project grids & level elevations spreadsheet (CSV) + reusable guidelines markdown
+        api.MapGet("/projects/{projectId}/grids-levels/export", (string projectId, BeamforgeAppContext ctx) =>
+        {
+            var project = ctx.Repo.GetProject(projectId);
+            if (project is null) return Results.NotFound(new { error = "Project not found." });
+            var floors = ctx.Repo.ListFloors(projectId).OrderBy(f => f.LevelElevationFt).ThenBy(f => f.SortOrder).ToList();
+            var grids = new List<GridLine>();
+            var firstFloor = floors.FirstOrDefault();
+            if (firstFloor is not null)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var el in ctx.Repo.ListElementsForFloor(firstFloor.Id).Where(e => e.Category == "column"))
+                {
+                    if (JsonNode.Parse(string.IsNullOrWhiteSpace(el.GeometryJson) ? "{}" : el.GeometryJson) is JsonObject geo &&
+                        geo["centerFt"] is JsonObject co)
+                    {
+                        var gx = Math.Round(co["x"]?.GetValue<double>() ?? 0.0, 2);
+                        var gy = Math.Round(co["y"]?.GetValue<double>() ?? 0.0, 2);
+                        if (seen.Add($"X:{gx:0.0}"))
+                            grids.Add(new GridLine($"GRD-X-{grids.Count + 1}", $"X{grids.Count(g => g.Axis == "X") + 1}", "X", gx, 1.0, "Column-hosting axis"));
+                        if (seen.Add($"Y:{gy:0.0}"))
+                            grids.Add(new GridLine($"GRD-Y-{grids.Count + 1}", $"Y{grids.Count(g => g.Axis == "Y") + 1}", "Y", gy, 1.0, "Column-hosting axis"));
+                    }
+                }
+            }
+            var bundle = GridLevelGuidelineExporter.BuildProjectExport(project.Name, grids, floors);
+            bundle = GridLevelGuidelineExporter.WriteExportFiles(bundle, ctx.Env.DataDir);
+            return Results.Ok(bundle);
         });
 
         // Token-protected selector answer export (feeds active-learning -> approved-decisions.jsonl)
