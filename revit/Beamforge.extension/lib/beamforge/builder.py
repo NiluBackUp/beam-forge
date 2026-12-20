@@ -715,6 +715,58 @@ def detect_room_blockages(walls, openings, rooms=None):
     return flagged
 
 
+def normalize_element_record(el):
+    """Normalize ANY backend element shape (raw ElementRecord with geometryJson/parametersJson
+    strings, wrapped {element, resolvedParameters}, or already-parsed fixture dict) into the
+    canonical dict with parsed geometry{} and parameters{} dicts."""
+    import json as _json
+    if not isinstance(el, dict):
+        return el
+    src = el.get("element") if isinstance(el.get("element"), dict) else el
+    out = dict(src)
+    try:
+        _str_types = (basestring,)
+    except NameError:
+        _str_types = (str,)
+    geom = out.get("geometry")
+    if not isinstance(geom, dict):
+        raw_g = out.get("geometryJson")
+        if isinstance(raw_g, _str_types):
+            try:
+                geom = _json.loads(raw_g) if raw_g else {}
+            except Exception:
+                geom = {}
+        elif isinstance(raw_g, dict):
+            geom = raw_g
+        else:
+            geom = {}
+    out["geometry"] = geom if isinstance(geom, dict) else {}
+
+    parms = out.get("parameters")
+    if not isinstance(parms, dict):
+        raw_p = out.get("parametersJson")
+        if isinstance(raw_p, _str_types):
+            try:
+                parms = _json.loads(raw_p) if raw_p else {}
+            except Exception:
+                parms = {}
+        elif isinstance(raw_p, dict):
+            parms = raw_p
+        else:
+            parms = {}
+    if isinstance(el.get("resolvedParameters"), dict) and el.get("resolvedParameters"):
+        merged_p = dict(parms)
+        for rk, rv in el["resolvedParameters"].items():
+            if rk not in merged_p or merged_p[rk] is None:
+                merged_p[rk] = rv
+        parms = merged_p
+    out["parameters"] = parms if isinstance(parms, dict) else {}
+
+    if out.get("confidence") is None and out["parameters"].get("confidence") is not None:
+        out["confidence"] = out["parameters"]["confidence"]
+    return out
+
+
 def _col_is_near_exterior_wall_corner(col_xy, walls, tol_ft=1.25):
     """Return True if col_xy sits near >= 2 non-parallel exterior walls (a stepped corner/bump-out)."""
     hits_h = 0
@@ -742,9 +794,21 @@ def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None, walls=None):
     """Collapse overlapping/adjacent columns within min_dist_ft, ALWAYS keeping the exterior one
     (farthest from building centroid) and returning dropped column IDs so orphan footings are dropped too.
     B1 corner protection: stepped exterior bump-out corner pairs (>= 0.90 ft apart) are BOTH preserved."""
-    cols = list(columns or [])
+    cols = [normalize_element_record(c) for c in (columns or [])]
     if not cols:
         return [], 0, set()
+    valid_cols = []
+    missing_coord_cols = []
+    for col in cols:
+        cc = (col.get("geometry") or col).get("centerFt")
+        if isinstance(cc, dict) and (cc.get("x") is not None) and (cc.get("y") is not None):
+            valid_cols.append(col)
+        else:
+            missing_coord_cols.append(col)
+    if not valid_cols:
+        # Never collapse columns with missing/unparsed centerFt onto (0,0)!
+        return cols, 0, set()
+    cols = valid_cols
     if centroid_xy is None:
         xs = [float(((c.get("geometry") or c).get("centerFt") or {}).get("x", 0.0)) for c in cols]
         ys = [float(((c.get("geometry") or c).get("centerFt") or {}).get("y", 0.0)) for c in cols]
@@ -781,6 +845,7 @@ def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None, walls=None):
                 dropped_ids.add(cid)
         else:
             kept.append(col)
+    kept.extend(missing_coord_cols)
     return kept, len(dropped_ids), dropped_ids
 
 
@@ -1359,7 +1424,7 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
     8. Match EVERY beam width to its supporting column width & snap intersecting beam ends inside footprint
     9. Detect potential blocking/duplicate walls (returned separately for user confirmation)
     """
-    raw = list(elements or [])
+    raw = [normalize_element_record(e) for e in (elements or [])]
     id_prefix = floor_prefix if floor_prefix is not None else _derive_floor_id_prefix(raw)
     raw_footprint_poly = build_exterior_footprint_polygon(raw)
     raw_centroid = footprint_centroid(raw)
@@ -2008,7 +2073,8 @@ def normalize_to_builder_json(elements, floor_name="Ground Floor", level_elev_ft
 def find_ambiguities(elements, min_confidence=0.80):
     """Flag low-confidence or missing thickness/offset/level parameters BEFORE modifying the Revit doc."""
     issues = []
-    for el in (elements or []):
+    for raw_el in (elements or []):
+        el = normalize_element_record(raw_el)
         eid = el.get("id") or el.get("sourceId") or ""
         cat = (el.get("category") or "").lower()
         parms = el.get("parameters") or el.get("parametersFt") or {}

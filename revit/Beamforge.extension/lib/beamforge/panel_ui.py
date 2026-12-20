@@ -1278,7 +1278,8 @@ def show_panel(doc=None, floor_id=None, run_id=None):
                     os.path.basename(dlg.FileName), iw, ih))
                 _set_progress(35, "Phase 1/6 — Running CV + AI extraction...", active_phase=0, status="running")
                 res = _backend_request(env, "POST", "/api/plans/{0}/extract".format(state["planId"]), {}, timeout_sec=180)
-                state["elements"] = res.get("elements") or []
+                raw_els = res.get("elements") or []
+                state["elements"] = [builder.normalize_element_record(e) for e in raw_els]
                 _log("Step 1 complete: extracted {0} elements.".format(len(state["elements"])))
                 # On upper floors, automatically attempt origin alignment to Level 1 immediately
                 if float(state.get("levelElevationFt") or 0.0) > 0.1 or ("2" in str(state.get("floorName") or "")):
