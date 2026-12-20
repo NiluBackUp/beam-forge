@@ -715,9 +715,33 @@ def detect_room_blockages(walls, openings, rooms=None):
     return flagged
 
 
-def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None):
+def _col_is_near_exterior_wall_corner(col_xy, walls, tol_ft=1.25):
+    """Return True if col_xy sits near >= 2 non-parallel exterior walls (a stepped corner/bump-out)."""
+    hits_h = 0
+    hits_v = 0
+    cx, cy = float(col_xy[0]), float(col_xy[1])
+    for w in (walls or []):
+        wg = w.get("geometry") or w
+        if (wg.get("kind") or "").lower() != "external":
+            continue
+        p1, p2 = _seg_pts(wg)
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-6:
+            continue
+        u = max(0.0, min(1.0, ((cx - p1[0]) * dx + (cy - p1[1]) * dy) / l2))
+        if math.hypot(cx - (p1[0] + u * dx), cy - (p1[1] + u * dy)) <= tol_ft:
+            if abs(dy) <= abs(dx):
+                hits_h += 1
+            else:
+                hits_v += 1
+    return hits_h >= 1 and hits_v >= 1
+
+
+def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None, walls=None):
     """Collapse overlapping/adjacent columns within min_dist_ft, ALWAYS keeping the exterior one
-    (farthest from building centroid) and returning dropped column IDs so orphan footings are dropped too."""
+    (farthest from building centroid) and returning dropped column IDs so orphan footings are dropped too.
+    B1 corner protection: stepped exterior bump-out corner pairs (>= 0.90 ft apart) are BOTH preserved."""
     cols = list(columns or [])
     if not cols:
         return [], 0, set()
@@ -738,10 +762,17 @@ def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None):
     for col in ordered:
         c = (col.get("geometry") or col).get("centerFt") or {}
         cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        col_corner = _col_is_near_exterior_wall_corner((cx, cy), walls) if walls else False
         dup = False
         for k in kept:
             kc = (k.get("geometry") or k).get("centerFt") or {}
-            if math.hypot(float(kc.get("x", 0.0)) - cx, float(kc.get("y", 0.0)) - cy) < float(min_dist_ft):
+            kx, ky = float(kc.get("x", 0.0)), float(kc.get("y", 0.0))
+            d = math.hypot(kx - cx, ky - cy)
+            if d < float(min_dist_ft):
+                k_corner = _col_is_near_exterior_wall_corner((kx, ky), walls) if walls else False
+                if col_corner and k_corner and d >= 0.90:
+                    # B1: protect stepped exterior bump-out corner pair (e.g. 1.33 ft step)
+                    continue
                 dup = True
                 break
         if dup:
@@ -751,6 +782,137 @@ def deduplicate_columns(columns, min_dist_ft=2.0, centroid_xy=None):
         else:
             kept.append(col)
     return kept, len(dropped_ids), dropped_ids
+
+
+def filter_stray_exterior_columns(columns, walls, footprint_poly, tol_ft=1.25):
+    """Drop isolated stray columns (e.g. unattached Grid F terrace posts) that sit OUTSIDE
+    the exterior wall footprint with NO wall touching them, returning (kept, dropped_ids)."""
+    if not footprint_poly or len(footprint_poly) < 3 or not walls:
+        return list(columns or []), set()
+    kept = []
+    dropped = set()
+    for col in (columns or []):
+        c = (col.get("geometry") or col).get("centerFt") or {}
+        cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        inside_or_on = _point_inside_or_on_footprint((cx, cy), footprint_poly, 0.75)
+        touches_wall = False
+        for w in walls:
+            wg = w.get("geometry") or w
+            p1, p2 = _seg_pts(wg)
+            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+            l2 = dx * dx + dy * dy
+            if l2 < 1e-6:
+                continue
+            u = max(0.0, min(1.0, ((cx - p1[0]) * dx + (cy - p1[1]) * dy) / l2))
+            if math.hypot(cx - (p1[0] + u * dx), cy - (p1[1] + u * dy)) <= tol_ft:
+                touches_wall = True
+                break
+        if (not inside_or_on) and (not touches_wall):
+            cid = col.get("id") or col.get("bfId")
+            if cid:
+                dropped.add(cid)
+            continue
+        kept.append(col)
+    return kept, dropped
+
+
+def find_disconnected_elements(elements, tol_ft=1.5):
+    """Audit live/prepared elements for zero disconnected structural columns or beams."""
+    cols = [e for e in (elements or []) if (e.get("category") or "").lower() == "column"]
+    walls = [e for e in (elements or []) if (e.get("category") or "").lower() == "wall"]
+    beams = [e for e in (elements or []) if (e.get("category") or "").lower() == "beam"]
+
+    def _pt_dist_seg(px, py, p1, p2):
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-6:
+            return math.hypot(px - p1[0], py - p1[1])
+        u = max(0.0, min(1.0, ((px - p1[0]) * dx + (py - p1[1]) * dy) / l2))
+        return math.hypot(px - (p1[0] + u * dx), py - (p1[1] + u * dy))
+
+    disconnected = []
+    for c in cols:
+        cc = (c.get("geometry") or {}).get("centerFt") or {}
+        if not cc:
+            continue
+        cx, cy = float(cc.get("x", 0.0)), float(cc.get("y", 0.0))
+        attached = False
+        for seg_el in (walls + beams):
+            p1, p2 = _seg_pts(seg_el.get("geometry") or {})
+            if _pt_dist_seg(cx, cy, p1, p2) <= tol_ft:
+                attached = True
+                break
+        if not attached:
+            disconnected.append({"id": c.get("id"), "category": "column", "reason": "Isolated column with no attached wall or beam."})
+
+    for b in beams:
+        p1, p2 = _seg_pts(b.get("geometry") or {})
+        supported = False
+        for c in cols:
+            cc = (c.get("geometry") or {}).get("centerFt") or {}
+            if not cc:
+                continue
+            if _pt_dist_seg(float(cc.get("x", 0.0)), float(cc.get("y", 0.0)), p1, p2) <= tol_ft:
+                supported = True
+                break
+        if not supported:
+            if _beam_has_wall_underneath(b, walls, tol_ft=tol_ft):
+                supported = True
+        if not supported:
+            for w in walls:
+                wp1, wp2 = _seg_pts(w.get("geometry") or {})
+                for px, py in (p1, p2, (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]))):
+                    if _pt_dist_seg(px, py, wp1, wp2) <= tol_ft:
+                        supported = True
+                        break
+                if supported:
+                    break
+        if not supported:
+            disconnected.append({"id": b.get("id"), "category": "beam", "reason": "Unsupported beam with no column or wall contact."})
+    return disconnected
+
+
+def build_closed_slab_polygon(footprint_poly, ext_wall_thk_in=15.0):
+    """Expand a rectilinear exterior wall centerline polygon outward by half wall thickness
+    so floor slabs close flush to the exterior beam/wall face (zero daylight slit between storeys)."""
+    if not footprint_poly or len(footprint_poly) < 3:
+        return list(footprint_poly or [])
+    off = max(0.0, float(ext_wall_thk_in or 0.0) / 24.0)
+    if off < 1e-4:
+        return list(footprint_poly)
+    n = len(footprint_poly)
+    # Compute signed area to know CCW vs CW winding
+    area2 = 0.0
+    for i in range(n):
+        x1, y1 = float(footprint_poly[i][0]), float(footprint_poly[i][1])
+        x2, y2 = float(footprint_poly[(i + 1) % n][0]), float(footprint_poly[(i + 1) % n][1])
+        area2 += x1 * y2 - x2 * y1
+    ccw = area2 >= 0.0
+    edges = []
+    for i in range(n):
+        x1, y1 = float(footprint_poly[i][0]), float(footprint_poly[i][1])
+        x2, y2 = float(footprint_poly[(i + 1) % n][0]), float(footprint_poly[(i + 1) % n][1])
+        dx, dy = x2 - x1, y2 - y1
+        ln = math.hypot(dx, dy)
+        if ln < 1e-6:
+            continue
+        nx, ny = (dy / ln, -dx / ln) if ccw else (-dy / ln, dx / ln)
+        edges.append(((x1 + nx * off, y1 + ny * off), (x2 + nx * off, y2 + ny * off), dx / ln, dy / ln))
+    m = len(edges)
+    if m < 3:
+        return list(footprint_poly)
+    out = []
+    for i in range(m):
+        p1, _, ux1, uy1 = edges[(i - 1) % m]
+        p2, _, ux2, uy2 = edges[i]
+        det = ux1 * uy2 - uy1 * ux2
+        if abs(det) < 1e-6:
+            out.append((round(p2[0], 4), round(p2[1], 4)))
+        else:
+            rx, ry = p2[0] - p1[0], p2[1] - p1[1]
+            t = (rx * uy2 - ry * ux2) / det
+            out.append((round(p1[0] + t * ux1, 4), round(p1[1] + t * uy1, 4)))
+    return out
 
 
 def _point_inside_or_on_footprint(pt, poly, tol=0.65):
@@ -1203,7 +1365,11 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
     raw_centroid = footprint_centroid(raw)
     walls = [e for e in raw if (e.get("category") or "").lower() == "wall"]
     raw_cols = [e for e in raw if (e.get("category") or "").lower() == "column"]
-    deduped_cols, cols_deduped, dropped_col_ids = deduplicate_columns(raw_cols, min_dist_ft=2.8, centroid_xy=raw_centroid)
+    deduped_cols, cols_deduped, dropped_col_ids = deduplicate_columns(raw_cols, min_dist_ft=2.8, centroid_xy=raw_centroid, walls=walls)
+    # Drop stray isolated exterior posts (e.g. unattached Grid F terrace column + footing!)
+    deduped_cols, stray_col_ids = filter_stray_exterior_columns(deduped_cols, walls, raw_footprint_poly, tol_ft=1.25)
+    dropped_col_ids = dropped_col_ids | stray_col_ids
+    cols_deduped += len(stray_col_ids)
     # Match uniform column width to exterior wall thickness (or mode square column size)
     ext_thks = [float((w.get("parameters") or {}).get("thicknessIn") or 0) for w in walls if ((w.get("geometry") or {}).get("kind") or "").lower() == "external"]
     uniform_col_in = max(ext_thks) if ext_thks and max(ext_thks) > 0 else None
@@ -1240,6 +1406,29 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
     rehosted_ops, adjusted_ops = rehost_and_reposition_openings(filtered_ops, sliced_walls)
     doors_only = [e for e in rehosted_ops if (e.get("category") or "").lower() == "door"]
     kept_slabs, outdoor_slabs_removed = filter_unenclosed_outdoor_slabs(slabs_raw, doors=doors_only)
+    # Close the main floor slab band flush to the exterior wall outer face (eliminates L1/L2 daylight slit!)
+    if raw_footprint_poly and uniform_col_in:
+        closed_poly = build_closed_slab_polygon(raw_footprint_poly, uniform_col_in)
+        poly_pts = [{"x": p[0], "y": p[1]} for p in closed_poly]
+        if kept_slabs:
+            updated_slabs = []
+            for idx_s, s_el in enumerate(kept_slabs):
+                if idx_s == 0:
+                    sg = dict(s_el.get("geometry") or {})
+                    sg["polygonFt"] = poly_pts
+                    s_el = dict(s_el, geometry=sg)
+                updated_slabs.append(s_el)
+            kept_slabs = updated_slabs
+        else:
+            kept_slabs = [{
+                "id": "{0}-AUTO-SLB-01".format(id_prefix),
+                "bfCode": "S1",
+                "category": "slab",
+                "familyName": "Floor",
+                "typeName": "S1",
+                "geometry": {"polygonFt": poly_pts},
+                "parameters": {"thicknessIn": 5.0},
+            }]
     others = kept_slabs + non_slab_others
 
     # Filter out open-air overhang beams outside the wall envelope with no wall underneath BEFORE synthesizing/snapping
@@ -1266,6 +1455,7 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
         "stats": {
             "columns": len(cols),
             "columnsDeduped": cols_deduped,
+            "strayColumnsDropped": len(stray_col_ids),
             "droppedColumnIds": sorted(dropped_col_ids),
             "uniformColIn": float(cols[0]["parameters"]["widthIn"]) if cols else 0.0,
             "gridsCount": len(aligned_grids),
@@ -1926,7 +2116,14 @@ def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
         scope.Commit(_SuppressWarningsPreprocessor())
         st_el = doc.GetElement(stairs_id)
         if st_el is not None:
-            shared_params.tag_element(st_el, el.get("id") or "", el.get("bfCode") or "STR", floor_name)
+            # Tag BF_ID/BF_Code/BF_Floor inside an explicit Transaction AFTER scope.Commit()!
+            tx_tag = Transaction(doc, "Beamforge Tag Stair: " + (el.get("id") or "stair"))
+            tx_tag.Start()
+            try:
+                shared_params.tag_element(st_el, el.get("id") or "", el.get("bfCode") or "STR", floor_name)
+                tx_tag.Commit()
+            except Exception:
+                _safe_rollback(tx_tag)
         return st_el, None
     except Exception as ex:
         try:
@@ -1967,6 +2164,18 @@ def readback_from_revit_doc(doc, expected_elements, loc_tol_in=2.0):
 
     res = verify_readback_records(expected_elements, actual_records, loc_tol_in=loc_tol_in)
     res["queriedCount"] = len(actual_records)
+    # Disconnected element check (must be 0!)
+    disconnected = find_disconnected_elements(expected_elements, tol_ft=1.5)
+    res["disconnectedCount"] = len(disconnected)
+    res["disconnectedElements"] = disconnected
+    if disconnected:
+        res["ok"] = False
+        for d in disconnected:
+            res.setdefault("mismatches", []).append({
+                "bfId": d.get("id"),
+                "kind": "disconnected",
+                "message": d.get("reason") or "Disconnected element."
+            })
     return res
 
 
@@ -2072,6 +2281,14 @@ def execute_job(doc, env, job):
         "slabThicknessIn": max(
             [float((s.get("parameters") or {}).get("thicknessIn") or 5.0) for s in context_elements if (s.get("category") or "").lower() == "slab"] or [5.0]
         ),
+        "wallBaseToPlinth": bool(job.get("wallBaseToPlinth", True)),
+        "trimTopFloorColumnsToBeamTop": bool(job.get("trimTopFloorColumnsToBeamTop", True)),
+        "addRoofSlab": bool(job.get("addRoofSlab", False)),
+        "hasRoofSlab": bool(job.get("addRoofSlab", False)),
+        "isTopFloor": bool(job.get("isTopFloor", level_elev > 0.1)),
+        "allowBrick": bool(job.get("allowBrick", False)),
+        "exteriorMaterial": job.get("exteriorMaterial") or "concrete-smooth",
+        "interiorMaterial": job.get("interiorMaterial") or "gypsum",
         "topLevel": None,
         "tofLevel": None,
     }
@@ -2272,7 +2489,14 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         if seg_len < min_len:
             diag.append("Wall segment length ({0:.4f} ft) is shorter than Revit tolerance ({1:.4f} ft).".format(seg_len, min_len))
             return None
-        wt = _resolve_wall_type(doc, parms.get("wallType") or typ_name or bf_code, parms.get("thicknessIn"))
+        is_ext = (geom.get("kind") or "").lower() == "external"
+        wt = _resolve_wall_type(
+            doc, parms.get("wallType") or typ_name or bf_code, parms.get("thicknessIn"),
+            is_external=is_ext,
+            allow_brick=bool(gctx.get("allowBrick", False)),
+            ext_material=gctx.get("exteriorMaterial") or "concrete-smooth",
+            int_material=gctx.get("interiorMaterial") or "gypsum",
+        )
         if wt is None:
             diag.append("No Basic WallType found in the active Revit document.")
             return None
@@ -2280,8 +2504,11 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         if h <= 0.0:
             h = float(floor_ht) if floor_ht > 0 else 10.0
         base_off = float(parms.get("baseOffsetFt", 0.0))
+        # Close floating air gap under Ground Floor exterior walls: drop wall base flush to Top of Footing/plinth!
+        if is_ext and level.Elevation <= 0.1 and gctx.get("wallBaseToPlinth", True) and gctx.get("tofLevel") is not None and abs(base_off) < 1e-4:
+            base_off = float(gctx["tofLevel"].Elevation - level.Elevation)
+            h = h - base_off
         is_struct = bool(parms.get("isStructural", False))
-        is_ext = (geom.get("kind") or "").lower() == "external"
         wall = Wall.Create(doc, Line.CreateBound(p1, p2), wt.Id, level.Id, h, base_off, False, is_struct)
         # Rule 1: Regenerate, disallow auto-join over columns, flip exterior wall so brick faces OUT, set Core Face: Exterior
         wdiag = gctx.setdefault("wallDiag", [])
@@ -2454,10 +2681,15 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         p_top = col.get_Parameter(BuiltInParameter.FAMILY_TOP_LEVEL_PARAM)
         if p_top is not None and not p_top.IsReadOnly:
             p_top.Set(top_level.Id)
-        for offset_bip in (BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM, BuiltInParameter.FAMILY_TOP_LEVEL_OFFSET_PARAM):
-            po = col.get_Parameter(offset_bip)
-            if po is not None and not po.IsReadOnly:
-                po.Set(0.0)
+        slab_thk_ft = max(0.0, float(gctx.get("slabThicknessIn", 5.0)) / 12.0)
+        trim_top_stub = bool(gctx.get("trimTopFloorColumnsToBeamTop", True)) and (not bool(gctx.get("hasRoofSlab", False))) and bool(gctx.get("isTopFloor", False))
+        top_off = -round(slab_thk_ft, 4) if trim_top_stub else 0.0
+        p_base_off = col.get_Parameter(BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM)
+        if p_base_off is not None and not p_base_off.IsReadOnly:
+            p_base_off.Set(0.0)
+        p_top_off = col.get_Parameter(BuiltInParameter.FAMILY_TOP_LEVEL_OFFSET_PARAM)
+        if p_top_off is not None and not p_top_off.IsReadOnly:
+            p_top_off.Set(float(top_off))
         return col
 
     if cat == "beam":
@@ -2630,7 +2862,51 @@ def _apply_wall_thickness(wall_type, target_ft):
     return False
 
 
-def _resolve_wall_type(doc, target_name, thickness_in=None):
+def _find_material_id(doc, material_kind):
+    """Find a real Revit MaterialId matching 'concrete-smooth', 'gypsum', or 'brick' (no brick unless requested)."""
+    try:
+        from Autodesk.Revit.DB import Material
+        mats = list(FilteredElementCollector(doc).OfClass(Material))
+    except Exception:
+        return None
+    mk = (material_kind or "concrete-smooth").lower()
+    if mk == "brick":
+        terms = ("brick", "masonry")
+        excl = ()
+    elif mk == "gypsum":
+        terms = ("gypsum", "drywall", "plaster", "white")
+        excl = ("brick", "cmu", "block", "concrete")
+    else:
+        terms = ("concrete, cast-in-place", "cast-in-place concrete", "cast in place", "smooth concrete", "concrete")
+        excl = ("brick", "cmu", "block", "precast")
+    for term in terms:
+        for m in mats:
+            mn = _get_element_name(m).lower()
+            if term in mn and not any(ex in mn for ex in excl):
+                return m.Id
+    return None
+
+
+def _apply_clean_single_layer_wall(doc, wall_type, target_ft, material_kind):
+    """Set a wall type to exact target_ft width with clean smooth concrete / gypsum / opt-in brick material."""
+    try:
+        cs = wall_type.GetCompoundStructure()
+        if cs is None or cs.LayerCount < 1:
+            return False
+        mat_id = _find_material_id(doc, material_kind)
+        if mat_id is not None:
+            from Autodesk.Revit.DB import CompoundStructureLayer, MaterialFunctionAssignment
+            single = List[CompoundStructureLayer]()
+            single.Add(CompoundStructureLayer(target_ft, MaterialFunctionAssignment.Structure, mat_id))
+            cs.SetLayers(single)
+            wall_type.SetCompoundStructure(cs)
+            return True
+    except Exception:
+        pass
+    return _apply_wall_thickness(wall_type, target_ft)
+
+
+def _resolve_wall_type(doc, target_name, thickness_in=None, is_external=True, allow_brick=False, ext_material="concrete-smooth", int_material="gypsum"):
     all_types = list(FilteredElementCollector(doc).OfClass(WallType))
     if not all_types:
         return None
@@ -2643,7 +2919,43 @@ def _resolve_wall_type(doc, target_name, thickness_in=None):
             pass
     pool = basic_types if basic_types else all_types
 
+    mat_kind = ("brick" if (is_external and allow_brick) else (ext_material if is_external else int_material))
+    mat_tag = "BRICK" if mat_kind == "brick" else ("GYP" if mat_kind == "gypsum" else "CONC")
+
     target = family_loader.to_text(target_name)
+    thick_val = 0.0
+    if thickness_in is not None:
+        try:
+            thick_val = float(thickness_in)
+        except Exception:
+            thick_val = 0.0
+    if thick_val > 0.0:
+        clean_base = family_loader.sanitize_revit_name(target) if target else ("W1" if is_external else "W2")
+        sized_name = "{0}-{1}IN-{2}".format(clean_base, _format_thickness_label(thick_val), mat_tag)
+        sized_low = sized_name.lower()
+        target_ft = thick_val / 12.0
+        for wt in pool:
+            if _get_element_name(wt).lower() == sized_low:
+                return wt
+        # Prefer duplicating a plain single-layer generic/concrete wall (never brick unless requested!)
+        base_wt = None
+        for wt in pool:
+            wn = _get_element_name(wt).lower()
+            if mat_kind == "brick" and "brick" in wn:
+                base_wt = wt
+                break
+            if mat_kind != "brick" and ("generic" in wn or "concrete" in wn) and "brick" not in wn:
+                base_wt = wt
+                break
+        if base_wt is None:
+            base_wt = pool[0]
+        try:
+            new_wt = base_wt.Duplicate(sized_name)
+            _apply_clean_single_layer_wall(doc, new_wt, target_ft, mat_kind)
+            return new_wt
+        except Exception:
+            return base_wt
+
     target_low = target.lower()
     if target:
         for wt in pool:
@@ -2652,51 +2964,6 @@ def _resolve_wall_type(doc, target_name, thickness_in=None):
         for wt in pool:
             if _get_element_name(wt).lower() == target_low:
                 return wt
-
-    if thickness_in is not None:
-        try:
-            thick_val = float(thickness_in)
-        except Exception:
-            thick_val = 0.0
-        if thick_val > 0.0:
-            target_ft = thick_val / 12.0
-            tol_ft = 0.15 / 12.0
-            best_wt = None
-            best_diff = None
-            best_cs_wt = None
-            best_cs_diff = None
-            for wt in pool:
-                try:
-                    diff = abs(float(wt.Width) - target_ft)
-                    if best_diff is None or diff < best_diff:
-                        best_diff = diff
-                        best_wt = wt
-                    cs = wt.GetCompoundStructure()
-                    if cs is not None and cs.LayerCount >= 1:
-                        if best_cs_diff is None or diff < best_cs_diff:
-                            best_cs_diff = diff
-                            best_cs_wt = wt
-                except Exception:
-                    pass
-
-            if best_wt is not None and best_diff is not None and best_diff <= tol_ft:
-                return best_wt
-
-            base_wt = best_cs_wt if best_cs_wt is not None else best_wt
-            if base_wt is not None:
-                dup_name = family_loader.sanitize_revit_name(target) if target else ""
-                if not dup_name:
-                    dup_name = "BF-CAD-{0}IN".format(_format_thickness_label(thick_val))
-                dup_low = dup_name.lower()
-                for wt in pool:
-                    if _get_element_name(wt).lower() == dup_low:
-                        return wt
-                try:
-                    new_wt = base_wt.Duplicate(dup_name)
-                    _apply_wall_thickness(new_wt, target_ft)
-                    return new_wt
-                except Exception:
-                    return base_wt
 
     return pool[0]
 

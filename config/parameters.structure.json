@@ -16,6 +16,10 @@
     "interiorType": "W2",
     "interiorThicknessIn": 5,
     "wallsEndOnColumnFaces": true,
+    "wallBaseToPlinth": true,
+    "exteriorMaterial": "concrete-smooth",
+    "interiorMaterial": "gypsum",
+    "allowBrick": false,
     "distinctCodePerThickness": true,
     "secondThicknessSuffix": "B"
   },
@@ -23,7 +27,8 @@
     "type": "C1",
     "widthIn": 10,
     "depthIn": 10,
-    "matchExteriorWallThickness": true
+    "matchExteriorWallThickness": true,
+    "trimTopFloorColumnsToBeamTop": true
   },
   "beams": {
     "type": "B1",
@@ -34,7 +39,9 @@
   "slabs": {
     "type": "S1",
     "thicknessIn": 5,
-    "foundationSlabThicknessIn": 6
+    "foundationSlabThicknessIn": 6,
+    "addRoofSlab": false,
+    "extendSlabToExteriorFace": true
   },
   "footings": {
     "type": "F1",
