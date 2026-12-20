@@ -109,6 +109,86 @@ public static class LearningLoopExporter
         return lines.Count;
     }
 
+    /// <summary>
+    /// Exports a user's selector answer for an ambiguous element (Laya low-confidence or provider disagreement)
+    /// to both selector-answers.jsonl and approved-decisions.jsonl so active learning compounds automatically.
+    /// </summary>
+    public static void ExportSelectorAnswer(
+        string dataDir,
+        string floorId,
+        string elementId,
+        string field,
+        string chosenValue,
+        string source,
+        IReadOnlyList<string>? options = null,
+        double? priorProbability = null)
+    {
+        var outDir = Path.Combine(dataDir, "training");
+        Directory.CreateDirectory(outDir);
+        var record = JsonSerializer.Serialize(new
+        {
+            task = $"selector:{field}",
+            source = $"selector:{floorId}",
+            origin = source,
+            id = elementId,
+            answeredAtUtc = DateTimeOffset.UtcNow.ToString("o"),
+            options = options ?? [],
+            priorProbability,
+            label = chosenValue
+        }, CompactJson);
+        File.AppendAllLines(Path.Combine(outDir, "selector-answers.jsonl"), [record], Encoding.UTF8);
+        File.AppendAllLines(Path.Combine(outDir, "approved-decisions.jsonl"), [record], Encoding.UTF8);
+    }
+
+    /// <summary>
+    /// Logs Laya low-confidence decisions and provider disagreements into active-learning-queue.jsonl
+    /// so every unresolved ambiguity is queued for human selection and future fine-tuning.
+    /// </summary>
+    public static int LogActiveLearningFromGateReport(
+        string dataDir,
+        string floorId,
+        LayaGateReport report)
+    {
+        if (report.SelectorItems.Count == 0) return 0;
+        var outDir = Path.Combine(dataDir, "training");
+        Directory.CreateDirectory(outDir);
+        var queuePath = Path.Combine(outDir, "active-learning-queue.jsonl");
+        var stamp = DateTimeOffset.UtcNow.ToString("o");
+        var lines = report.SelectorItems.Select(item => JsonSerializer.Serialize(new
+        {
+            queuedAtUtc = stamp,
+            floorId,
+            elementId = item.ElementId,
+            field = item.Field,
+            source = item.Source,
+            options = item.Options,
+            probability = item.Probability,
+            reason = item.Reason,
+            status = "pending"
+        }, CompactJson)).ToList();
+        File.AppendAllLines(queuePath, lines, Encoding.UTF8);
+        return lines.Count;
+    }
+
+    public static List<JsonObject> ReadActiveLearningQueue(string dataDir, int maxItems = 100)
+    {
+        var queuePath = Path.Combine(dataDir, "training", "active-learning-queue.jsonl");
+        if (!File.Exists(queuePath)) return [];
+        var items = new List<JsonObject>();
+        foreach (var line in File.ReadLines(queuePath).Reverse())
+        {
+            if (items.Count >= maxItems) break;
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            try
+            {
+                if (JsonNode.Parse(line) is JsonObject obj)
+                    items.Add(obj);
+            }
+            catch { }
+        }
+        return items;
+    }
+
     private static string? TryGetStringProp(string? json, string prop)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;

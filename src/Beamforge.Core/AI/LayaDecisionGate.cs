@@ -212,4 +212,21 @@ public sealed class LayaDecisionGate
 
         return new LayaGateReport(true, false, "Laya decision gate evaluated.", decisions, selectors, logs);
     }
+
+    /// <summary>
+    /// Evaluates Laya readiness & cross-provider disagreements and automatically logs every
+    /// flagged SelectorPromptItem into DataDir/training/active-learning-queue.jsonl.
+    /// </summary>
+    public async Task<(LayaGateReport Report, int QueuedCount)> EvaluateAndQueueAsync(
+        string dataDir,
+        string floorId,
+        IReadOnlyList<SemanticClassificationResult> providerResults,
+        CancellationToken ct = default)
+    {
+        var report = await EvaluateAsync(providerResults, ct);
+        int queued = LearningLoopExporter.LogActiveLearningFromGateReport(dataDir, floorId, report);
+        if (queued > 0)
+            report.Logs.Add($"Queued {queued} ambiguity item(s) to active-learning-queue.jsonl.");
+        return (report, queued);
+    }
 }

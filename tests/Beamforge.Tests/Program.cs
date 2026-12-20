@@ -36,6 +36,10 @@ if (args.Length > 0 && args[0] == "--semantic-proof")
 {
     return await RunLiveSemanticProofAsync(rootDir);
 }
+if (args.Length > 0 && args[0] == "--bench")
+{
+    return RunSyntheticBenchmarkCli();
+}
 var tests = new List<(string Name, Func<Task> Body)>
 {
     ("01. Contracts, Configs, Icons, and Sample Fixture Integrity", () => TestContractsAndAssetsAsync(rootDir)),
@@ -61,7 +65,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("21. Deterministic CV Geometry + Offline Windows OCR + Calibration Lock", () => TestDeterministicCvGeometryAsync(rootDir)),
     ("22. Free AI Semantic Layer, Fallback Chain, Crops, Count Sanity & Key Redaction", () => TestFreeAiSemanticAndFallbackAsync(rootDir)),
     ("23. Laya Decision Gate: Offline Graceful Skip, Threshold Selector & Disagreement Flagging", () => TestLayaDecisionGateAsync(rootDir)),
-    ("24. Learning Loop Exporter & /api/ai/providers Key-Safe Matrix", () => TestLearningLoopAndProviderMatrixAsync(rootDir))
+    ("24. Learning Loop Exporter & /api/ai/providers Key-Safe Matrix", () => TestLearningLoopAndProviderMatrixAsync(rootDir)),
+    ("25. Synthetic Benchmark Harness, Selector Answer Export & Active-Learning Queue", () => TestSyntheticBenchAndActiveLearningAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -1805,6 +1810,97 @@ static async Task TestLayaDecisionGateAsync(string root)
     var hiGate = new LayaDecisionGate("http://127.0.0.1:8791", 0.70, new HttpClient(hiHandler));
     var hiReport = await hiGate.EvaluateAsync([r1]);
     Assert(hiReport.CanAutoApprove && hiReport.SelectorItems.Count == 0, "High-confidence agreeing result should allow auto-approve");
+}
+
+static int RunSyntheticBenchmarkCli()
+{
+    var results = SyntheticPlanBenchmark.RunSuite();
+    int failed = 0;
+    foreach (var r in results)
+    {
+        Console.WriteLine($"SYNTH_BENCH variant={r.VariantName} image={r.ImageWidthPx}x{r.ImageHeightPx} pass={r.Passed}");
+        foreach (var b in new[] { r.Report.Walls, r.Report.Columns, r.Report.Windows, r.Report.Doors })
+        {
+            Console.WriteLine($"  [bench] {b.Category,-8} exp={b.ExpectedCount,2} det={b.DetectedCount,2} matched={b.Matched,2} missed={b.Missed,2} extra={b.Extra,2} maxErrIn={b.MaxErrorIn,5:0.00} meanErrIn={b.MeanErrorIn,5:0.00}");
+        }
+        if (!r.Passed)
+        {
+            Console.WriteLine($"  [fail] {string.Join("; ", r.Failures)}");
+            failed++;
+        }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
+static async Task TestSyntheticBenchAndActiveLearningAsync(string root)
+{
+    // 1. Synthetic benchmark harness across varied thicknesses, poché gray levels, scales & pixel noise
+    var benchResults = SyntheticPlanBenchmark.RunSuite();
+    Assert(benchResults.Count == 3, "Expected 3 synthetic benchmark variants");
+    foreach (var r in benchResults)
+    {
+        Assert(r.Passed, $"Synthetic variant '{r.VariantName}' regressed: {string.Join("; ", r.Failures)}");
+    }
+
+    // 2. Active-learning queue & token-protected selector-answer export
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_al_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    try
+    {
+        var r1 = new SemanticClassificationResult(
+            "gemini", "gemini-3-flash-preview", "masonry-concrete", [],
+            [new SemanticWallClassification("CV-WL-E01", "external", "W1", true, 0.9, "ext")],
+            [new SemanticOpeningClassification("CV-WN-01", "WIN1", "Study", 0.9, "blue")], [], [], []);
+        var r2 = new SemanticClassificationResult(
+            "groq", "qwen", "masonry-concrete", [],
+            [new SemanticWallClassification("CV-WL-E01", "external", "W1", true, 0.9, "ext")],
+            [new SemanticOpeningClassification("CV-WN-01", "WIN2", "Study", 0.7, "blue")], [], [], []);
+
+        var offH = new ScriptedGeminiHandler();
+        offH.Enqueue(HttpStatusCode.ServiceUnavailable, "{}");
+        var gate = new LayaDecisionGate("http://127.0.0.1:8791", 0.70, new HttpClient(offH));
+        var (report, queued) = await gate.EvaluateAndQueueAsync(tmp, "flr_al", [r1, r2]);
+        Assert(queued == 1 && report.SelectorItems.Count == 1, "Disagreement must be queued into active-learning-queue.jsonl");
+
+        var envPath = Path.Combine(tmp, "al.env");
+        File.WriteAllText(envPath,
+            $"BEAMFORGE_DATA_DIR={tmp}\nBEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}\nBEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}\nBEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}\nFAMILY_CACHE_DIR={Path.Combine(tmp, "fc")}\nBEAMFORGE_BRIDGE_TOKEN=al-tok\n");
+        using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("al-tok")));
+        var memServer = new InMemoryTestServer();
+        await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(memServer));
+        await app.StartAsync();
+        try
+        {
+            using var http = new HttpClient(memServer.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8785") };
+            // Read-only queue endpoint returns the queued disagreement
+            var qJson = JsonNode.Parse(await http.GetStringAsync("/api/training/active-learning-queue"))!;
+            Assert(qJson["count"]?.GetValue<int>() == 1, "GET /api/training/active-learning-queue must report 1 item");
+
+            // Unauthenticated selector-answer must return 401
+            var unauth = await http.PostAsync("/api/floors/flr_al/selector-answer",
+                JsonBody(new { elementId = "CV-WN-01", field = "openingCode", chosenValue = "WIN1" }));
+            Assert(unauth.StatusCode == HttpStatusCode.Unauthorized, "selector-answer must require bridge token");
+
+            // Authenticated selector-answer exports to selector-answers.jsonl AND approved-decisions.jsonl
+            using var req = new HttpRequestMessage(HttpMethod.Post, "/api/floors/flr_al/selector-answer")
+            {
+                Content = JsonBody(new { elementId = "CV-WN-01", field = "openingCode", chosenValue = "WIN1", source = "provider_disagreement" })
+            };
+            req.Headers.Add("X-Beamforge-Token", "al-tok");
+            var ok = await http.SendAsync(req);
+            Assert(ok.IsSuccessStatusCode, "Authenticated selector-answer must succeed");
+            Assert(File.Exists(Path.Combine(tmp, "training", "selector-answers.jsonl")), "selector-answers.jsonl must exist");
+            Assert(File.Exists(Path.Combine(tmp, "training", "approved-decisions.jsonl")), "approved-decisions.jsonl must also receive selector answer");
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
 }
 
 static async Task TestLearningLoopAndProviderMatrixAsync(string root)

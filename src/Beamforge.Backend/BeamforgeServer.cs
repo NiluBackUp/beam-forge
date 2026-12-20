@@ -1041,6 +1041,32 @@ public static class BeamforgeServer
             });
         });
 
+        // Token-protected selector answer export (feeds active-learning -> approved-decisions.jsonl)
+        api.MapPost("/floors/{floorId}/selector-answer", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            if (!HasValidBridgeToken(req, ctx.Env))
+                return Results.Unauthorized();
+            var node = await JsonNode.ParseAsync(req.Body, cancellationToken: ct) as JsonObject;
+            var elementId = node?["elementId"]?.GetValue<string>() ?? "";
+            var field = node?["field"]?.GetValue<string>() ?? "";
+            var chosenValue = node?["chosenValue"]?.GetValue<string>() ?? "";
+            var source = node?["source"]?.GetValue<string>() ?? "manual_selector";
+            if (string.IsNullOrWhiteSpace(elementId) || string.IsNullOrWhiteSpace(field) || string.IsNullOrWhiteSpace(chosenValue))
+                return Results.BadRequest(new { error = "elementId, field, and chosenValue are required." });
+
+            var options = (node?["options"] as JsonArray)?.Select(x => x?.GetValue<string>() ?? "").Where(s => s.Length > 0).ToList();
+            double? prob = node?["probability"]?.GetValue<double>();
+            LearningLoopExporter.ExportSelectorAnswer(ctx.Env.DataDir, floorId, elementId, field, chosenValue, source, options, prob);
+            return Results.Ok(new { floorId, elementId, field, chosenValue, exported = true });
+        });
+
+        // Read-only active-learning queue inspection (Laya low-confidence + provider disagreements)
+        api.MapGet("/training/active-learning-queue", (BeamforgeAppContext ctx) =>
+        {
+            var items = LearningLoopExporter.ReadActiveLearningQueue(ctx.Env.DataDir, 100);
+            return Results.Ok(new { count = items.Count, items });
+        });
+
         api.MapPost("/runs/{runId}/cancel", (string runId, HttpRequest req, BeamforgeAppContext ctx) =>
         {
             if (!HasValidBridgeToken(req, ctx.Env))
