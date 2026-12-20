@@ -1,0 +1,1420 @@
+﻿{
+    "schemaVersion":  "1.0.0",
+    "purpose":  "Read-only study \u0026 revoked-access replay catalogue of exported sample Revit 2024 families. Do NOT mix into config/families.json (US Imperial structural manifest).",
+    "sourceEnvVar":  "SAMPLE_FAMILY_DIR",
+    "sampleRelativeFolder":  "sampleFamily",
+    "sourcePdfRef":  "docs/context/sample-input-study.md",
+    "familyCount":  82,
+    "partAtomParseFailures":  0,
+    "phasePolicy":  {
+                        "structurePhase1":  "Only phase1-* entries are eligible during Structure Phase 1.",
+                        "architecturePhase2":  "All phase2-* entries (tags, kitchen, bath, furniture, appliances, site, profiles) stay catalogued until Architecture Phase 2 is explicitly requested."
+                    },
+    "families":  [
+                     {
+                         "fileName":  "4500_Kitchen Island.rfa",
+                         "familyName":  "4500_Kitchen Island",
+                         "revitCategory":  "Casework",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "4500_Kitchen Island"
+                                   ],
+                         "bytes":  684032,
+                         "sha256":  "f35a4b16f40dcf0b98fe33acde49ab3ac08fc96e3f02200645ab6d88b38abfd4"
+                     },
+                     {
+                         "fileName":  "4500_Kitchen Island_DW.rfa",
+                         "familyName":  "4500_Kitchen Island_DW",
+                         "revitCategory":  "Casework",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "4500_Kitchen Island_DW"
+                                   ],
+                         "bytes":  684032,
+                         "sha256":  "e48741e7abb8b076aaac51e9067c68f5b8581b50e28b28350b3755656f32f020"
+                     },
+                     {
+                         "fileName":  "A1 metric.rfa",
+                         "familyName":  "A1 metric",
+                         "revitCategory":  "Title Blocks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "A1 metric"
+                                   ],
+                         "bytes":  495616,
+                         "sha256":  "c5fe134b21188033bc84bf09ba79f88251abef1c0abb8e7997af2978b668288f"
+                     },
+                     {
+                         "fileName":  "aalto vase - tall.rfa",
+                         "familyName":  "aalto vase - tall",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "White"
+                                   ],
+                         "bytes":  532480,
+                         "sha256":  "49e8dda922ca6fc44145c7970c5372fd655da9b627a3bc31a8568db9420324f0"
+                     },
+                     {
+                         "fileName":  "Bar Chair.rfa",
+                         "familyName":  "Bar Chair",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Bar Chair"
+                                   ],
+                         "bytes":  512000,
+                         "sha256":  "cda13d9d7a39ba5045c5b14100730d5cf15429b42e3ca0c54976a8d67d520396"
+                     },
+                     {
+                         "fileName":  "Bathtub-TOTO-Nexus-FBF794S.rfa",
+                         "familyName":  "Bathtub-TOTO-Nexus-FBF794S",
+                         "revitCategory":  "Plumbing Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "Face",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "01 Cotton"
+                                   ],
+                         "bytes":  593920,
+                         "sha256":  "16f6f2ec7db18ce8d80f3763c064aae86aec6e14882185207b85bdd74c747677"
+                     },
+                     {
+                         "fileName":  "Brick - UK Standard.rfa",
+                         "familyName":  "Brick - UK Standard",
+                         "revitCategory":  "Detail Items",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Running Section"
+                                   ],
+                         "bytes":  454656,
+                         "sha256":  "dc54827c05acd8683768fb419ce80d2bfc3b2d7ffe15691476ea25593e7af192"
+                     },
+                     {
+                         "fileName":  "Cabinet 1.rfa",
+                         "familyName":  "Cabinet 1",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "W1500XD400XH530"
+                                   ],
+                         "bytes":  581632,
+                         "sha256":  "4378ac3f60161ba3f419edbefba9a016fe5c6ec31019c3740d448415e127a9f3"
+                     },
+                     {
+                         "fileName":  "Cable Profile.rfa",
+                         "familyName":  "Cable Profile",
+                         "revitCategory":  "Profiles",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Cable Profile"
+                                   ],
+                         "bytes":  413696,
+                         "sha256":  "fd43aa8a177df3d4d6f358a4d528a59c8392728462834ec9f42ee2b21b844742"
+                     },
+                     {
+                         "fileName":  "Curtain Wall Dbl Glass.rfa",
+                         "familyName":  "Curtain Wall Dbl Glass",
+                         "revitCategory":  "Doors",
+                         "omniClass":  "",
+                         "phase":  "phase1-opening",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Curtain Wall Dbl Glass"
+                                   ],
+                         "bytes":  483328,
+                         "sha256":  "d7f658c99f86249caa601e459192ea6adfd4292fd6f0714108d6263213d52e6c"
+                     },
+                     {
+                         "fileName":  "DC_Tankworks_PLM_5000L.rfa",
+                         "familyName":  "DC_Tankworks_PLM_5000L",
+                         "revitCategory":  "Plumbing Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "5000L 3500x900x1860"
+                                   ],
+                         "bytes":  688128,
+                         "sha256":  "66c946f2540f1c8f1f76421eac316279611555337bccdd83fbbe3318c59cffad"
+                     },
+                     {
+                         "fileName":  "Dining Chair (3).rfa",
+                         "familyName":  "Dining Chair (3)",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Dining Chair (3)"
+                                   ],
+                         "bytes":  495616,
+                         "sha256":  "5b445e37d3f31da7ad66635a8d7f1621333ed75a6b09cd8112ec092c80e37b68"
+                     },
+                     {
+                         "fileName":  "Entrance door.rfa",
+                         "familyName":  "Entrance door",
+                         "revitCategory":  "Doors",
+                         "omniClass":  "",
+                         "phase":  "phase1-opening",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Entrance door"
+                                   ],
+                         "bytes":  487424,
+                         "sha256":  "e5ec5e9d715f14a1fea653713a4039f1b32704ee7b7618064ea2e7cde5c090d9"
+                     },
+                     {
+                         "fileName":  "Faucet-8inch_Reach-Kohler-Purist-7507.rfa",
+                         "familyName":  "Faucet-8inch_Reach-Kohler-Purist-7507",
+                         "revitCategory":  "Plumbing Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "Face",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Chrome-Polished_Chrome-CP"
+                                   ],
+                         "bytes":  733184,
+                         "sha256":  "30462dba96ebac18759e6ed88046444cfd94ca77f8f31854f95fc85e200da680"
+                     },
+                     {
+                         "fileName":  "fire place hang.rfa",
+                         "familyName":  "fire place hang",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "fire place hang"
+                                   ],
+                         "bytes":  499712,
+                         "sha256":  "9bad7a5882b79ce203b754faffd87b75b6965ee01ac0a8f01bb778434b89765f"
+                     },
+                     {
+                         "fileName":  "Help Button.rfa",
+                         "familyName":  "Help Button",
+                         "revitCategory":  "Generic Annotations",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Select for Help Link"
+                                   ],
+                         "bytes":  405504,
+                         "sha256":  "2e78883bf68827641f322329202a57fb18e0f990e0e7ec1240ed3dde86c6e372"
+                     },
+                     {
+                         "fileName":  "Lavatory-TOTO-Luminist_Rectangle_Vessel_LLT151.rfa",
+                         "familyName":  "Lavatory-TOTO-Luminist_Rectangle_Vessel_LLT151",
+                         "revitCategory":  "Plumbing Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Standard"
+                                   ],
+                         "bytes":  593920,
+                         "sha256":  "8142c1992e8e8a9b51a3b138b55c32465ab43f63c46dffea6cb7a089bbff34eb"
+                     },
+                     {
+                         "fileName":  "M_Baluster - Square.rfa",
+                         "familyName":  "M_Baluster - Square",
+                         "revitCategory":  "Balusters",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "25mm"
+                                   ],
+                         "bytes":  442368,
+                         "sha256":  "a9230829fd912daba671158fa8a8329653c31bc031337f35f1d2d7efe64b9882"
+                     },
+                     {
+                         "fileName":  "M_Break Line.rfa",
+                         "familyName":  "M_Break Line",
+                         "revitCategory":  "Detail Items",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Break Line"
+                                   ],
+                         "bytes":  409600,
+                         "sha256":  "f42aa90187d6f3182ae42da7e4c9a1a87a692489c4782905eba3c8e6043ea90d"
+                     },
+                     {
+                         "fileName":  "M_Callout Head.rfa",
+                         "familyName":  "M_Callout Head",
+                         "revitCategory":  "Callout Heads",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Metric Callout"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "aad2a6a9bd3f9ec37547a7c72d1802b987b90c91b76923f52ac0739e2b424b36"
+                     },
+                     {
+                         "fileName":  "M_Circular Handrail.rfa",
+                         "familyName":  "M_Circular Handrail",
+                         "revitCategory":  "Profiles",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "30mm"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "60587e8c2f0f315dc1755d7530b8a3f9e74890fe25c86cd494240e4fb005766a"
+                     },
+                     {
+                         "fileName":  "M_Concrete-Round-Column with Drop Caps.rfa",
+                         "familyName":  "M_Concrete-Round-Column with Drop Caps",
+                         "revitCategory":  "Structural Columns",
+                         "omniClass":  "",
+                         "phase":  "phase1-structural",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_1000"
+                                   ],
+                         "bytes":  630784,
+                         "sha256":  "9590895553e041a1414e42d36d266192b7104ca36e309fb95564e3409e510730"
+                     },
+                     {
+                         "fileName":  "M_Dimension Lumber-Profile.rfa",
+                         "familyName":  "M_Dimension Lumber-Profile",
+                         "revitCategory":  "Profiles",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "38x64"
+                                   ],
+                         "bytes":  409600,
+                         "sha256":  "1e869818f44ee60a5f0e9895588fec810daf908c487cd25291da58e9f3d61e38"
+                     },
+                     {
+                         "fileName":  "M_Door Tag.rfa",
+                         "familyName":  "M_Door Tag",
+                         "revitCategory":  "Door Tags",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Door Tag"
+                                   ],
+                         "bytes":  405504,
+                         "sha256":  "7197d8278e076c8d028a02b387894d5dacab72cd7f573c5620d1a49e6afa5e65"
+                     },
+                     {
+                         "fileName":  "M_Double-Flush.rfa",
+                         "familyName":  "M_Double-Flush",
+                         "revitCategory":  "Doors",
+                         "omniClass":  "",
+                         "phase":  "phase1-opening",
+                         "hostType":  "Wall",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "1730 x 2134mm"
+                                   ],
+                         "bytes":  466944,
+                         "sha256":  "a36b4d4eaefa3e7b7a456aa7b4ba2e6df89d1ac0dc6a256f6c3dbddcd316dec5"
+                     },
+                     {
+                         "fileName":  "M_Elevation Mark Body_Circle-12mm.rfa",
+                         "familyName":  "M_Elevation Mark Body_Circle-12mm",
+                         "revitCategory":  "Elevation Marks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Filled Arrow"
+                                   ],
+                         "bytes":  442368,
+                         "sha256":  "e770bd6ff34b4d03a9a1e35ac8e607c9c9f01bd9318652b1bffa01773ddbb400"
+                     },
+                     {
+                         "fileName":  "M_Elevation Mark Pointer_Circle.rfa",
+                         "familyName":  "M_Elevation Mark Pointer_Circle",
+                         "revitCategory":  "Elevation Marks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  3,
+                         "types":  [
+                                       "Detail Number",
+                                       "Filled Arrow",
+                                       "Detail Number and View Name"
+                                   ],
+                         "bytes":  405504,
+                         "sha256":  "8890a56cc29e53fde7da019bb0ab9d99f974e8f4fa00d184c4e3d482ce6e5798"
+                     },
+                     {
+                         "fileName":  "M_Elevation Mark Pointer_Circle-12mm.rfa",
+                         "familyName":  "M_Elevation Mark Pointer_Circle-12mm",
+                         "revitCategory":  "Elevation Marks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Filled Arrow and View Name"
+                                   ],
+                         "bytes":  409600,
+                         "sha256":  "3971c67a7f5cb8834c7d0afa079fb03623edb949bfef9e84d0f0c2a369859e7e"
+                     },
+                     {
+                         "fileName":  "M_Fascia-Flat.rfa",
+                         "familyName":  "M_Fascia-Flat",
+                         "revitCategory":  "Profiles",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "19 x 235mm"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "6a9306a9233f9d3d61a6dcdd10a85b3e393113f92409be4c646a9d11921a64fe"
+                     },
+                     {
+                         "fileName":  "M_Grid Head - Circle.rfa",
+                         "familyName":  "M_Grid Head - Circle",
+                         "revitCategory":  "Grid Heads",
+                         "omniClass":  "",
+                         "phase":  "phase1-datum-annotation",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Grid Head - Circle"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "3ad575c9e00ad58c3d08c61457a9429ed702509c218a54b466e640addcf63f01"
+                     },
+                     {
+                         "fileName":  "M_L-Anglel-Column.rfa",
+                         "familyName":  "M_L-Anglel-Column",
+                         "revitCategory":  "Structural Columns",
+                         "omniClass":  "",
+                         "phase":  "phase1-structural",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "L127X127X9.5"
+                                   ],
+                         "bytes":  450560,
+                         "sha256":  "432c5aff5263abf91c572f08bf66421cffcbae85c1af897d1b0e2f0e814866c9"
+                     },
+                     {
+                         "fileName":  "M_Level Head - Circle.rfa",
+                         "familyName":  "M_Level Head - Circle",
+                         "revitCategory":  "Level Heads",
+                         "omniClass":  "",
+                         "phase":  "phase1-datum-annotation",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Level Head - Circle"
+                                   ],
+                         "bytes":  405504,
+                         "sha256":  "e44cc91c7f7c635462518ddcbe9fca44fd337c72e238c9d95716c51df5f69daf"
+                     },
+                     {
+                         "fileName":  "M_Pile Cap-600 Pile.rfa",
+                         "familyName":  "M_Pile Cap-600 Pile",
+                         "revitCategory":  "Structural Foundations",
+                         "omniClass":  "",
+                         "phase":  "phase1-structural",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "600 x 600 x 900mm"
+                                   ],
+                         "bytes":  507904,
+                         "sha256":  "290a0e4ff989735005ab8b5032f41a92f26b40c686156679af74bfb4340e3d18"
+                     },
+                     {
+                         "fileName":  "M_Pile-Steel Pipe.rfa",
+                         "familyName":  "M_Pile-Steel Pipe",
+                         "revitCategory":  "Structural Foundations",
+                         "omniClass":  "",
+                         "phase":  "phase1-structural",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  true,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "600mm Diameter"
+                                   ],
+                         "bytes":  434176,
+                         "sha256":  "addbb9865175d0f3ed2dfe35cf971987941bb7b5ba98d7967eb1f8df526bc453"
+                     },
+                     {
+                         "fileName":  "M_Rectangular Handrail.rfa",
+                         "familyName":  "M_Rectangular Handrail",
+                         "revitCategory":  "Profiles",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "50 x 50mm"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "f66d003a763e496ffe96597064fc1ba8dfc7cf3d7a9ff5350f8af4e84654b7db"
+                     },
+                     {
+                         "fileName":  "M_Room Tag.rfa",
+                         "familyName":  "M_Room Tag",
+                         "revitCategory":  "Room Tags",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  2,
+                         "types":  [
+                                       "Room Tag",
+                                       "Room Tag With Area"
+                                   ],
+                         "bytes":  405504,
+                         "sha256":  "aa53c0b80cd26a4baeccb5756e72190fdf97052a27ca39c71c60e3b6b0cb4bda"
+                     },
+                     {
+                         "fileName":  "M_RPC Beetle.rfa",
+                         "familyName":  "M_RPC Beetle",
+                         "revitCategory":  "Entourage",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_RPC Beetle"
+                                   ],
+                         "bytes":  675840,
+                         "sha256":  "d7f49c77327ad4bc83b5e5e4f91fbc1056b300e9b55bece0ab4ac68ea3471443"
+                     },
+                     {
+                         "fileName":  "M_Section Head - Filled.rfa",
+                         "familyName":  "M_Section Head - Filled",
+                         "revitCategory":  "Section Marks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Section Head - Filled"
+                                   ],
+                         "bytes":  405504,
+                         "sha256":  "5e7ecd047157994fa5168c72e324b3776299937357e96aea2694256ba4447be1"
+                     },
+                     {
+                         "fileName":  "M_Section Head - No Arrow.rfa",
+                         "familyName":  "M_Section Head - No Arrow",
+                         "revitCategory":  "Section Marks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Section Head - No Arrow"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "cbf2fe3f6ae06517a36573d32b7150b6cb9036194a8f7f9ece5b3158f43f689d"
+                     },
+                     {
+                         "fileName":  "M_Section Tail - Filled Horizontal.rfa",
+                         "familyName":  "M_Section Tail - Filled Horizontal",
+                         "revitCategory":  "Section Marks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Section Tail - Filled Horizontal"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "49d276b83e7e1d171c5fa368d71d681c7bd9e6cf62a058ee46cab5c3768945b9"
+                     },
+                     {
+                         "fileName":  "M_Section Tail - Filled.rfa",
+                         "familyName":  "M_Section Tail - Filled",
+                         "revitCategory":  "Section Marks",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Section Tail - Filled"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "9e92c9a19c9d26d7bb597c606153385d285971c7c0ced328ee6a58579c2c9cb2"
+                     },
+                     {
+                         "fileName":  "M_Shower Stall-2D.rfa",
+                         "familyName":  "M_Shower Stall-2D",
+                         "revitCategory":  "Plumbing Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  2,
+                         "types":  [
+                                       "M_Shower Stall-2D",
+                                       "small"
+                                   ],
+                         "bytes":  438272,
+                         "sha256":  "65d99d213d1cce7792e2d47e635cdae9f68ba134d8beb1a30605852b6ee354f8"
+                     },
+                     {
+                         "fileName":  "M_Skylight.rfa",
+                         "familyName":  "M_Skylight",
+                         "revitCategory":  "Windows",
+                         "omniClass":  "",
+                         "phase":  "phase1-opening",
+                         "hostType":  "Roof",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "1180 x 1170mm"
+                                   ],
+                         "bytes":  483328,
+                         "sha256":  "dcc67483404d7c76fcaec2f3a564ce133c1b35c987cc5f6e596d3c4a8d14e9d1"
+                     },
+                     {
+                         "fileName":  "M_Slab Edge-Thickened.rfa",
+                         "familyName":  "M_Slab Edge-Thickened",
+                         "revitCategory":  "Profiles",
+                         "omniClass":  "",
+                         "phase":  "phase2-architecture",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "600 x 300mm"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "cc5bcbb3ec2b13f86dfb38b71502f669a0d085795491b24999c9ff1f0653c1bf"
+                     },
+                     {
+                         "fileName":  "M_Spot Elevation - Target Filled.rfa",
+                         "familyName":  "M_Spot Elevation - Target Filled",
+                         "revitCategory":  "Spot Elevation Symbols",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Spot Elevation - Target Filled"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "420024225c92d3f9117da5a0ea84a17011736ae9add802f47608f184e806b167"
+                     },
+                     {
+                         "fileName":  "M_Support - Metal - Circular.rfa",
+                         "familyName":  "M_Support - Metal - Circular",
+                         "revitCategory":  "Supports",
+                         "omniClass":  "",
+                         "phase":  "phase2-other",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Support - Metal - Circular"
+                                   ],
+                         "bytes":  495616,
+                         "sha256":  "c8d7aea75f4b1fe7a8399fd14683e14b85cb86196cd7ef4cde613a7d22906dbe"
+                     },
+                     {
+                         "fileName":  "M_TV - Flat Screen.rfa",
+                         "familyName":  "M_TV - Flat Screen",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "0810mm"
+                                   ],
+                         "bytes":  540672,
+                         "sha256":  "d898afdd6bb1c112f88295eaf0a15b530ec752c563976eeeb38e36009a21e15d"
+                     },
+                     {
+                         "fileName":  "M_View Reference.rfa",
+                         "familyName":  "M_View Reference",
+                         "revitCategory":  "View Reference",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_View Reference"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "e47484c999ecfac3325e9fd41876d48b182bb4ab9eb20166dc00d99c571aab88"
+                     },
+                     {
+                         "fileName":  "M_View Title.rfa",
+                         "familyName":  "M_View Title",
+                         "revitCategory":  "View Titles",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_View Title"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "eaac651a2ead8a9496594cb61d97a85d0465085d2d87720a87e61a81c2df60d5"
+                     },
+                     {
+                         "fileName":  "M_Wind Power Generator.rfa",
+                         "familyName":  "M_Wind Power Generator",
+                         "revitCategory":  "Site",
+                         "omniClass":  "",
+                         "phase":  "phase2-site-landscape",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "9 Meters High"
+                                   ],
+                         "bytes":  565248,
+                         "sha256":  "7cc24db305958a626e94a3ddf36878452961a6ea5bcf7a62385da8255ff5f7c2"
+                     },
+                     {
+                         "fileName":  "M_Window Tag.rfa",
+                         "familyName":  "M_Window Tag",
+                         "revitCategory":  "Window Tags",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "M_Window Tag"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "1306e61ccacc39ac007e19de103dee80903901602980378f5f78de4eda92e932"
+                     },
+                     {
+                         "fileName":  "Miele Built-in Microwave M 8260-2.rfa",
+                         "familyName":  "Miele Built-in Microwave M 8260-2",
+                         "revitCategory":  "Specialty Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Miele Microwave M 8260-2"
+                                   ],
+                         "bytes":  618496,
+                         "sha256":  "76aae69033e494514fe64ae605976f59a94677aabdeaef79dcdd65875c6a5074"
+                     },
+                     {
+                         "fileName":  "Miele Built-in Rangehood DA 2210.rfa",
+                         "familyName":  "Miele Built-in Rangehood DA 2210",
+                         "revitCategory":  "Specialty Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Rangehood DA-2210"
+                                   ],
+                         "bytes":  651264,
+                         "sha256":  "7ee8cfb168d9a88d9b4b1a2fffd473a4f117593b81a297cd6651006f98f2b39d"
+                     },
+                     {
+                         "fileName":  "Miele Built-under Dishwasher G 4101 U CS.rfa",
+                         "familyName":  "Miele Built-under Dishwasher G 4101 U CS",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Miele Built-under Dishwasher G 4101 U CS"
+                                   ],
+                         "bytes":  614400,
+                         "sha256":  "da0e731b6bba6b3cc2ca2bf4544e96f69fbd5502685b6aa96fa58cf4a6f6d78c"
+                     },
+                     {
+                         "fileName":  "Miele Induction Cooktop KM 6350 LPT.rfa",
+                         "familyName":  "Miele Induction Cooktop KM 6350 LPT",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Miele Induction Cooktop 6350 LPT"
+                                   ],
+                         "bytes":  696320,
+                         "sha256":  "7173ecd72b0a54fc61099d51d3be1480e3f43b8eaa254e5cbdafc7b30ef25205"
+                     },
+                     {
+                         "fileName":  "Miele MasterCool KF 1911 Vi.rfa",
+                         "familyName":  "Miele MasterCool KF 1911 Vi",
+                         "revitCategory":  "Specialty Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Miele Fridge/Freezer KF 1911 Vi"
+                                   ],
+                         "bytes":  1073152,
+                         "sha256":  "cb251d61759a3bb846c3aeb1b2ef93aa2602c8cb6da1b91bead086ed7f7a3c79"
+                     },
+                     {
+                         "fileName":  "Miele Oven H 5681 BP.rfa",
+                         "familyName":  "Miele Oven H 5681 BP",
+                         "revitCategory":  "Specialty Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Miele Oven H 5681 BP"
+                                   ],
+                         "bytes":  700416,
+                         "sha256":  "4379213adf0c6c941d8773ed5a0e00a4360c188af5b2f3b201a54a1fcf9c60a4"
+                     },
+                     {
+                         "fileName":  "Miele Tumble Dryer T 7944 C.rfa",
+                         "familyName":  "Miele Tumble Dryer T 7944 C",
+                         "revitCategory":  "Specialty Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Miele Tumble Dryer T 7944 C"
+                                   ],
+                         "bytes":  917504,
+                         "sha256":  "ee659e79db4a6b1d8a3e1caf4686bf18dc3eb10d319299ed5fa434a08774d81d"
+                     },
+                     {
+                         "fileName":  "Miele Washing Machine W 5820 WPS.rfa",
+                         "familyName":  "Miele Washing Machine W 5820 WPS",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Miele Washing Machine W 5820 WPS"
+                                   ],
+                         "bytes":  655360,
+                         "sha256":  "c687ff49b006ad3b670bc3b41810715ca31ff521fc8484165d0972f90450842e"
+                     },
+                     {
+                         "fileName":  "North Arrow 2.rfa",
+                         "familyName":  "North Arrow 2",
+                         "revitCategory":  "Generic Annotations",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "North Arrow 2"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "898fbb2e7114c90e5f4c830c515aba86a474bf2a28a72b80843c59d8aa9633ae"
+                     },
+                     {
+                         "fileName":  "Photovoltaic-Panel-SolarWorld-SunModule-(235-240).rfa",
+                         "familyName":  "Photovoltaic-Panel-SolarWorld-SunModule-(235-240)",
+                         "revitCategory":  "Electrical Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-other",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "SunModule SW 245 Silver Mono - 10 Deg. Angle"
+                                   ],
+                         "bytes":  1216512,
+                         "sha256":  "9cba3b977e78dddfc624516a68e1be7620c92ce1213bca44c5199f740a855f95"
+                     },
+                     {
+                         "fileName":  "Planting Tag.rfa",
+                         "familyName":  "Planting Tag",
+                         "revitCategory":  "Planting Tags",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Boxed"
+                                   ],
+                         "bytes":  401408,
+                         "sha256":  "e1d44b9a5c0451d14350b2b3129fbb396bd379ef59681ec2bd1b8b3d7eed3688"
+                     },
+                     {
+                         "fileName":  "Pocket_Slider_Door_5851.rfa",
+                         "familyName":  "Pocket_Slider_Door_5851",
+                         "revitCategory":  "Doors",
+                         "omniClass":  "",
+                         "phase":  "phase1-opening",
+                         "hostType":  "Wall",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "2.027 x 0.945"
+                                   ],
+                         "bytes":  618496,
+                         "sha256":  "ffc2a0e985456f0e567b7c69e4409fe6663580082a62b695210971b085f4ccee"
+                     },
+                     {
+                         "fileName":  "Property Line Tag.rfa",
+                         "familyName":  "Property Line Tag",
+                         "revitCategory":  "Property Line Segment Tags",
+                         "omniClass":  "",
+                         "phase":  "phase2-annotation-tag",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Degress Minutes Seconds"
+                                   ],
+                         "bytes":  405504,
+                         "sha256":  "4d9a5f50a205fcdcaf241576ab09554ac290146262cd70ae2ebab08a08747c12"
+                     },
+                     {
+                         "fileName":  "RPC Female.rfa",
+                         "familyName":  "RPC Female",
+                         "revitCategory":  "Entourage",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "YinYin"
+                                   ],
+                         "bytes":  425984,
+                         "sha256":  "3864415e73ed12592362c254b42d038aa130d906a4218958a80f61834b0b1860"
+                     },
+                     {
+                         "fileName":  "RPC Male.rfa",
+                         "familyName":  "RPC Male",
+                         "revitCategory":  "Entourage",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Alex"
+                                   ],
+                         "bytes":  425984,
+                         "sha256":  "104cb774242aa1cd53d7541010ea124fb6aac674e74ff071450aac125a456da7"
+                     },
+                     {
+                         "fileName":  "RPC Tree - Deciduous.rfa",
+                         "familyName":  "RPC Tree - Deciduous",
+                         "revitCategory":  "Planting",
+                         "omniClass":  "",
+                         "phase":  "phase2-site-landscape",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  7,
+                         "types":  [
+                                       "Red Ash - 25\u0027",
+                                       "Hawthorn - 25\u0027",
+                                       "Honey Locust - 25\u0027",
+                                       "Largetooth Aspen - 25\u0027",
+                                       "Lombardy Poplar - 40\u0027",
+                                       "Red Maple - 30\u0027",
+                                       "Scarlet Oak - 42\u0027"
+                                   ],
+                         "bytes":  491520,
+                         "sha256":  "a0a566919d402e8929d756269b1cb43723a26df25a532a66e8669a90646d9a98"
+                     },
+                     {
+                         "fileName":  "Seat - Single with Island.rfa",
+                         "familyName":  "Seat - Single with Island",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Model with Island"
+                                   ],
+                         "bytes":  552960,
+                         "sha256":  "1521ab3f1cb97b0978fa3d677d48781b46a9df850b5e0736e1c5240854cd368d"
+                     },
+                     {
+                         "fileName":  "Seating - Artemis - Lounge chair.rfa",
+                         "familyName":  "Seating - Artemis - Lounge chair",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Seating - Artemis - Lounge chair"
+                                   ],
+                         "bytes":  1159168,
+                         "sha256":  "2b62e28089204a6cae52214a89804bd66dfd6c1c5e0e43a55544e9369a98008a"
+                     },
+                     {
+                         "fileName":  "SH_Lighting-Pendant-Litecontrol-Mod66-8_Foot_09.rfa",
+                         "familyName":  "SH_Lighting-Pendant-Litecontrol-Mod66-8_Foot_09",
+                         "revitCategory":  "Lighting Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "Face",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "P-D-66N28T8"
+                                   ],
+                         "bytes":  524288,
+                         "sha256":  "1165ad242aac91d322e7a80473c6164222ebc5df381207a18162211b529f6c90"
+                     },
+                     {
+                         "fileName":  "Side Table 2 (2).rfa",
+                         "familyName":  "Side Table 2 (2)",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Side Table 2 (2)"
+                                   ],
+                         "bytes":  532480,
+                         "sha256":  "d7eac9994bba96d672425841adf4d8137a29a06ea838e1c88174958748ba2a68"
+                     },
+                     {
+                         "fileName":  "Single Window.rfa",
+                         "familyName":  "Single Window",
+                         "revitCategory":  "Windows",
+                         "omniClass":  "",
+                         "phase":  "phase1-opening",
+                         "hostType":  "Wall",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Standard"
+                                   ],
+                         "bytes":  548864,
+                         "sha256":  "c9c8c0ef6f688daa9098270ce113ed33246c2962eb9821de4f740892edd24da2"
+                     },
+                     {
+                         "fileName":  "Single-Flush.rfa",
+                         "familyName":  "Single-Flush",
+                         "revitCategory":  "Doors",
+                         "omniClass":  "",
+                         "phase":  "phase1-opening",
+                         "hostType":  "Wall",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "800 x 2100"
+                                   ],
+                         "bytes":  462848,
+                         "sha256":  "28512cc84a61cbdd34a176804463b2ec96c32bdee5baed51966167ba7d4b2afb"
+                     },
+                     {
+                         "fileName":  "Sink-Offset-Kohler-Vault-3823_4.rfa",
+                         "familyName":  "Sink-Offset-Kohler-Vault-3823_4",
+                         "revitCategory":  "Plumbing Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "Face",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Steel-Stainless-NA"
+                                   ],
+                         "bytes":  651264,
+                         "sha256":  "eee84294fe51b753af21f3e51ff8b06ba70969f88c727deb86c255923565eff6"
+                     },
+                     {
+                         "fileName":  "Sofa - Ottoman.rfa",
+                         "familyName":  "Sofa - Ottoman",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  2,
+                         "types":  [
+                                       "W600XD600",
+                                       "W600XD600 2"
+                                   ],
+                         "bytes":  487424,
+                         "sha256":  "b78a228d0d374757887b2993da1e5a5189a8de00df205599f848aca0d3b5fc0e"
+                     },
+                     {
+                         "fileName":  "Table-Dining 01 (M).rfa",
+                         "familyName":  "Table-Dining 01 (M)",
+                         "revitCategory":  "Furniture",
+                         "omniClass":  "",
+                         "phase":  "phase2-furniture-casework",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "1800 x 900 mm"
+                                   ],
+                         "bytes":  503808,
+                         "sha256":  "e9b3b4e77f595e732c7a60552d94c6afb4c9e57303dee90d13711d20bd54dfde"
+                     },
+                     {
+                         "fileName":  "Trck_BswySystms_Cooper_RSA_Profile Series_AR111 Closed Back Integral Xfmr.rfa",
+                         "familyName":  "Trck_BswySystms_Cooper_RSA_Profile Series_AR111 Closed Back Integral Xfmr",
+                         "revitCategory":  "Lighting Fixtures",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "Face",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Trck_BswySystms_Cooper_RSA_Profile Series_AR111 Closed Back Integral Xfmr"
+                                   ],
+                         "bytes":  1384448,
+                         "sha256":  "20408e7670d759ec482d4fcd664912ae0e61f5a8a2bac5641d932b86a7c13173"
+                     },
+                     {
+                         "fileName":  "Vase (3)-with Flower.rfa",
+                         "familyName":  "Vase (3)-with Flower",
+                         "revitCategory":  "Specialty Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Vase (3)-with Flower"
+                                   ],
+                         "bytes":  536576,
+                         "sha256":  "b22d8556ba7e52eb966a8db1f8f466573469fbec6536b11487f174466d8e2143"
+                     },
+                     {
+                         "fileName":  "Walvit_Hung Bowl_604118 W.rfa",
+                         "familyName":  "Walvit_Hung Bowl_604118 W",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Walvit"
+                                   ],
+                         "bytes":  921600,
+                         "sha256":  "9a8e15f3b29b050f1d4e43ade2a317b32865c960c030be1faf2b5468525457d0"
+                     },
+                     {
+                         "fileName":  "Water Glass.rfa",
+                         "familyName":  "Water Glass",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Water Glass"
+                                   ],
+                         "bytes":  499712,
+                         "sha256":  "b5600e2fdbcba5c88233e23264efc70348b75c3745b32c3501e152dc3cd9b016"
+                     },
+                     {
+                         "fileName":  "White Porcelain Plate.rfa",
+                         "familyName":  "White Porcelain Plate",
+                         "revitCategory":  "Generic Models",
+                         "omniClass":  "",
+                         "phase":  "phase2-generic-model",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Fine China - Plate"
+                                   ],
+                         "bytes":  479232,
+                         "sha256":  "09e258be7d904f3c965df5d8053d90b1ad2cc9a98ddc62e767bacc343840745a"
+                     },
+                     {
+                         "fileName":  "Wine Bottles.rfa",
+                         "familyName":  "Wine Bottles",
+                         "revitCategory":  "Specialty Equipment",
+                         "omniClass":  "",
+                         "phase":  "phase2-fixture-appliance",
+                         "hostType":  "",
+                         "revitVersion":  "2024",
+                         "sharedFamily":  false,
+                         "roomCalculationPoint":  false,
+                         "typeCount":  1,
+                         "types":  [
+                                       "Wine Bottles"
+                                   ],
+                         "bytes":  462848,
+                         "sha256":  "bae2ae358c973fcd91d29eec8417a3e1cd17d7775ad81b13bbe7fdfae10184aa"
+                     }
+                 ]
+}
