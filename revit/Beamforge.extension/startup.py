@@ -136,6 +136,30 @@ def _register_routes_or_server():
                     res = _DISPATCHER.dispatch("model_sync", payload, _ENV, timeout_sec=30)
                     self._send_json(200 if res.get("ok") else 422, res)
                     return
+                if path == "/beamforge/documentation/run":
+                    res = _DISPATCHER.dispatch("documentation_run", payload, _ENV, timeout_sec=180)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
+                if path == "/beamforge/qa/base-points":
+                    res = _DISPATCHER.dispatch("qa_base_points", payload, _ENV, timeout_sec=30)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
+                if path == "/beamforge/qa/filters-and-views":
+                    res = _DISPATCHER.dispatch("qa_filters_views", payload, _ENV, timeout_sec=120)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
+                if path == "/beamforge/qa/revision-clouds":
+                    res = _DISPATCHER.dispatch("qa_revision_clouds", payload, _ENV, timeout_sec=60)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
+                if path == "/beamforge/study/rules":
+                    res = _DISPATCHER.dispatch("study_rules", payload, _ENV, timeout_sec=90)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
+                if path == "/beamforge/environment/run":
+                    res = _DISPATCHER.dispatch("environment_run", payload, _ENV, timeout_sec=180)
+                    self._send_json(200 if res.get("ok") else 422, res)
+                    return
                 self._send_json(404, {"error": "Not found"})
             except Exception as ex:
                 _bridge_log("POST {0} error: {1}\n{2}".format(path, ex, traceback.format_exc()))

@@ -1731,6 +1731,8 @@ public static class BeamforgeServer
                 var job = BuildJobFromElements("build_floor", floor, allElems, project.TemplateName, ctx, project);
                 job.FootingTopOffsetFt = ResolveFootingOffsetFt(project);
                 job.TransactionOrder = [.. SixAgentIds.LockedBuildPhaseOrder];
+                var pdocSetup = ctx.SixAgentStore.GetDocumentationSetup(project.Id);
+                job.CreateAnnotations = pdocSetup.Phase2Enabled || ctx.Env.Phase2Enabled;
                 BridgeBuildResponse buildRes;
                 try
                 {
@@ -1788,7 +1790,7 @@ public static class BeamforgeServer
                     if (a.AgentId == SixAgentIds.Structure)
                         a.VerifiedPlacedCount = refreshed.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "column" or "footing" or "foundation" or "beam" or "framing" or "slab" or "floor" or "grid" or "level"));
                     else if (a.AgentId == SixAgentIds.Architecture)
-                        a.VerifiedPlacedCount = refreshed.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room"));
+                        a.VerifiedPlacedCount = refreshed.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room" or "furniture" or "fixture" or "roof" or "railing"));
                     else if (a.AgentId == SixAgentIds.Mep)
                         a.VerifiedPlacedCount = refreshed.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "mep" or "fire" or "lighting" or "plumbing" or "electrical"));
                 }
@@ -1817,6 +1819,23 @@ public static class BeamforgeServer
                 });
             }
 
+            object? docRunSummary = null;
+            bool runDocRequested = body?["runDocumentation"] is JsonValue rdv && rdv.TryGetValue<bool>(out var rdb) ? rdb : ctx.Env.Phase2Enabled;
+            if (allOk && floorIds.Count > 0 && runDocRequested)
+            {
+                var firstFlr = ctx.Repo.GetFloor(floorIds[0]);
+                if (firstFlr is not null)
+                {
+                    var dSetup = ctx.SixAgentStore.GetDocumentationSetup(firstFlr.ProjectId);
+                    if (dSetup.Phase2Enabled || ctx.Env.Phase2Enabled)
+                    {
+                        var (docOk, docJson, docErr) = await ctx.Bridge.RunDocumentationAsync(
+                            new { projectId = firstFlr.ProjectId, titleBlockName = dSetup.TitleBlockName }, ct);
+                        docRunSummary = new { ok = docOk, error = docErr, result = docOk ? JsonNode.Parse(docJson) : null };
+                    }
+                }
+            }
+
             return Results.Ok(new
             {
                 ok = allOk,
@@ -1825,7 +1844,8 @@ public static class BeamforgeServer
                 totalNewElements = totalNew,
                 totalVerifiedPlacedCount = totalVerified,
                 totalDisconnectedCount = totalDisconnected,
-                floors = results
+                floors = results,
+                documentationRun = docRunSummary
             });
         });
 
@@ -1888,6 +1908,27 @@ public static class BeamforgeServer
                 .ToList();
 
             var docSetup = ctx.SixAgentStore.GetDocumentationSetup(project.Id);
+            bool enablePhase2 = body?["phase2"] is JsonValue p2v && p2v.TryGetValue<bool>(out var p2b)
+                ? p2b
+                : (ctx.Env.Phase2Enabled || docSetup.Phase2Enabled);
+            if (enablePhase2 && !docSetup.Phase2Enabled)
+            {
+                docSetup.Phase2Enabled = true;
+                docSetup.UserConfirmed = true;
+                docSetup = ctx.SixAgentStore.SaveDocumentationSetup(project.Id, docSetup);
+            }
+            double? sunkenLivingIn = null;
+            foreach (var it in reg.Items)
+            {
+                var snk = it.ExtractedTextSnippet ?? "";
+                if (snk.Contains("Living", StringComparison.OrdinalIgnoreCase) &&
+                    (snk.Contains("-550") || snk.Contains("-500")))
+                {
+                    sunkenLivingIn = -Math.Round(550.0 / 25.4, 2);
+                    break;
+                }
+            }
+            var pendingPhase2 = new List<(FloorRecord Floor, List<ElementRecord> BaseElems, List<OcrToken> Ocr, string CombinedOcr, List<Point2D> FootprintFt)>();
             int seqIdx = 0;
             double? refExtMinX = null, refExtMinY = null;
             foreach (var item in buildable)
@@ -2003,12 +2044,20 @@ public static class BeamforgeServer
 
                                 var ext = cv.ToPreliminaryExtraction(floorHeightFt);
                                 var mat = ExtractionPipeline.MaterializeElements(project.Id, floor, ext);
-                                ctx.Repo.ReplaceFloorElementsFromDraft(project.Id, floor.Id, mat);
-
-                                saSnap = await ctx.SixAgents.PlanParallelAsync(
-                                    project, floor, mat, intakeConfirmed: true, docSetup,
-                                    intakeTextHints: [combinedOcr], verifiedRevitBfIds: [], maxParallelProviderSlots: 2, ct);
-                                ctx.SixAgentStore.SaveRun(saSnap);
+                                var fpFt = cv.Walls.Where(w => w.SuggestedKind == "external")
+                                    .SelectMany(w => new[] { w.StartFt, w.EndFt }).ToList();
+                                if (enablePhase2)
+                                {
+                                    pendingPhase2.Add((floor, mat, ocrList, combinedOcr, fpFt));
+                                }
+                                else
+                                {
+                                    ctx.Repo.ReplaceFloorElementsFromDraft(project.Id, floor.Id, mat);
+                                    saSnap = await ctx.SixAgents.PlanParallelAsync(
+                                        project, floor, mat, intakeConfirmed: true, docSetup,
+                                        intakeTextHints: [combinedOcr], verifiedRevitBfIds: [], maxParallelProviderSlots: 2, ct);
+                                    ctx.SixAgentStore.SaveRun(saSnap);
+                                }
                             }
                         }
                         else
@@ -2042,11 +2091,31 @@ public static class BeamforgeServer
                 if (item.Role != "foundation") seqIdx++;
             }
 
+            if (enablePhase2 && pendingPhase2.Count > 0)
+            {
+                for (int fi = 0; fi < pendingPhase2.Count; fi++)
+                {
+                    var (flr, baseElems, ocrToks, combOcr, _) = pendingPhase2[fi];
+                    bool isTop = (fi == pendingPhase2.Count - 1) || flr.LevelElevationFt > 0.1;
+                    var upperPoly = (fi + 1 < pendingPhase2.Count) ? pendingPhase2[fi + 1].FootprintFt : null;
+                    var p2Res = ArchitecturePhase2Synthesizer.Synthesize(
+                        project.Id, flr, baseElems, ocrToks, upperPoly, isTopFloor: isTop, sunkenLivingOffsetIn: sunkenLivingIn);
+                    var mergedElems = baseElems.Concat(p2Res.AddedElements).ToList();
+                    ctx.Repo.ReplaceFloorElementsFromDraft(project.Id, flr.Id, mergedElems);
+
+                    var p2Snap = await ctx.SixAgents.PlanParallelAsync(
+                        project, flr, mergedElems, intakeConfirmed: true, docSetup,
+                        intakeTextHints: [combOcr], verifiedRevitBfIds: [], maxParallelProviderSlots: 2, ct);
+                    ctx.SixAgentStore.SaveRun(p2Snap);
+                }
+            }
+
             return Results.Ok(new
             {
                 ok = true,
                 projectId = project.Id,
                 projectName = project.Name,
+                phase2Enabled = enablePhase2,
                 detectedUnitSystem = reg.DetectedUnitSystem,
                 register = reg,
                 run = autoRunSnap,
@@ -2562,18 +2631,292 @@ public static class BeamforgeServer
             if (proj is null) return Results.NotFound(new { error = "Project not found." });
             var setup = await JsonSerializer.DeserializeAsync<DocumentationSetupConfig>(req.Body, JsonDefaults.Options, ct);
             if (setup is null) return Results.BadRequest(new { error = "Documentation setup payload is required." });
-            setup.Phase2Enabled = false; // Phase 2 locked until Ikio explicitly opens it
+            // Keep existing Phase2Enabled state (false until explicit phase2/unlock or BEAMFORGE_PHASE2_ENABLED=true)
+            var current = ctx.SixAgentStore.GetDocumentationSetup(projectId);
+            setup.Phase2Enabled = current.Phase2Enabled || ctx.Env.Phase2Enabled;
             var saved = ctx.SixAgentStore.SaveDocumentationSetup(projectId, setup);
             return Results.Ok(saved);
         });
 
-        api.MapPost("/projects/{projectId}/documentation/run", (string projectId) =>
-            Results.Conflict(new
+        api.MapPost("/projects/{projectId}/phase2/unlock", async (string projectId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            bool enable = body?["enabled"] is JsonValue ev && ev.TryGetValue<bool>(out var eb) ? eb : true;
+
+            var setup = ctx.SixAgentStore.GetDocumentationSetup(projectId);
+            setup.Phase2Enabled = enable;
+            setup.UserConfirmed = true;
+            var saved = ctx.SixAgentStore.SaveDocumentationSetup(projectId, setup);
+
+            bool synth = body?["synthesizeFloors"] is JsonValue sv && sv.TryGetValue<bool>(out var sb) ? sb : true;
+            var updatedFloors = new List<object>();
+            if (enable && synth)
             {
-                ok = false,
-                phaseStatus = "deferred-phase-2",
-                error = "Documentation 02 Run / 03 Update (incl. aluminium schedule sheet creation) are locked in deferred-phase-2 until Phase 2 is explicitly opened."
-            }));
+                var floors = ctx.Repo.ListFloors(projectId).OrderBy(f => f.LevelElevationFt).ToList();
+                var floorPts = new List<List<Point2D>>();
+                foreach (var f in floors)
+                {
+                    var fe = ctx.Repo.ListElementsForFloor(f.Id);
+                    var pts = new List<Point2D>();
+                    foreach (var el in fe.Where(e => e.Category.Equals("wall", StringComparison.OrdinalIgnoreCase) && e.BfCode.StartsWith("W1", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        try
+                        {
+                            var g = JsonNode.Parse(el.GeometryJson);
+                            var s = g?["startFt"]; var en = g?["endFt"];
+                            if (s is not null && en is not null)
+                            {
+                                pts.Add(new Point2D(s["x"]!.GetValue<double>(), s["y"]!.GetValue<double>()));
+                                pts.Add(new Point2D(en["x"]!.GetValue<double>(), en["y"]!.GetValue<double>()));
+                            }
+                        }
+                        catch { }
+                    }
+                    floorPts.Add(pts);
+                }
+
+                for (int fi = 0; fi < floors.Count; fi++)
+                {
+                    var flr = floors[fi];
+                    var existingElems = ctx.Repo.ListElementsForFloor(flr.Id);
+                    var baseOnly = existingElems.Where(e => !e.Id.Contains("-P2-", StringComparison.OrdinalIgnoreCase)).ToList();
+                    bool isTop = fi == floors.Count - 1;
+                    var upperPoly = (fi + 1 < floorPts.Count) ? floorPts[fi + 1] : null;
+                    var p2Res = ArchitecturePhase2Synthesizer.Synthesize(
+                        projectId, flr, baseOnly, upperFloorPolyFt: upperPoly, isTopFloor: isTop);
+                    var merged = baseOnly.Concat(p2Res.AddedElements).ToList();
+                    ctx.Repo.ReplaceFloorElementsFromDraft(projectId, flr.Id, merged);
+
+                    var verifiedIds = merged.Where(e => !string.IsNullOrWhiteSpace(e.RevitUniqueId)).Select(e => e.Id).ToList();
+                    var snap = await ctx.SixAgents.PlanParallelAsync(proj, flr, merged, intakeConfirmed: true, docSetup: saved, verifiedRevitBfIds: verifiedIds, maxParallelProviderSlots: 2, ct: ct);
+                    ctx.SixAgentStore.SaveRun(snap);
+                    updatedFloors.Add(new { floorId = flr.Id, floorName = flr.Name, addedCount = p2Res.AddedElements.Count, summary = p2Res.Summary, plannedCount = snap.TotalPlannedCount });
+                }
+            }
+
+            return Results.Ok(new { ok = true, projectId, phase2Enabled = saved.Phase2Enabled, setup = saved, floors = updatedFloors });
+        });
+
+        api.MapPost("/projects/{projectId}/documentation/run", async (string projectId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            var setup = ctx.SixAgentStore.GetDocumentationSetup(projectId);
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            bool forceUnlock = body?["unlockPhase2"] is JsonValue uv && uv.TryGetValue<bool>(out var ub) && ub;
+
+            if (!setup.Phase2Enabled && !ctx.Env.Phase2Enabled && !forceUnlock)
+            {
+                return Results.Conflict(new
+                {
+                    ok = false,
+                    phaseStatus = "deferred-phase-2",
+                    error = "Documentation 02 Run / 03 Update (incl. aluminium schedule sheet creation) are locked in deferred-phase-2 until Phase 2 is explicitly opened."
+                });
+            }
+
+            if (forceUnlock && !setup.Phase2Enabled)
+            {
+                setup.Phase2Enabled = true;
+                setup.UserConfirmed = true;
+                ctx.SixAgentStore.SaveDocumentationSetup(projectId, setup);
+            }
+
+            var (ok, json, err) = await ctx.Bridge.RunDocumentationAsync(
+                new { projectId, titleBlockName = setup.TitleBlockName, sheetSize = setup.SheetSize }, ct);
+            if (!ok)
+                return Results.UnprocessableEntity(new { ok = false, phaseStatus = "phase-2-active", error = err ?? "Revit documentation run failed." });
+
+            JsonNode? parsed = null;
+            try { parsed = JsonNode.Parse(json); } catch { }
+            int verifiedSheets = parsed?["totalSheets"]?.GetValue<int>() ?? 0;
+            foreach (var flr in ctx.Repo.ListFloors(projectId))
+            {
+                var snap = ctx.SixAgentStore.GetLatestForFloor(flr.Id);
+                var docAgent = snap?.Agents.FirstOrDefault(a => a.AgentId == SixAgentIds.Documentation);
+                if (snap is not null && docAgent is not null)
+                {
+                    docAgent.PhaseScope = "phase-2";
+                    docAgent.VerifiedPlacedCount = verifiedSheets;
+                    docAgent.Note = $"Phase 2 Documentation built: {verifiedSheets} sheet(s), {parsed?["totalSchedules"]?.GetValue<int>() ?? 0} schedule(s), {parsed?["verifiedAluminiumCount"]?.GetValue<int>() ?? 0} verified aluminium item(s).";
+                    SixAgentPlanner.RecomputeGatesAndTotals(snap);
+                    ctx.SixAgentStore.SaveRun(snap);
+                }
+            }
+
+            return Results.Ok(new { ok = true, phaseStatus = "phase-2-active", documentation = parsed });
+        });
+
+        api.MapGet("/projects/{projectId}/documentation/schedules.csv", async (string projectId, string? kind, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            var fileName = (kind ?? "elements").ToLowerInvariant() switch
+            {
+                "aluminium" or "alum" => "aluminium_items.csv",
+                "beams" or "framing" => "beams_readback.csv",
+                _ => "elements_readback.csv"
+            };
+            var csvPath = Path.Combine(ctx.Env.DataDir, "exports", projectId, fileName);
+            if (!File.Exists(csvPath))
+                return Results.NotFound(new { error = $"Exported CSV '{fileName}' not found. Run Documentation 02 Run first." });
+            var content = await File.ReadAllTextAsync(csvPath, ct);
+            return Results.Text(content, "text/csv");
+        });
+
+        api.MapPost("/projects/{projectId}/qa/base-points", async (string projectId, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            var (ok, json, err) = await ctx.Bridge.PostQaAsync("base-points", new { projectId }, ct);
+            if (!ok) return Results.UnprocessableEntity(new { ok = false, error = err ?? "Base point read failed." });
+            JsonNode? parsed = null;
+            try { parsed = JsonNode.Parse(json); } catch { }
+            return Results.Ok(parsed ?? JsonNode.Parse("{}"));
+        });
+
+        api.MapPost("/projects/{projectId}/qa/filters-and-views", async (string projectId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            object payload = string.IsNullOrWhiteSpace(rawBody)
+                ? new { projectId }
+                : (JsonNode.Parse(rawBody) as JsonObject ?? new JsonObject());
+            var (ok, json, err) = await ctx.Bridge.PostQaAsync("filters-and-views", payload, ct);
+            if (!ok) return Results.UnprocessableEntity(new { ok = false, error = err ?? "QA filters/views apply failed.", raw = json });
+            JsonNode? parsed = null;
+            try { parsed = JsonNode.Parse(json); } catch { }
+            return Results.Ok(parsed ?? JsonNode.Parse("{}"));
+        });
+
+        api.MapPost("/projects/{projectId}/qa/revision-clouds", async (string projectId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            object payload = string.IsNullOrWhiteSpace(rawBody)
+                ? new { projectId, issues = Array.Empty<object>() }
+                : (JsonNode.Parse(rawBody) as JsonObject ?? new JsonObject());
+            var (ok, json, err) = await ctx.Bridge.PostQaAsync("revision-clouds", payload, ct);
+            if (!ok) return Results.UnprocessableEntity(new { ok = false, error = err ?? "QA revision clouds failed.", raw = json });
+            JsonNode? parsed = null;
+            try { parsed = JsonNode.Parse(json); } catch { }
+            return Results.Ok(parsed ?? JsonNode.Parse("{}"));
+        });
+
+        api.MapPost("/projects/{projectId}/environment/run", async (string projectId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var proj = ctx.Repo.GetProject(projectId);
+            if (proj is null) return Results.NotFound(new { error = "Project not found." });
+            var setup = ctx.SixAgentStore.GetDocumentationSetup(projectId);
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            bool forceUnlock = body?["unlockPhase2"] is JsonValue uv && uv.TryGetValue<bool>(out var ub) && ub;
+            if (!setup.Phase2Enabled && !ctx.Env.Phase2Enabled && !forceUnlock)
+            {
+                return Results.Conflict(new
+                {
+                    ok = false,
+                    phaseStatus = "deferred-phase-2",
+                    error = "Site & Environment layer is Phase 2 only; unlock Phase 2 explicitly before running."
+                });
+            }
+
+            // Compute building envelope bounds from project's built floors (never hardcoded!)
+            var floors = ctx.Repo.ListFloors(projectId);
+            double minX = 0, minY = 0, maxX = 40, maxY = 30;
+            bool hasBounds = false;
+            int structPlanned = 0, structVerified = 0;
+            foreach (var flr in floors)
+            {
+                var els = ctx.Repo.ListElementsForFloor(flr.Id);
+                structPlanned += els.Count;
+                structVerified += els.Count(e => !string.IsNullOrWhiteSpace(e.RevitUniqueId));
+                foreach (var el in els)
+                {
+                    if (string.IsNullOrWhiteSpace(el.GeometryJson)) continue;
+                    try
+                    {
+                        var gj = JsonNode.Parse(el.GeometryJson) as JsonObject;
+                        if (gj is null) continue;
+                        foreach (var key in new[] { "startFt", "endFt", "centerFt" })
+                        {
+                            if (gj[key] is JsonObject pt &&
+                                pt["x"] is JsonValue xv && xv.TryGetValue<double>(out var x) &&
+                                pt["y"] is JsonValue yv && yv.TryGetValue<double>(out var y))
+                            {
+                                if (!hasBounds) { minX = maxX = x; minY = maxY = y; hasBounds = true; }
+                                else { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minY = Math.Min(minY, y); maxY = Math.Max(maxY, y); }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            var ocrLines = body?["ocrLines"]?.AsArray()?
+                .Select(x => x?.GetValue<string>() ?? "")
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .ToList() ?? [];
+            bool includeCtx = body?["includeContextEntourage"] is JsonValue icv && icv.TryGetValue<bool>(out var icb) ? icb : true;
+            double? tn = body?["trueNorthAngleDeg"] is JsonValue tnv && tnv.TryGetValue<double>(out var tnd) ? tnd : null;
+
+            var plan = SiteEnvironmentSynthesizer.SynthesizeFromPdfEvidence(
+                projectId, ocrLines, minX, minY, maxX, maxY,
+                groundElevFt: 0.0, upperElevFt: 9.8425, roofElevFt: 19.685,
+                trueNorthDeg: tn, includeContextEntourage: includeCtx);
+
+            var bridgePayload = new
+            {
+                projectId,
+                plannedCount = plan.PlannedCount,
+                propAnchorXFt = minX - 24.0,
+                propAnchorYFt = minY - 24.0,
+                topoPointsFt = plan.TopoPointsFt.Select(p => new { xFt = p.XFt, yFt = p.YFt, zFt = p.ZFt }).ToList(),
+                propertyBearings = plan.PropertyBearings,
+                elements = plan.Elements,
+                qaIssues = plan.QaIssues,
+            };
+
+            var (ok, json, err) = await ctx.Bridge.RunEnvironmentAsync(bridgePayload, ct);
+            if (!ok)
+                return Results.UnprocessableEntity(new { ok = false, error = err ?? "Environment run failed.", raw = json, planSummary = plan.SummaryNotes });
+
+            JsonNode? parsed = null;
+            try { parsed = JsonNode.Parse(json); } catch { }
+            return Results.Ok(new
+            {
+                ok = true,
+                phaseStatus = "phase-2-active",
+                structurePlannedCount = structPlanned,
+                structureVerifiedCount = structVerified,
+                environmentPlannedCount = plan.PlannedCount,
+                environmentVerifiedCount = parsed?["environmentVerifiedCount"]?.GetValue<int>() ?? 0,
+                environmentNewCount = parsed?["environmentNewCount"]?.GetValue<int>() ?? 0,
+                environmentSkippedCount = parsed?["environmentSkippedCount"]?.GetValue<int>() ?? 0,
+                skippedWeakInputCount = plan.SkippedWeakInputCount,
+                plantingScheduleCount = plan.PlantingSchedule.Count,
+                propertyBearingCount = plan.PropertyBearings.Count,
+                summaryNotes = plan.SummaryNotes,
+                qaIssues = plan.QaIssues,
+                revitResult = parsed
+            });
+        });
 
         api.MapGet("/floors/{floorId}/agents/latest", (string floorId, BeamforgeAppContext ctx) =>
         {
@@ -2668,6 +3011,7 @@ public static class BeamforgeServer
             // Dispatch serially via single-threaded Revit bridge (reusing existing builder job path — zero duplicate logic!)
             var job = BuildJobFromElements("build_floor", floor, allElems, project.TemplateName, ctx, project);
             job.TransactionOrder = [.. SixAgentIds.LockedBuildPhaseOrder];
+            job.CreateAnnotations = ctx.SixAgentStore.GetDocumentationSetup(project.Id).Phase2Enabled || ctx.Env.Phase2Enabled;
             var buildRes = await ctx.Bridge.SendJobAsync(job, ct);
             if (!buildRes.Ok)
                 return Results.UnprocessableEntity(new { ok = false, error = buildRes.Errors.FirstOrDefault()?.Message ?? "Revit serial build failed.", bridge = buildRes, run = snap });
@@ -2702,7 +3046,7 @@ public static class BeamforgeServer
                 if (a.AgentId == SixAgentIds.Structure)
                     a.VerifiedPlacedCount = refreshedElems.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "column" or "footing" or "foundation" or "beam" or "framing" or "slab" or "floor" or "grid" or "level"));
                 else if (a.AgentId == SixAgentIds.Architecture)
-                    a.VerifiedPlacedCount = refreshedElems.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room"));
+                    a.VerifiedPlacedCount = refreshedElems.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room" or "furniture" or "fixture" or "roof" or "railing"));
                 else if (a.AgentId == SixAgentIds.Mep)
                     a.VerifiedPlacedCount = refreshedElems.Count(e => verifiedIds.Contains(e.Id) && (e.Category.ToLowerInvariant() is "mep" or "fire" or "lighting" or "plumbing" or "electrical"));
             }

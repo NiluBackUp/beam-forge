@@ -5,8 +5,7 @@ try:
 except ImportError:
     import queue as Queue
 import threading
-from beamforge import builder
-from beamforge import vg_sync
+from beamforge import builder, documentation_builder, qa_filters_views, sample_rule_extractor, site_environment_builder, vg_sync
 
 try:
     from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
@@ -61,6 +60,19 @@ if HAS_UI:
                         item.result = vg_sync.get_live_families(doc, item.payload.get("category"))
                     elif item.kind == "model_sync":
                         item.result = vg_sync.sync_model_elements(doc, item.payload.get("floorId"))
+                    elif item.kind == "documentation_run":
+                        item.result = documentation_builder.run_documentation(doc, item.env, item.payload)
+                    elif item.kind == "qa_base_points":
+                        data_dir = (item.env or {}).get("BEAMFORGE_DATA_DIR")
+                        item.result = qa_filters_views.read_and_log_base_points(doc, data_dir=data_dir)
+                    elif item.kind == "qa_filters_views":
+                        item.result = qa_filters_views.apply_bf_filters_and_views(doc, env=item.env, payload=item.payload)
+                    elif item.kind == "qa_revision_clouds":
+                        item.result = qa_filters_views.create_qa_revision_clouds(doc, env=item.env, issues=(item.payload or {}).get("issues", []))
+                    elif item.kind == "study_rules":
+                        item.result = sample_rule_extractor.extract_general_rules(doc, output_path=(item.payload or {}).get("outputPath"))
+                    elif item.kind == "environment_run":
+                        item.result = site_environment_builder.run_environment(doc, env=item.env, payload=item.payload)
                     else:
                         item.result = builder.execute_job(doc, item.env, item.payload)
                 except Exception as ex:

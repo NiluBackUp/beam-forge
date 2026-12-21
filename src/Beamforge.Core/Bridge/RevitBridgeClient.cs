@@ -208,6 +208,61 @@ public sealed class RevitBridgeClient(EnvConfig env, HttpClient? httpClient = nu
         }
     }
 
+    public async Task<(bool Ok, string Json, string? Error)> RunDocumentationAsync(object payload, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, "/beamforge/documentation/run");
+            req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonDefaults.Options), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return (false, body, $"Bridge HTTP {(int)resp.StatusCode}: {body}");
+            return (true, body, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, "{}", ex.Message);
+        }
+    }
+
+    public async Task<(bool Ok, string Json, string? Error)> PostQaAsync(string subRoute, object payload, CancellationToken ct = default)
+    {
+        try
+        {
+            var route = $"/beamforge/qa/{subRoute.TrimStart('/')}";
+            using var req = CreateRequest(HttpMethod.Post, route);
+            req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonDefaults.Options), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return (false, body, $"Bridge HTTP {(int)resp.StatusCode}: {body}");
+            return (true, body, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, "{}", ex.Message);
+        }
+    }
+
+    public async Task<(bool Ok, string Json, string? Error)> RunEnvironmentAsync(object payload, CancellationToken ct = default)
+    {
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, "/beamforge/environment/run");
+            req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonDefaults.Options), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return (false, body, $"Bridge HTTP {(int)resp.StatusCode}: {body}");
+            return (true, body, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, "{}", ex.Message);
+        }
+    }
+
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)
     {
         var req = new HttpRequestMessage(method, BaseUrl + path);
