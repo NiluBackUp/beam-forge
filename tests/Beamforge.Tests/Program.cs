@@ -126,7 +126,11 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("49. Six-Agent Backend API: Doc Setup Lock, Unconfirmed Intake 409, Validator 409, Serial Build & 0-New Rerun", () => TestSixAgentBackendApiAsync(rootDir)),
     ("50. AutoGridCalibrator: OCR Bay Dimension + Repeating Gridlines Scale Proof & No-Guess Fallback", () => TestAutoGridCalibratorAsync()),
     ("51. Full Auto-Run Multi-Floor Build API: Requires Confirm, Stops on Validator Error, 0-New Rerun & Disconnected 0", () => TestFullAutoRunBuildDetectedFloorsAsync(rootDir)),
-    ("52. Thin-Line Stairwell East Closure, T-Junction Door Bridging & Rectilinear S1 Slab Closure", () => TestThinLineClosureDoorsAndSlabAsync(rootDir))
+    ("52. Thin-Line Stairwell East Closure, T-Junction Door Bridging & Rectilinear S1 Slab Closure", () => TestThinLineClosureDoorsAndSlabAsync(rootDir)),
+    ("53. Beam Framing Analysis (B8 Stairwell Void Clip, B9 Column-to-Column Split, ACI L/16 Depth & Moment/Deflection)", () => TestBeamAnalysisStairExclusionAndColumnSplitsAsync()),
+    ("54. Phase 2 Architecture & Documentation: Unlock API, Rooms/Sunken Slab/Roofs, Sample Family Loader & Idempotent 02 Run", () => TestPhase2ArchitectureAndDocumentationApiAsync(rootDir)),
+    ("55. QA Rule-Based VG Filters, Saved 3D Views, Red Revision Clouds, Base Point Reader & Archived n8n Workflow", () => TestQaFiltersViewsRevisionCloudsAndBasePointsAsync(rootDir)),
+    ("56. Phase 2 Site & Environment: Read-Only Rule Guide, Weak-Input Guard, Generic PDF Synthesis & Separate Counters", () => TestSiteEnvironmentSynthesizerAndApiAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -4923,6 +4927,317 @@ static async Task<int> RunLiveOrchestratorProofAsync(string root)
     return 0;
 }
 
+static Task TestBeamAnalysisStairExclusionAndColumnSplitsAsync()
+{
+    // Footprint: 60 x 20 ft; intermediate column at x=30 splits a 60 ft continuous girder cleanly into two 30 ft spans
+    var footprint = new List<Point2D> { new(0, 0), new(60, 0), new(60, 20), new(0, 20) };
+    var cols = new List<BeamPipelineColumn>
+    {
+        new("L2-C1", 0, 0, 10, 10, true),
+        new("L2-C2", 30, 0, 10, 10, false),
+        new("L2-C3", 60, 0, 10, 10, true),
+        new("L2-C4", 0, 20, 10, 10, true),
+        new("L2-C5", 30, 20, 10, 10, false),
+        new("L2-C6", 60, 20, 10, 10, true),
+        new("L2-C7", 52, 0, 10, 10, false),
+        new("L2-C8", 52, 20, 10, 10, false),
+    };
+    var walls = new List<BeamPipelineWall>
+    {
+        new("L2-W-S", "external", 0, 0, 60, 0, 10),
+        new("L2-W-N", "external", 0, 20, 60, 20, 10),
+        new("L2-W-W", "external", 0, 0, 0, 20, 10),
+        new("L2-W-E", "external", 60, 0, 60, 20, 10),
+    };
+    var existingBeams = new List<BeamPipelineSegment>
+    {
+        // Beam cutting directly across stairwell opening x=53.5..58.5 at x=56 — MUST be dropped by B8!
+        new("L2-BM-STAIRCROSS", 56, 0, 56, 20, 10, 12, false),
+        // Monolithic 60 ft north girder — MUST split at x=30 & x=52 into column-to-column bays (B9) & size depth > 12"!
+        new("L2-BM-NORTH", 0, 20, 60, 20, 9, 12, false),
+    };
+    var stairVoids = new List<BeamPipelineV2.StairVoid> { new("CV-STR-01", 53.5, 2.0, 58.5, 18.0) };
+
+    var res = BeamPipelineV2.RunWithAnalysis("L2", cols, walls, existingBeams, footprint, stairVoids, slabThicknessIn: 5.0);
+    Assert(res.StairCrossingDroppedCount >= 1 && !res.AnalyzedBeams.Any(b => b.Id == "L2-BM-STAIRCROSS"),
+        "B8 must remove beam crossing interior of open stairwell void");
+    Assert(res.ColumnSplitsCount >= 2, $"B9 must split monolithic north beam across intermediate columns, got {res.ColumnSplitsCount}");
+    var northParts = res.AnalyzedBeams.Where(b => b.Id.StartsWith("L2-BM-NORTH", StringComparison.OrdinalIgnoreCase)).ToList();
+    Assert(northParts.Count == 3, $"Expected 3 spans (0..30, 30..52, 52..60), got {northParts.Count}");
+    var span30 = northParts.First(b => Math.Abs(Math.Abs(b.X2 - b.X1) - 30.0) < 0.2);
+    Assert(span30.WidthIn == 10.0 && span30.DepthIn >= 22.0,
+        $"30ft span must match 10\" column width and size depth >= 22\" (ACI L/16), got {span30.WidthIn}x{span30.DepthIn}");
+
+    var spanEntry = res.AnalysisEntries.First(e => e.BeamId == span30.Id);
+    Assert(spanEntry.Pass && spanEntry.SupportCount == 2 && spanEntry.MaxMomentKipFt > 0 && spanEntry.DeflectionIn <= spanEntry.AllowableDeflectionIn * 1.15,
+        $"Beam analysis entry must verify 2/2 supports, positive Mu & passing deflection: {spanEntry}");
+
+    Console.WriteLine($"    [BeamAnalysis53] stairDropped={res.StairCrossingDroppedCount} colSplits={res.ColumnSplitsCount} span30={span30.WidthIn}x{span30.DepthIn} Mu={spanEntry.MaxMomentKipFt:0.0}kf defl={spanEntry.DeflectionIn:0.000}/{spanEntry.AllowableDeflectionIn:0.000}in");
+    return Task.CompletedTask;
+}
+
+static async Task TestPhase2ArchitectureAndDocumentationApiAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_p2_api_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=p2-tok
+        """);
+
+    var mem = new InMemoryTestServer();
+    var mockBridge = new MockPyRevitBridge("p2-tok");
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(mockBridge));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o, JsonDefaults.Options), Encoding.UTF8, "application/json");
+
+        var proj = ctx.Repo.CreateProject("Phase2 API Proj", 2024);
+        var gf = ctx.Repo.CreateFloor(proj.Id, "Ground Floor", 0.0, 10.0);
+        var elems = new List<ElementRecord>
+        {
+            new() { Id = "GF-W1-S", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":0,\"y\":0},\"endFt\":{\"x\":20,\"y\":0}}", ParametersJson = "{\"thicknessIn\":10}" },
+            new() { Id = "GF-W1-E", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":20,\"y\":0},\"endFt\":{\"x\":20,\"y\":16}}", ParametersJson = "{\"thicknessIn\":10}" },
+            new() { Id = "GF-W1-N", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":20,\"y\":16},\"endFt\":{\"x\":0,\"y\":16}}", ParametersJson = "{\"thicknessIn\":10}" },
+            new() { Id = "GF-W1-W", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":0,\"y\":16},\"endFt\":{\"x\":0,\"y\":0}}", ParametersJson = "{\"thicknessIn\":10}" },
+            new() { Id = "GF-W2-DIV", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W2", Category = "wall", GeometryJson = "{\"kind\":\"internal\",\"startFt\":{\"x\":12,\"y\":0},\"endFt\":{\"x\":12,\"y\":16}}", ParametersJson = "{\"thicknessIn\":5}" },
+            new() { Id = "GF-WIN-01", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "WIN1", Category = "window", TypeName = "WIN1-36x48", GeometryJson = "{\"centerFt\":{\"x\":6,\"y\":0},\"hostWallBfId\":\"GF-W1-S\"}", ParametersJson = "{\"widthIn\":36}", RevitUniqueId = "uid-win-gf-1" },
+        };
+        ctx.Repo.ReplaceFloorElementsFromDraft(proj.Id, gf.Id, elems);
+
+        var ocr = new List<OcrToken> { new("Living Rm", "Living Rm", "room_label", new(6, 8), new(0, 0, 1, 1), 0.9), new("-550", "-550", "elev", new(6, 9), new(0, 0, 1, 1), 0.9) };
+        var synth = ArchitecturePhase2Synthesizer.Synthesize(proj.Id, gf, elems, ocrTokens: ocr, isTopFloor: true);
+        Assert(synth.Rooms.Count >= 2, $"Expected >=2 auto-detected rooms, got {synth.Rooms.Count}");
+        Assert(synth.SteppedSlabCutoutsFt.Count >= 1 && synth.SunkenLivingOffsetIn < -20.0,
+            $"Expected sunken Living slab (-550mm -> -21.65 in), got {synth.SunkenLivingOffsetIn}");
+        Assert(synth.AddedElements.Any(e => e.Category == "roof") && synth.AddedElements.Any(e => e.Category == "furniture"),
+            "Phase 2 synthesizer must emit roofs and interior furniture");
+
+        // Verify North exposed single-story L-wing roof synthesis (e.g. Living wing y=21..60 while upper floor sits y=0..21)
+        var wingBase = new List<ElementRecord>
+        {
+            new() { Id = "GF-W1-S", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":0,\"y\":0},\"endFt\":{\"x\":60,\"y\":0}}", ParametersJson = "{\"thicknessIn\":10}" },
+            new() { Id = "GF-W1-WE", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":60,\"y\":0},\"endFt\":{\"x\":60,\"y\":60}}", ParametersJson = "{\"thicknessIn\":10}" },
+            new() { Id = "GF-W1-WN", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":60,\"y\":60},\"endFt\":{\"x\":39,\"y\":60}}", ParametersJson = "{\"thicknessIn\":10}" },
+            new() { Id = "GF-W1-WW", ProjectId = proj.Id, FloorId = gf.Id, BfCode = "W1", Category = "wall", GeometryJson = "{\"kind\":\"external\",\"startFt\":{\"x\":39,\"y\":60},\"endFt\":{\"x\":39,\"y\":21}}", ParametersJson = "{\"thicknessIn\":10}" },
+        };
+        var l2Poly = new List<Point2D> { new(0, 0), new(60, 0), new(60, 21), new(0, 21) };
+        var wingSynth = ArchitecturePhase2Synthesizer.Synthesize(proj.Id, gf, wingBase, upperFloorPolyFt: l2Poly, isTopFloor: false);
+        Assert(wingSynth.AddedElements.Any(e => e.Category == "roof" && e.Id.Contains("ROOF-WING-")),
+            "Must synthesize fitted lower-wing roof when single-story wing extends beyond upper floor");
+
+        var unlockResp = await http.PostAsync($"/api/projects/{proj.Id}/phase2/unlock", J(new { enabled = true, synthesizeFloors = true }));
+        unlockResp.EnsureSuccessStatusCode();
+        var unlockJson = JsonNode.Parse(await unlockResp.Content.ReadAsStringAsync())!;
+        Assert(unlockJson["phase2Enabled"]!.GetValue<bool>(), "Phase 2 must now be unlocked");
+
+        var doc1 = await http.PostAsync($"/api/projects/{proj.Id}/documentation/run", J(new { }));
+        doc1.EnsureSuccessStatusCode();
+        var doc1Json = JsonNode.Parse(await doc1.Content.ReadAsStringAsync())!;
+        Assert(doc1Json["phaseStatus"]!.GetValue<string>() == "phase-2-active" &&
+               doc1Json["documentation"]!["sheetsCreated"]!.GetValue<int>() == 3,
+            $"Expected 3 sheets created on run 1, got {doc1Json}");
+
+        var doc2 = await http.PostAsync($"/api/projects/{proj.Id}/documentation/run", J(new { }));
+        doc2.EnsureSuccessStatusCode();
+        var doc2Json = JsonNode.Parse(await doc2.Content.ReadAsStringAsync())!;
+        Assert(doc2Json["documentation"]!["sheetsCreated"]!.GetValue<int>() == 0,
+            $"Expected 0 sheets created on idempotent run 2, got {doc2Json}");
+
+        Console.WriteLine($"    [Phase2ArchDoc54] rooms={synth.Rooms.Count} sunkenIn={synth.SunkenLivingOffsetIn} addedP2={synth.AddedElements.Count} docRun1=3 docRun2=0");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestQaFiltersViewsRevisionCloudsAndBasePointsAsync(string root)
+{
+    // 1. Static safety checks on IronPython QA modules & archived n8n workflow (never bundled/started)
+    var spPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "shared_params.py"));
+    Assert(spPy.Contains("BF_FilterGroup"), "shared_params.py must register BF_FilterGroup shared parameter.");
+    Assert(spPy.Contains("OST_Roofs"), "shared_params.py must bind OST_Roofs.");
+
+    var qaPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "qa_filters_views.py"));
+    Assert(qaPy.Contains("ParameterFilterElement"), "qa_filters_views.py must use rule-based ParameterFilterElement.");
+    Assert(!qaPy.Contains("SelectionFilterElement.Create"), "qa_filters_views.py must never create SelectionFilterElement.");
+    Assert(qaPy.Contains("FillPatternTarget.Drafting"), "qa_filters_views.py must use Drafting solid fill pattern.");
+    Assert(qaPy.Contains("SLAB OVERALL 3D DRAWING"), "qa_filters_views.py must build SLAB OVERALL 3D DRAWING view.");
+    Assert(qaPy.Contains("RevisionCloud.Create"), "qa_filters_views.py must create RevisionCloud elements.");
+    Assert(qaPy.Contains("BasePoint.GetProjectBasePoint"), "qa_filters_views.py must read Project Base Point.");
+    Assert(qaPy.Contains("BasePoint.GetSurveyPoint"), "qa_filters_views.py must read Survey Point.");
+
+    var n8nPath = Path.Combine(root, "docs", "n8n", "beamforge_closed_loop_workflow.json");
+    Assert(File.Exists(n8nPath), "Archived n8n workflow JSON must exist under docs/n8n/.");
+    using (var n8nDoc = JsonDocument.Parse(await File.ReadAllTextAsync(n8nPath)))
+    {
+        Assert(n8nDoc.RootElement.ValueKind == JsonValueKind.Object, "Archived n8n JSON must be a valid JSON object.");
+    }
+
+    // 2. Live API route wiring via MockPyRevitBridge
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_qa_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_BRIDGE_TOKEN=qa-tok
+        PYREVIT_ROUTES_HOST=127.0.0.1
+        PYREVIT_ROUTES_PORT=48884
+        """);
+
+    var mem = new InMemoryTestServer();
+    var mockBridge = new MockPyRevitBridge("qa-tok");
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(mockBridge));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        var createRes = await http.PostAsync("/api/projects", new StringContent(JsonSerializer.Serialize(new { name = "QA Test Proj", code = "QAT" }), Encoding.UTF8, "application/json"));
+        createRes.EnsureSuccessStatusCode();
+        var projId = JsonNode.Parse(await createRes.Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+
+        var bpRes = await http.PostAsync($"/api/projects/{projId}/qa/base-points", new StringContent("{}", Encoding.UTF8, "application/json"));
+        Assert(bpRes.IsSuccessStatusCode, $"Expected 200 on qa/base-points, got {(int)bpRes.StatusCode}");
+        var bpJson = JsonNode.Parse(await bpRes.Content.ReadAsStringAsync())!;
+        Assert(bpJson["ok"]?.GetValue<bool>() == true, "qa/base-points must return ok=true");
+        Assert(bpJson["projectBasePoint"]?["sharedPositionFt"]?["ns"]?.GetValue<double>() == 500.0, "qa/base-points must preserve real N/S coordinate.");
+
+        var fvRes = await http.PostAsync($"/api/projects/{projId}/qa/filters-and-views", new StringContent(JsonSerializer.Serialize(new { showWashInOverall = false }), Encoding.UTF8, "application/json"));
+        Assert(fvRes.IsSuccessStatusCode, $"Expected 200 on qa/filters-and-views, got {(int)fvRes.StatusCode}");
+        var fvJson = JsonNode.Parse(await fvRes.Content.ReadAsStringAsync())!;
+        Assert(fvJson["filtersCreated"]?.GetValue<int>() >= 1, "qa/filters-and-views must report filtersCreated.");
+        Assert(fvJson["views"]?.AsArray().Any(v => v?["viewName"]?.GetValue<string>() == "SLAB OVERALL 3D DRAWING") == true, "qa/filters-and-views must include SLAB OVERALL 3D DRAWING.");
+
+        var rcPayload = new
+        {
+            issues = new object[] { new { key = "TST-01", x = 10.0, y = 12.0, padFt = 2.0, message = "Missing parameter check" } }
+        };
+        var rcRes = await http.PostAsync($"/api/projects/{projId}/qa/revision-clouds", new StringContent(JsonSerializer.Serialize(rcPayload), Encoding.UTF8, "application/json"));
+        Assert(rcRes.IsSuccessStatusCode, $"Expected 200 on qa/revision-clouds, got {(int)rcRes.StatusCode}");
+        var rcJson = JsonNode.Parse(await rcRes.Content.ReadAsStringAsync())!;
+        Assert(rcJson["cloudsCreated"]?.GetValue<int>() == 1, "qa/revision-clouds must report cloudsCreated=1.");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestSiteEnvironmentSynthesizerAndApiAsync(string root)
+{
+    // 1. Slice A read-only rule guide exists and has ZERO coordinates/positions/instance IDs
+    var rulesPath = Path.Combine(root, "docs", "guides", "environment-family-rules.json");
+    Assert(File.Exists(rulesPath), "docs/guides/environment-family-rules.json must exist from Slice A.");
+    var rulesRaw = await File.ReadAllTextAsync(rulesPath);
+    Assert(!rulesRaw.Contains("originFt") && !rulesRaw.Contains("startFt") && !rulesRaw.Contains("elementId") && !rulesRaw.Contains("uniqueId"),
+        "environment-family-rules.json must contain zero coordinates or instance IDs.");
+    using (var rDoc = JsonDocument.Parse(rulesRaw))
+    {
+        Assert(rDoc.RootElement.GetProperty("schemaVersion").GetString() == "1.0-general-rules-only", "Unexpected rules schemaVersion.");
+        Assert(rDoc.RootElement.GetProperty("categories").TryGetProperty("Planting", out _), "Rules guide must include Planting category.");
+    }
+
+    // 2. Weak PDF guard: NEVER invent context elements when PDF evidence is absent
+    var weakPlan = SiteEnvironmentSynthesizer.SynthesizeFromPdfEvidence(
+        "proj_weak", new[] { "Basic floor plan 1", "Bedroom", "Kitchen" }, 0, 0, 30, 20);
+    Assert(weakPlan.Elements.Count == 0, $"Weak PDF must invent 0 context elements, got {weakPlan.Elements.Count}");
+    Assert(!weakPlan.HasToposolidEvidence, "Weak PDF must not synthesize Toposolid.");
+    Assert(!weakPlan.HasPropertyLineEvidence, "Weak PDF must not synthesize PropertyLines.");
+    Assert(weakPlan.QaIssues.Count >= 3 && weakPlan.SkippedWeakInputCount >= 3, "Weak PDF must log QA revision-cloud issues for skipped items.");
+
+    // 3. Rich PDF evidence (generic parser)
+    var richLines = new[]
+    {
+        "Site Plan",
+        "N 37° 0' 0\" W 217.5'",
+        "N 53° 00' 00\" E 127.61'",
+        "S 85° 00' 00\" E 36.02'",
+        "S 37° 0' 0\" E 187.01'",
+        "Foundation -800",
+        "Level 1 0",
+        "Level 2 3000",
+        "Planting Schedule",
+        "T1 Honey Locust 8",
+        "T2 Hawthorn 1",
+        "T3 Large Tooth Aspen 1",
+        "T4 Red Maple 2",
+        "T5 Scarlet Oak 2",
+        "T6 Red Ash 1",
+        "T7 Lombardy Poplar 1",
+        "Rain water collection tanks",
+        "Wind turbine generator",
+        "Solar PV array",
+        "Carport",
+        "Walking bridge to carport",
+        "Observation Deck",
+        "Chimney",
+        "Skylight"
+    };
+    var richPlan = SiteEnvironmentSynthesizer.SynthesizeFromPdfEvidence("proj_rich", richLines, 0, 0, 60, 40);
+    Assert(richPlan.PropertyBearings.Count == 4, $"Expected 4 bearings, got {richPlan.PropertyBearings.Count}");
+    Assert(richPlan.HasToposolidEvidence && richPlan.TopoPointsFt.Count == 9, "Expected 9 Toposolid control points.");
+    Assert(richPlan.PlantingSchedule.Sum(p => p.Count) == 16, $"Expected 16 Planting Schedule trees, got {richPlan.PlantingSchedule.Sum(p => p.Count)}");
+    Assert(richPlan.Elements.Any(e => e.BfCode == "ENV-TANK"), "Expected rainwater tanks.");
+    Assert(richPlan.Elements.Any(e => e.BfCode == "ENV-WIND"), "Expected wind turbines.");
+    Assert(richPlan.Elements.Any(e => e.BfCode == "ENV-PV"), "Expected solar PV panels.");
+    Assert(richPlan.Elements.Any(e => e.BfCode == "ENV-CAR"), "Expected carport vehicle.");
+    Assert(richPlan.Elements.Any(e => e.BfCode == "ENV-FIRE"), "Expected fireplace/chimney.");
+    Assert(richPlan.Elements.Any(e => e.BfCode == "ENV-SKY"), "Expected skylight.");
+
+    // 4. Backend Phase 2 gate + separate structure/environment counters
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_env_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_BRIDGE_TOKEN=env-tok
+        PYREVIT_ROUTES_HOST=127.0.0.1
+        PYREVIT_ROUTES_PORT=48884
+        """);
+
+    var mem = new InMemoryTestServer();
+    var mockBridge = new MockPyRevitBridge("env-tok");
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(mockBridge));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        var createRes = await http.PostAsync("/api/projects", new StringContent(JsonSerializer.Serialize(new { name = "Env Test", code = "EVT" }), Encoding.UTF8, "application/json"));
+        createRes.EnsureSuccessStatusCode();
+        var projId = JsonNode.Parse(await createRes.Content.ReadAsStringAsync())!["id"]!.GetValue<string>();
+
+        // Phase 1 default lock MUST reject environment/run with 409
+        var lockedRes = await http.PostAsync($"/api/projects/{projId}/environment/run", new StringContent(JsonSerializer.Serialize(new { ocrLines = richLines }), Encoding.UTF8, "application/json"));
+        Assert(lockedRes.StatusCode == HttpStatusCode.Conflict, $"Expected 409 when Phase 2 locked, got {(int)lockedRes.StatusCode}");
+
+        // Phase 2 explicit unlock runs and reports separate counters
+        var okRes = await http.PostAsync($"/api/projects/{projId}/environment/run", new StringContent(JsonSerializer.Serialize(new { unlockPhase2 = true, ocrLines = richLines }), Encoding.UTF8, "application/json"));
+        Assert(okRes.IsSuccessStatusCode, $"Expected 200 when Phase 2 unlocked, got {(int)okRes.StatusCode}");
+        var okJson = JsonNode.Parse(await okRes.Content.ReadAsStringAsync())!;
+        Assert(okJson["environmentPlannedCount"]?.GetValue<int>() >= 20, "environmentPlannedCount must reflect synthesized site/env items.");
+        Assert(okJson["structurePlannedCount"] is not null && okJson["structureVerifiedCount"] is not null, "Structure counters must stay separate from environment counters.");
+        Assert(okJson["environmentVerifiedCount"]?.GetValue<int>() == 25, "Mock environmentVerifiedCount should round-trip cleanly.");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
 sealed class MockGeminiClient(string expectedJson) : IGeminiClient
 {
     public Task<FloorExtraction> ExtractFloorPlanAsync(byte[] imageBytes, string mimeType, string floorName, int passNumber, JsonObject defaults, CancellationToken ct)
@@ -5022,6 +5337,7 @@ sealed class MockPyRevitBridge(string token) : HttpMessageHandler
     public string? LastAction { get; private set; }
     public List<string> LastElementIds { get; private set; } = [];
     public string? SimulateMissingUniqueId { get; set; }
+    private int _docRunCount = 0;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -5066,6 +5382,74 @@ sealed class MockPyRevitBridge(string token) : HttpMessageHandler
         else if (path == "/beamforge/vg/apply")
         {
             responseObj = new { ok = true, activeViewName = "{3D}", displayStyle = "Shading", affectedCount = 2, appliedActions = new[] { "isolate" }, warnings = Array.Empty<string>() };
+        }
+        else if (path == "/beamforge/documentation/run")
+        {
+            _docRunCount++;
+            int created = _docRunCount == 1 ? 3 : 0;
+            responseObj = new
+            {
+                ok = true,
+                viewsCreated = _docRunCount == 1 ? 5 : 0,
+                schedulesCreated = _docRunCount == 1 ? 7 : 0,
+                sheetsCreated = created,
+                viewportsPlaced = _docRunCount == 1 ? 6 : 0,
+                totalSheets = 3,
+                totalSchedules = 7,
+                verifiedAluminiumCount = 1,
+                errors = Array.Empty<object>()
+            };
+        }
+        else if (path == "/beamforge/qa/base-points")
+        {
+            responseObj = new
+            {
+                ok = true,
+                activeSite = "Shared Site",
+                projectBasePoint = new { isShared = false, internalOriginFt = new { x = 0.0, y = 0.0, z = 0.0 }, sharedPositionFt = new { ns = 500.0, ew = 500.0, elev = 675.5 }, angleToTrueNorthDeg = 0.0 },
+                surveyPoint = new { isShared = true, clipped = true, internalOriginFt = new { x = 0.0, y = 0.0, z = 0.0 }, sharedPositionFt = new { ns = 0.0, ew = 0.0, elev = 0.0 }, angleToTrueNorthDeg = 0.0 }
+            };
+        }
+        else if (path == "/beamforge/qa/filters-and-views")
+        {
+            responseObj = new
+            {
+                ok = true,
+                filtersCreated = 8,
+                totalFilters = 8,
+                viewsCreated = 6,
+                views = new object[]
+                {
+                    new { viewName = "SLAB OVERALL 3D DRAWING", viewElementId = 9901, visibleElementCount = 42 },
+                    new { viewName = "BF-3D COLUMNS ONLY", viewElementId = 9902, visibleElementCount = 14 }
+                },
+                errors = Array.Empty<object>()
+            };
+        }
+        else if (path == "/beamforge/qa/revision-clouds")
+        {
+            responseObj = new
+            {
+                ok = true,
+                cloudsCreated = 1,
+                rfiCount = 1,
+                rfiEntries = new object[] { new { key = "TST-01", viewName = "Level 1", cloudElementId = 9950, status = "created", message = "Missing parameter check" } },
+                errors = Array.Empty<object>()
+            };
+        }
+        else if (path == "/beamforge/environment/run")
+        {
+            responseObj = new
+            {
+                ok = true,
+                environmentPlannedCount = 31,
+                environmentVerifiedCount = 25,
+                environmentNewCount = 25,
+                environmentSkippedCount = 0,
+                environmentErrorCount = 0,
+                verifiedBfIds = new[] { "ENV-TOPO-01", "ENV-PROP-LOOP" },
+                errors = Array.Empty<object>()
+            };
         }
         else if (path == "/beamforge/cad/extract")
         {

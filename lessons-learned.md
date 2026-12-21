@@ -658,6 +658,51 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   3. `BridgeThinLineDoorGapsAndEmitDoors` + `DetectThinLineOpenings` previously missed interior T-junction doors and room-backed exterior corner doors (`0` doors built). Extended door-gap bridging to corner/T-junction jamb gaps (`2.0..5.6 ft`) backed by colored rooms and required multi-pixel edge dark count (`>= 2`) so single-pixel door swing/threshold lines never mask doorway openings.
 - **Rule added:** Compute rectilinear exterior wall footprints with corner/door-gap bridging before rejecting `S1` slab synthesis, and verify closed floor slabs (`slabs >= 2`) plus hosted doors (`doors > 0`) and matching multi-floor East `Grid 7` wall closure on every live Revit 3D build.
 
+## 52. Beam Analysis (B8/B9), Phase 2 Architecture & Documentation Unlock, and Live Revit Proof (2026-12-21)
+- **Root causes fixed:**
+  1. **Beam framing & structural analysis (`BeamPipelineV2.cs` + `builder.py`):** Added invariant **B8** (clip/remove beams crossing open stairwell voids while preserving perimeter trimmer/header beams), invariant **B9** (split monolithic continuous beams at intermediate aligned columns into true column-to-column bays), uniform column-width matching across all grid-aligned beams (`10"`), suppression of short uncolumned `W2` partition stubs (`< 6.5 ft`), and ACI 318 continuous RC structural beam sizing/checks (`tributary width` clamped cleanly with `0` outside exterior edges, factored `w_u = 1.2D + 1.6L`, `M_u`, `V_u`, fixed-continuous deflection check `<= L/360` with iterative depth upsizing up to `32"`).
+  2. **Exterior `<46>` window recovery (`DeterministicPlanDetector.cs`):** Replaced axis-aligned bbox interior filtering with L-shape scanline parity so setback/courtyard `<46>` window markers are never dropped, widened OCR/hollow-tag tolerances, and nudged windows clear of nearby columns (`>= 0.90 ft` jamb clearance) instead of silent drops — live Revit recovered **26 hosted windows** across GF + L2 (`15` GF + `11` L2).
+  3. **Phase 2 Architecture & Documentation unlocked (`ArchitecturePhase2Synthesizer.cs`, `SixAgentStore.cs`, `SixAgentPlanner.cs`, `BeamforgeServer.cs`, `documentation_builder.py`, `builder.py`, `family_loader.py`):**
+     - Kept Phase 1 default locked when `BEAMFORGE_PHASE2_ENABLED` is unset and project is not unlocked (`Test 48/49` preserved 100%).
+     - Added `POST /api/projects/{projectId}/phase2/unlock`, `SAMPLE_FAMILY_DIR` fallback loader, generalized room flood-fill + OCR label matching, sunken `-550 mm` Living / `-5"` Bath stepped `S1` slabs with non-overlapping slab cutouts, room-aware furniture/fixture placement (`Level` / `Wall` / `WorkPlane` IronPython-safe overloads), roof (`clr.Reference[ModelCurveArray](ModelCurveArray())` + `Floor` roof-slab fallback!), and stairwell guardrails.
+     - Added idempotent Revit **02 Run / 03 Update** (`documentation_builder.py`): `View3D`, 4 `ViewSection` elevations/sections (fixed right-handed orthonormal `Transform` looking along `-BasisZ`), 7 `ViewSchedule` tables incl. **Aluminium Items** & **Beam Framing & Analysis**, 3 `ViewSheet` sheets (`A-101..A-103`), and live Revit CSV exports (`elements_readback.csv`, `aluminium_items.csv`, `beams_readback.csv`).
+- **Live Revit 2024 proof (`GoalLoop6Phase2` / `proj_6cb21bb62d0`):** `54/54` tests green, `ALL_PARITY_OK=True`, `BUILD1 ok=True verified=121 new=191 disconnected=0`, `BUILD2 ok=True verified=121 new=0 disconnected=0`, `DOC1 sheetsCreated=3 schedulesCreated=7 viewsCreated=1` (CSV: `198` elements, `26` aluminium, `35` beams), `DOC2 sheetsCreated=0 schedulesCreated=0 viewsCreated=0`.
+- **Rule added:** Always initialize `clr.Reference[ModelCurveArray](ModelCurveArray())` (non-null) for `NewFootPrintRoof` in IronPython 2.7, and enforce right-handed orthonormal `Transform` (`bx = by.CrossProduct(bz)`, looking along `-BasisZ`) for `ViewSection.CreateSection`.
+
+## 53. Rule-Based VG Filters (`BF_FilterGroup`), Category 3D Views, Base Point Logger & Red QA Revision Clouds (2026-12-21)
+- **Implemented from `beamforge-brief-pack_(4).zip`:**
+  1. `shared_params.py`: Added `BF_FilterGroup` (`8f5c7e11-4a9b-4a3e-9a4b-100000000004`), `OST_Roofs`, `OST_StairsRailing`, and `OST_RevisionClouds`.
+  2. `qa_filters_views.py` wired into `external_event.py`, `startup.py`, `RevitBridgeClient.cs`, and `BeamforgeServer.cs` (`/api/projects/{projectId}/qa/base-points`, `/qa/filters-and-views`, `/qa/revision-clouds`):
+     - Rule-based `ParameterFilterElement` only (never `SelectionFilterElement`), Drafting `<Solid fill>` overrides on **both** Projection/Surface foreground and Cut foreground (never material colour swaps).
+     - Permanent saved 3D views: `SLAB OVERALL 3D DRAWING` (`WASH` visibility flag off by default), `BF-3D COLUMNS ONLY`, `BF-3D BEAMS ONLY`, `BF-3D SLABS ONLY`, `BF-3D FOUNDATIONS ONLY`, `BF-3D WALLS ONLY` with read-back visible element counts.
+     - Read-only Project Base Point & Survey Point logger (`logs/base-points.json`) — never moves points or invents zeros.
+     - Idempotent red `RevisionCloud.Create` + `TextNote` + detail marker tick in plan view only on an unissued QA revision (`logs/qa-revision-clouds.json`).
+  3. Archived `docs/n8n/beamforge_closed_loop_workflow.json` inactive only (never started, never bundled in installer).
+- **Live catches fixed during verification:**
+  1. **Duplicate `Mark` warning popup blocking `tx.Commit()`:** Writing shared group codes (`C1`, `B1`, etc.) into `ALL_MODEL_MARK` triggered Revit's `"Elements have duplicate Mark values"` warning (`0 Errors, 7 Warnings`). Fixed to key rule-based filters **strictly** on `BF_FilterGroup` without touching `ALL_MODEL_MARK`.
+  2. **QA revision cloud idempotency:** `OST_RevisionClouds` was not bound to `BF_ID` initially, so rerunning created a duplicate cloud. Added `OST_RevisionClouds` to `shared_params.py` plus `ALL_MODEL_INSTANCE_COMMENTS` fallback check (`skipped_existing`).
+- **Verified live Revit 2024 proof (`QAPackClean` / `proj_e5a7a0fa4aa`):**
+  - `55/55` unit tests green (`Test 55` added), `32/32` synthetic benchmark, IronPython 2.7 compile clean, SHA-256 parity `True`.
+  - `BUILD1 ok=True` (`new=192`, `verified=122`, `disconnected=0`), `DOC1 ok=true` (`3` sheets, `6` views, `7` schedules, `26` verified aluminium items, CSV exports `200`/`26`/`35`).
+  - `BASE_POINTS_OK=True` (`Default Site`, PBP `0,0,0`, Survey `0,0,0`, `clipped=True`).
+  - `FILTERS_AND_VIEWS ok=true, errors=[]`: `11` rule-based filters (`C1:18, B1:35, F1:8, W1:27, W2:28, R1:2, WASH:2` + 4 room/floor slab groups), `6` saved 3D views, zero warning popups.
+  - `REV_CLOUDS_1`: `created=1`, `REV_CLOUDS_2`: `created=0 status=skipped_existing`.
+- **Rule added:** Never write shared category/group labels into Revit's `ALL_MODEL_MARK` parameter (Revit enforces uniqueness with blocking warnings); always use a dedicated shared parameter (`BF_FilterGroup`) for rule-based VG filters.
+
+## 54. Read-Only Sample Rule Study (Slice A) & Generic Site/Environment Layer (Slice B, 2026-12-21)
+- **Slice A (Read-Only):** Opened `sampleInputProject.rvt` via `sample_rule_extractor.py` (no transactions, zero XY coordinates, zero instance IDs/UniqueIds) and wrote `docs/guides/environment-family-rules.json` covering 16 categories (`Roofs`, `Casework`, `LightingFixtures`, `Furniture`, `PlumbingFixtures`, `Planting`, `Railings`, `Doors`, `Entourage`, `CurtainPanels`, `Floors`, `GenericModel`, `Site`, `CurtainWalls`, `Windows`, `SpecialityEquipment`). Fixed non-ASCII (`0xae` `®`) crash in IronPython 2.7 JSON serialization. Closed `sampleInputProject.rvt` immediately after extraction.
+- **Slice B (Generic PDF-Driven Site & Environment):**
+  1. `SiteEnvironmentSynthesizer.cs` parses property line bearings/distances, contour elevation cues (`Toposolid`), `Planting Schedule` rows (`T1..Tn`), and OCR-gated context callouts (`rain water collection tanks`, `wind turbine`, `solar PV`, `carport/walking bridge`, `chimney/fireplace`, `skylight`, `observation deck`). Weak/missing PDF inputs **never** invent context — they emit explicit `EnvironmentQaIssue` entries for red QA revision clouds.
+  2. `site_environment_builder.py` builds native Revit 2024 `Toposolid` (`BF-Site-Toposolid`), tagged property line model curves, and `sampleFamily/*.rfa` instances (`BF_ID` + `BF_FilterGroup` tagged, never touching `ALL_MODEL_MARK`). Reports strictly separate `environmentPlannedCount` vs `environmentVerifiedCount` alongside `structurePlannedCount` vs `structureVerifiedCount`.
+  3. Wired `POST /api/projects/{projectId}/environment/run` (Phase 2 gated — returns `409 Conflict` when Phase 1 locked) + `Test 56`.
+- **Live Revit 2024 catches fixed on blank template (`Default-Multi-discipline.rte`, `sampleInputProject.rvt` closed):**
+  1. `Toposolid is too thin for its given type.` → Duplicate/configure `BF-Site-Toposolid` compound layer width `>= max(6.0, span_z + 4.0)` ft and clamp slope drop cleanly inside the type thickness.
+  2. `Highlighted toposolid and floor overlap.` (`0 Errors, 3 Warnings`) → Attached `_SuppressWarningsPreprocessor` (`IFailuresPreprocessor`) to the environment `Transaction` so non-error warnings are cleanly deleted without blocking modal popups.
+- **Verified:** `56/56` tests green, `32/32` synthetic benchmark, IronPython 2.7 compile clean on all 6 modules, `ALL_PARITY_OK=True`, `SECRET_SCAN_CLEAN`.
+
+
+
+
 
 
 
