@@ -1,0 +1,1052 @@
+{
+  "name": "Beamforge closed loop: PDF to Revit 2024",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "beamforge-start",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "41c9028f-6896-4e3e-a387-0b723ad0be77",
+      "name": "Beamforge start",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "39b448e1-748c-4d69-9a34-611ec3f680f0"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bb2d99b1-5a50-4a83-b463-1519c7070876",
+              "name": "bridge_url",
+              "value": "http://localhost:48884/beamforge",
+              "type": "string"
+            },
+            {
+              "id": "02e4ff57-9f77-4d60-87f7-b2d50f4df1e0",
+              "name": "pdf_reader_url",
+              "value": "http://localhost:8001/read-pdf",
+              "type": "string"
+            },
+            {
+              "id": "6b042fb9-7a06-47b8-882a-c9d92b86f1ac",
+              "name": "beamforge_ui_url",
+              "value": "http://localhost:3000/api",
+              "type": "string"
+            },
+            {
+              "id": "67c487bd-db63-4c75-ab03-e381e80aa0bd",
+              "name": "research_url",
+              "value": "http://localhost:8002",
+              "type": "string"
+            },
+            {
+              "id": "cce0d81d-fd07-4349-9c48-726550f5886d",
+              "name": "pdf_path",
+              "value": "={{ $json.body.pdf_path || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "79592ec0-feb2-40b0-a9dd-ccfb58ff5ef8",
+              "name": "unit_standard",
+              "value": "={{ $json.body.unit_standard || 'imperial' }}",
+              "type": "string"
+            },
+            {
+              "id": "456a87a2-756d-4dca-9fe9-37516e460fa7",
+              "name": "building_height",
+              "value": "={{ $json.body.building_height || 10 }}",
+              "type": "number"
+            },
+            {
+              "id": "73356df9-2634-4923-9cec-6f63d5842cde",
+              "name": "family_folders",
+              "value": "={{ $json.body.family_folders || 'C:\\\\BeamforgeFamilies' }}",
+              "type": "string"
+            },
+            {
+              "id": "1d1a146a-f14f-4587-a61b-3df1fea5b6f3",
+              "name": "max_retries",
+              "value": "3",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fea535a1-62e9-430b-a2c5-973cf40bd28c",
+      "name": "Setup",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst study = await call('POST', S.pdf_reader_url, { pdf_path: S.pdf_path, unit_standard: S.unit_standard });\n// Missing data never stops the run: it becomes a warning and a default.\nreturn [{ json: { study: study.ok === false ? null : study, study_warning: study.ok === false ? study.error : null } }];\n"
+      },
+      "id": "9f569cdb-371c-44da-8bd8-2e9b03f5c80e",
+      "name": "Study PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const S = $('Setup').first().json;\nconst study = $input.first().json.study;\nconst R = (id, label, fn, lib, rules) => ({ id, label, fn, lib, rules });\nconst stages = [\n  R('shared_params', 'Shared parameters', ['ParameterBindings.Insert'], null, ['every PDF type has a project parameter']),\n  R('grids_levels', 'Grid lines and levels', ['Grid.Create', 'Level.Create'], null, ['grid count equals PDF', 'level heights match PDF']),\n  R('columns_footings', 'Columns and footings', ['NewFamilyInstance'], 'Structural Columns', ['each column has a footing', 'column base on footing top', 'column top at next level']),\n  R('beams', 'Beams', ['NewFamilyInstance'], 'Structural Framing', ['beams connect all columns in a grid', 'beam attached to slab base', 'no beam cuts the upper slab']),\n  R('walls', 'Walls', ['Wall.Create', 'Wall.Flip'], 'Walls', ['walls end at column faces', 'brick side exterior', 'core face exterior', 'no wall blocks a room']),\n  R('slabs', 'Slabs and room slabs', ['Floor.Create', 'NewRoom'], 'Floors', ['rooms from PDF', 'wet areas 5 to 10 in lower']),\n  R('doors_windows', 'Doors and windows', ['NewFamilyInstance', 'flipFacing', 'flipHand'], 'Doors,Windows', ['doors open into wall opening', 'windows only on exterior walls', 'no clash with columns']),\n  R('balconies', 'Balconies and decks', ['Floor.Create'], 'Floors', ['slab extended where plan says balcony or deck', 'finish applied']),\n  R('railings', 'Railings', ['Railing.Create'], 'Railings', ['railing on boundaries from input data', 'about 50 percent coverage where marked']),\n  R('curtain_walls', 'Curtain walls and louvers', ['LoadFamily', 'Wall.Create'], 'Curtain Walls,Windows', ['library family first', 'else pattern-based family from parameters']),\n  R('roofs', 'Roofs', ['NewFootPrintRoof'], 'Roofs', ['slope set per edge', 'all slopes closed gives flat roof']),\n  R('next_floor', 'Next floor loop', ['ElementTransformUtils.CopyElements'], null, ['columns copied up', 'no beam from level below cuts the slab above']),\n  R('furniture_fixtures', 'Furniture and fixtures', ['LoadFamily', 'NewFamilyInstance'], 'Furniture,Plumbing Fixtures', ['bed in bedroom, sofa and table in living room', 'WC with wash basin in washrooms']),\n  R('stairs', 'Stairs', ['StairsEditScope', 'StairsRun.CreateStraightRun', 'StairsLanding.CreateSketchedLanding'], 'Stairs', ['half landing at mid height', 'riser and tread within code limits']),\n];\nreturn stages.map(s => ({ json: { ...s, retries: 0, max_retries: S.max_retries, study_summary: study ? Object.keys(study) : [] } }));\n"
+      },
+      "id": "8b64c985-3c0b-4fe6-9f48-cdb9b5aaef19",
+      "name": "Build stage plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "0755d917-be97-4dd1-943c-8cae0d16f93e",
+      "name": "Stage loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst st = $('Stage loop').first().json;\nconst r = await call('POST', S.research_url + '/search', { topic: st.label, unit_standard: S.unit_standard, rules: st.rules }, 2);\nreturn [{ json: { source: 'web_standards', result: r } }];\n"
+      },
+      "id": "e32359fa-7dc1-4cac-a5e5-b34875974dff",
+      "name": "Web standards",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst st = $('Stage loop').first().json;\nconst r = await call('POST', S.research_url + '/revit-api', { revit_version: 2024, functions: st.fn }, 2);\nreturn [{ json: { source: 'revit_api_docs', result: r } }];\n"
+      },
+      "id": "5352c685-5e18-4e11-9537-67988e68e894",
+      "name": "Revit API docs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst st = $('Stage loop').first().json;\nconst r = await call('POST', S.bridge_url + '/families/search', {\n  categories: st.lib, order: ['project', 'sample_family_folder', 'revit_builtin'], folders: S.family_folders }, 2);\nreturn [{ json: { source: 'family_libraries', result: r } }];\n"
+      },
+      "id": "4219b92f-b669-40f9-b37a-021d6e8f7202",
+      "name": "Family libraries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "id": "5ece1aca-11bc-4ecb-818d-e14ecd6429da",
+      "name": "Merge findings",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Stage loop').first().json;\nconst findings = $input.all().map(i => i.json);\nreturn [{ json: { ...base, findings, retries: 0, fixes: [] } }];\n"
+      },
+      "id": "f588e3f1-59f4-4fa5-a55c-525fea9b8a78",
+      "name": "Pick spec",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst it = $input.first().json;\nconst exec = await call('POST', `${S.bridge_url}/stage/${it.id}`, {\n  spec: it, findings: it.findings, fixes: it.fixes || [],\n  unit_standard: S.unit_standard, building_height: S.building_height, attempt: (it.retries || 0) + 1 });\nreturn [{ json: { ...it, exec } }];\n"
+      },
+      "id": "c171d89c-f664-4313-b1fe-f16b8c6ee136",
+      "name": "Execute Revit function",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst it = $input.first().json;\nconst v = await call('POST', `${S.bridge_url}/verify`, { stage: it.id, rules: it.rules, exec: it.exec });\nconst issues = Array.isArray(v.issues) ? v.issues : [];\nconst execFailed = it.exec && it.exec.ok === false;\nconst ok = v.ok === true && issues.length === 0 && !execFailed;\nif (!ok && issues.length === 0) issues.push({ type: execFailed ? 'bridge_error' : 'unknown', detail: (it.exec && it.exec.error) || v.error || '' });\nreturn [{ json: { ...it, verify: { ok, issues } } }];\n"
+      },
+      "id": "736b4716-e34b-40bd-9877-ba36dcf64cce",
+      "name": "Verify against PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "ffcebe88-aba0-416a-8e80-38160b1fc71f",
+              "leftValue": "={{ $json.verify.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ae9db7f3-78ab-4da2-b806-beb2d7c9ca68",
+      "name": "Check result",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const it = $input.first().json;\nconst issues = (it.verify && it.verify.issues) || [];\nconst retries = (it.retries || 0) + 1;\nconst map = {\n  missing_family: { action: 'search_libraries', order: ['project', 'sample_family_folder', 'revit_builtin', 'generate_family', 'default_type'] },\n  missing_param: { action: 'use_default_type_and_flag' },\n  no_footing: { action: 'create_footing_from_default_type' },\n  wall_over_column: { action: 'split_wall_at_column_faces' },\n  clash: { action: 'shift_along_host_else_flag' },\n  flip: { action: 'flip_to_host_side' },\n  beam_cuts_slab: { action: 'attach_beam_to_slab_base' },\n  room_blocked: { action: 'mark_red_and_ask_keep_or_delete' },\n  stair_fit: { action: 'recompute_risers_and_landing' },\n};\nconst fixes = issues.map(i => ({ issue: i.type, detail: i.detail, ...(map[i.type] || { action: 'retry_with_backoff' }) }));\nreturn [{ json: { ...it, retries, fixes, give_up: retries >= it.max_retries } }];\n"
+      },
+      "id": "705d42c9-2a45-4135-97b3-7ba6b5ceda16",
+      "name": "Diagnose and auto-fix",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "ab185996-a9d6-4b88-9fd7-9fb62948b235",
+              "leftValue": "={{ !$json.give_up }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b7192e84-d4ad-4b7b-8915-1c15f4dffa95",
+      "name": "Retry or fallback",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst it = $input.first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.guide = sd.guide || [];\nconst r = await call('POST', `${S.bridge_url}/fallback`, { stage: it.id, issues: it.verify.issues, action: 'default_type_and_revision_cloud' });\nsd.guide.push(`- Stage ${it.id}: fallback after ${it.retries} tries. Issues: ${JSON.stringify(it.verify.issues)}. Add a rule so this does not recur.`);\nreturn [{ json: { ...it, fallback: true, fallback_result: r } }];\n"
+      },
+      "id": "4c4007eb-d04a-4e29-8854-f628d8581e9f",
+      "name": "Fallback and continue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst it = $input.first().json;\nawait call('POST', `${S.beamforge_ui_url}/gate`, {\n  stage: it.id, label: it.label, fallback: !!it.fallback,\n  issues: (it.verify && it.verify.issues) || [], resume_url: $execution.resumeUrl }, 2);\nreturn [{ json: it }];\n"
+      },
+      "id": "609a238f-8dec-403c-96c2-8517e313c6f8",
+      "name": "Notify user gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "httpMethod": "POST",
+        "options": {},
+        "limitWaitTime": true,
+        "limitType": "afterTimeInterval",
+        "resumeAmount": 6,
+        "resumeUnit": "hours"
+      },
+      "id": "a16ee4a5-c6b6-4c02-9612-0116d0e3e9e4",
+      "name": "User control gate",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        140
+      ],
+      "webhookId": "d2c8edd1-5822-4718-bb07-20946816c667"
+    },
+    {
+      "parameters": {
+        "jsCode": "const inp = $input.first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.tally = sd.tally || [];\nconst stage = $('Notify user gate').first().json.id;\nconst changes = (inp.body && Array.isArray(inp.body.changes)) ? inp.body.changes : [];\nchanges.forEach(c => sd.tally.push({ stage, ...c, at: new Date().toISOString() }));\nreturn [{ json: { stage, changes, tally_count: sd.tally.length } }];\n"
+      },
+      "id": "2d972d8f-0565-4437-a14b-d36ebb5e3f6c",
+      "name": "Tally changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst t = $input.first().json;\nlet applied = null;\nif (t.changes.length) {\n  applied = await call('POST', `${S.bridge_url}/apply-changes`, { stage: t.stage, changes: t.changes });\n  await call('POST', `${S.beamforge_ui_url}/sync`, { stage: t.stage, changes: t.changes, applied }, 2);\n}\nreturn [{ json: { stage: t.stage, applied } }];\n"
+      },
+      "id": "4d464fdd-4359-48ca-a325-ce69638c9d70",
+      "name": "Apply user changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst sd = $getWorkflowStaticData('global');\nawait call('POST', `${S.beamforge_ui_url}/final-gate`, { tally: sd.tally || [], guide: sd.guide || [], resume_url: $execution.resumeUrl }, 2);\nreturn [{ json: { stages_done: true } }];\n"
+      },
+      "id": "048c3ed5-839b-4c7e-9be3-57899726ca7c",
+      "name": "Notify final approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "httpMethod": "POST",
+        "options": {}
+      },
+      "id": "d411adf0-5420-41fe-9a8a-0da79fa933d1",
+      "name": "Final approval",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        700
+      ],
+      "webhookId": "a3ea50aa-5899-4502-96b5-51179d47e5de"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.guide = sd.guide || [];\nconst r = await call('POST', `${S.bridge_url}/post/revision-clouds`, { tally: sd.tally || [] });\nif (r && r.ok === false) sd.guide.push('- Post stage revision_clouds: ' + r.error + '. Added to guide for next run.');\nreturn [{ json: { stage: 'revision_clouds', result: r } }];\n"
+      },
+      "id": "6f1f1570-91be-4b30-914c-c0bb44cf445a",
+      "name": "Revision clouds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.guide = sd.guide || [];\nconst r = await call('POST', `${S.bridge_url}/post/sections-sheets`, { tally: sd.tally || [] });\nif (r && r.ok === false) sd.guide.push('- Post stage sections_sheets: ' + r.error + '. Added to guide for next run.');\nreturn [{ json: { stage: 'sections_sheets', result: r } }];\n"
+      },
+      "id": "8d593375-b68e-4612-aaa7-49a13d561bd6",
+      "name": "Sections and sheets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.guide = sd.guide || [];\nconst r = await call('POST', `${S.bridge_url}/post/annotations`, { tally: sd.tally || [] });\nif (r && r.ok === false) sd.guide.push('- Post stage annotations: ' + r.error + '. Added to guide for next run.');\nreturn [{ json: { stage: 'annotations', result: r } }];\n"
+      },
+      "id": "b1c5a60b-6e57-4ed8-a61c-e2948678f15a",
+      "name": "Annotations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.guide = sd.guide || [];\nconst r = await call('POST', `${S.bridge_url}/post/schedules`, { tally: sd.tally || [] });\nif (r && r.ok === false) sd.guide.push('- Post stage schedules: ' + r.error + '. Added to guide for next run.');\nreturn [{ json: { stage: 'schedules', result: r } }];\n"
+      },
+      "id": "7158808b-41da-42d7-a2ae-785eea180542",
+      "name": "Schedules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst sd = $getWorkflowStaticData('global');\nconst exportRes = await call('POST', `${S.bridge_url}/post/export`, { format: 'xlsx' });\nconst guideText = '# Beamforge guide\\n\\n' + ((sd.guide || []).join('\\n') || '- No fallbacks this run.');\nconst guideRes = await call('POST', `${S.bridge_url}/guide`, { text: guideText });\nawait call('POST', `${S.beamforge_ui_url}/done`, { exportRes, guideRes }, 2);\nreturn [{ json: { exportRes, guideRes } }];\n"
+      },
+      "id": "f9b164e1-4127-457d-9718-ab456005affb",
+      "name": "Outputs and guide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "beamforge-prompt",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "321baae5-2fe5-4368-8498-e6403702395a",
+      "name": "Beamforge prompt box",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1100
+      ],
+      "webhookId": "9c449f28-98ef-4215-935a-6678214fc1f8"
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = String($input.first().json.body.prompt || '').toLowerCase();\nconst cats = ['beams', 'columns', 'foundations', 'walls', 'slabs', 'floors', 'doors', 'windows', 'roofs', 'stairs', 'railings'];\nconst targets = cats.filter(c => text.includes(c));\nlet action = null;\nif (/hide and isolate|isolate/.test(text)) action = 'isolate';\nelse if (/\\bhide\\b/.test(text)) action = 'hide';\nelse if (/unpin/.test(text)) action = 'unpin';\nelse if (/\\bpin\\b/.test(text)) action = 'pin';\nelse if (/shaded|hidden line|consistent colors/.test(text)) action = 'set_visual_style';\nelse if (/replace|swap|change .* to/.test(text)) action = 'swap_family';\nelse if (/slab|boundary/.test(text)) action = 'edit_room_slab';\nconst style = /shaded/.test(text) ? 'Shaded' : /hidden line/.test(text) ? 'HiddenLine' : /consistent/.test(text) ? 'Realistic' : null;\nconst scope = /3d/.test(text) ? 'view3d' : 'active_view';\nreturn [{ json: { prompt: text, understood: !!action, action, targets, style, scope } }];\n"
+      },
+      "id": "fa193d2f-6652-4288-bb81-e78941923bd1",
+      "name": "Parse prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "11796543-7e89-4042-9910-380f360c1bb3",
+              "leftValue": "={{ $json.understood }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f6c12058-b252-4982-a5d8-a3f1e1456705",
+      "name": "Intent understood",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst it = $input.first().json;\nawait call('POST', `${S.beamforge_ui_url}/clarify`, { prompt: it.prompt, hint: 'Name an action (hide, isolate, pin, swap, shaded) and a category.' }, 2);\nreturn [{ json: { clarified: true } }];\n"
+      },
+      "id": "bb258ad7-fb42-4eb1-bf14-7b6ed06f10b3",
+      "name": "Ask Beamforge to clarify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        1260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst it = $input.first().json;\nconst result = await call('POST', `${S.bridge_url}/action`, it);\nreturn [{ json: { ...it, result } }];\n"
+      },
+      "id": "80cec033-da1c-4751-b712-a17a4adf196d",
+      "name": "Run Revit action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst it = $input.first().json;\nconst v = await call('POST', `${S.bridge_url}/verify-action`, { action: it.action, targets: it.targets, result: it.result }, 2);\nif (v && v.ok === false) {\n  const retry = await call('POST', `${S.bridge_url}/action`, { ...it, retry: true });\n  await call('POST', `${S.beamforge_ui_url}/sync`, { action: it.action, retried: true, retry }, 2);\n  return [{ json: { retried: true, retry } }];\n}\nawait call('POST', `${S.beamforge_ui_url}/sync`, { action: it.action, targets: it.targets, result: it.result }, 2);\nreturn [{ json: { synced: true } }];\n"
+      },
+      "id": "9985522e-a53f-4c3a-82f3-43f8a067b5cd",
+      "name": "Verify and sync UI",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "revit-sync",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "c0073c9f-9c67-451f-8b7a-d87fbddae889",
+      "name": "Revit edit event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1500
+      ],
+      "webhookId": "33ef007d-785c-438f-8fd6-34f009ddfc0e"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shared helper: call the Revit bridge with backoff. Never throws, so no dead ends.\nconst call = async (method, url, body, tries = 3) => {\n  let last;\n  for (let i = 0; i < tries; i++) {\n    try {\n      return await this.helpers.httpRequest({ method, url, body, json: true, timeout: 120000 });\n    } catch (e) {\n      last = e;\n      await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));\n    }\n  }\n  return { ok: false, error: String((last && last.message) || last) };\n};\nconst S = $('Setup').first().json;\nconst sd = $getWorkflowStaticData('global');\nsd.tally = sd.tally || [];\nconst body = $input.first().json.body || {};\n(body.elements || []).forEach(e => sd.tally.push({ source: 'revit', ...e, at: new Date().toISOString() }));\nawait call('POST', `${S.beamforge_ui_url}/sync`, { source: 'revit', elements: body.elements || [] }, 2);\nreturn [{ json: { recorded: (body.elements || []).length, tally_count: sd.tally.length } }];\n"
+      },
+      "id": "ecdfc81b-62d8-48d4-ae0c-d6a0ebb5c0a3",
+      "name": "Record Revit edit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        1500
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "1e53e33c-ccff-43c4-9cc7-4b92e0da2491",
+      "name": "Error trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.guide = sd.guide || [];\nconst e = $input.first().json;\nconst line = `- Workflow error in ${e.execution && e.execution.lastNodeExecuted}: ${e.execution && e.execution.error && e.execution.error.message}`;\nsd.guide.push(line);\ntry {\n  await this.helpers.httpRequest({ method: 'POST', url: 'http://localhost:3000/api/error', body: { line, resume_hint: 'State is kept in workflow static data' }, json: true, timeout: 20000 });\n} catch (err) { /* last resort: guide line is already saved */ }\nreturn [{ json: { logged: line } }];\n"
+      },
+      "id": "1562beac-ae52-4ee6-9855-d6189151f462",
+      "name": "Log error to guide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        1800
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Beamforge closed-loop workflow (original)\n\nMain run: PDF study, then each stage loops through research swarm, Revit execute, verify, auto-fix (3 tries), fallback, user gate, tally, apply.\n\nSetup node holds every URL. Bridge contract (pyRevit Routes or add-in): /stage/<id>, /verify, /fallback, /apply-changes, /families/search, /action, /verify-action, /post/*, /guide.\n\nState (tally, guide lines) lives in workflow static data, which persists on production (active) executions only.",
+        "height": 220,
+        "width": 560
+      },
+      "id": "eda0a0c7-937e-4e3b-966a-24cfd9dbdd32",
+      "name": "Note 37",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Prompt box and Revit sync\n\nThe lower webhooks run any time: natural-language edits from Beamforge, and edit events pushed from Revit (DocumentChanged).",
+        "height": 120,
+        "width": 520
+      },
+      "id": "5f0b862b-bee0-4fd6-9454-656bd4ea1da1",
+      "name": "Note 38",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        940
+      ]
+    }
+  ],
+  "connections": {
+    "Beamforge start": {
+      "main": [
+        [
+          {
+            "node": "Setup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Setup": {
+      "main": [
+        [
+          {
+            "node": "Study PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Study PDF": {
+      "main": [
+        [
+          {
+            "node": "Build stage plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build stage plan": {
+      "main": [
+        [
+          {
+            "node": "Stage loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stage loop": {
+      "main": [
+        [
+          {
+            "node": "Notify final approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Web standards",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Revit API docs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Family libraries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Web standards": {
+      "main": [
+        [
+          {
+            "node": "Merge findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revit API docs": {
+      "main": [
+        [
+          {
+            "node": "Merge findings",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Family libraries": {
+      "main": [
+        [
+          {
+            "node": "Merge findings",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge findings": {
+      "main": [
+        [
+          {
+            "node": "Pick spec",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick spec": {
+      "main": [
+        [
+          {
+            "node": "Execute Revit function",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Revit function": {
+      "main": [
+        [
+          {
+            "node": "Verify against PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify against PDF": {
+      "main": [
+        [
+          {
+            "node": "Check result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check result": {
+      "main": [
+        [
+          {
+            "node": "Notify user gate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Diagnose and auto-fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Diagnose and auto-fix": {
+      "main": [
+        [
+          {
+            "node": "Retry or fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry or fallback": {
+      "main": [
+        [
+          {
+            "node": "Execute Revit function",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback and continue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fallback and continue": {
+      "main": [
+        [
+          {
+            "node": "Notify user gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify user gate": {
+      "main": [
+        [
+          {
+            "node": "User control gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "User control gate": {
+      "main": [
+        [
+          {
+            "node": "Tally changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tally changes": {
+      "main": [
+        [
+          {
+            "node": "Apply user changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply user changes": {
+      "main": [
+        [
+          {
+            "node": "Stage loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify final approval": {
+      "main": [
+        [
+          {
+            "node": "Final approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final approval": {
+      "main": [
+        [
+          {
+            "node": "Revision clouds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revision clouds": {
+      "main": [
+        [
+          {
+            "node": "Sections and sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sections and sheets": {
+      "main": [
+        [
+          {
+            "node": "Annotations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Annotations": {
+      "main": [
+        [
+          {
+            "node": "Schedules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedules": {
+      "main": [
+        [
+          {
+            "node": "Outputs and guide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Beamforge prompt box": {
+      "main": [
+        [
+          {
+            "node": "Parse prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse prompt": {
+      "main": [
+        [
+          {
+            "node": "Intent understood",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intent understood": {
+      "main": [
+        [
+          {
+            "node": "Run Revit action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask Beamforge to clarify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Revit action": {
+      "main": [
+        [
+          {
+            "node": "Verify and sync UI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revit edit event": {
+      "main": [
+        [
+          {
+            "node": "Record Revit edit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error trigger": {
+      "main": [
+        [
+          {
+            "node": "Log error to guide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}

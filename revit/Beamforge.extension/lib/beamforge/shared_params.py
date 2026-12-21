@@ -26,11 +26,12 @@ except ImportError:
     GroupTypeId = None
 
 
-PARAM_NAMES = ("BF_ID", "BF_Code", "BF_Floor")
+PARAM_NAMES = ("BF_ID", "BF_Code", "BF_Floor", "BF_FilterGroup")
 PARAM_GUIDS = {
     "BF_ID": "8f5c7e11-4a9b-4a3e-9a4b-100000000001",
     "BF_Code": "8f5c7e11-4a9b-4a3e-9a4b-100000000002",
     "BF_Floor": "8f5c7e11-4a9b-4a3e-9a4b-100000000003",
+    "BF_FilterGroup": "8f5c7e11-4a9b-4a3e-9a4b-100000000004",
 }
 
 _EMPTY_SP_HEADER = (
@@ -119,6 +120,7 @@ def ensure_shared_parameters(doc, data_dir=None):
             BuiltInCategory.OST_StructuralFraming,
             BuiltInCategory.OST_StructuralFoundation,
             BuiltInCategory.OST_Floors,
+            BuiltInCategory.OST_Roofs,
             BuiltInCategory.OST_Stairs,
             BuiltInCategory.OST_Ceilings,
             BuiltInCategory.OST_Rooms,
@@ -127,6 +129,14 @@ def ensure_shared_parameters(doc, data_dir=None):
             BuiltInCategory.OST_Casework,
             BuiltInCategory.OST_SpecialityEquipment,
         ]
+        try:
+            target_cats.append(BuiltInCategory.OST_StairsRailing)
+        except Exception:
+            pass
+        try:
+            target_cats.append(BuiltInCategory.OST_RevisionClouds)
+        except Exception:
+            pass
         for bic in target_cats:
             try:
                 cat = doc.Settings.Categories.get_Item(bic)
@@ -156,13 +166,24 @@ def ensure_shared_parameters(doc, data_dir=None):
             pass
 
 
-def tag_element(elem, bf_id, bf_code, bf_floor):
+def tag_element(elem, bf_id, bf_code, bf_floor, filter_group=None, mark=None):
     if elem is None:
         return
-    for pname, val in (("BF_ID", bf_id), ("BF_Code", bf_code), ("BF_Floor", bf_floor)):
+    pairs = [("BF_ID", bf_id), ("BF_Code", bf_code), ("BF_Floor", bf_floor)]
+    if filter_group:
+        pairs.append(("BF_FilterGroup", filter_group))
+    for pname, val in pairs:
         try:
             p = elem.LookupParameter(pname)
             if p is not None and not p.IsReadOnly:
                 p.Set(_to_text(val))
+        except Exception:
+            pass
+    if mark:
+        try:
+            from Autodesk.Revit.DB import BuiltInParameter
+            pm = elem.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)
+            if pm is not None and not pm.IsReadOnly:
+                pm.Set(_to_text(mark))
         except Exception:
             pass
