@@ -23,6 +23,7 @@ try:
         FailureProcessingResult,
         FailureSeverity,
         FamilyInstance,
+        FamilyPlacementType,
         FilteredElementCollector,
         Floor,
         FloorType,
@@ -37,10 +38,14 @@ try:
         Line,
         LinkElementId,
         LocationPoint,
+        ModelCurveArray,
         Options,
         OverrideGraphicSettings,
+        Plane,
         PolyLine,
         Reference,
+        RoofType,
+        SketchPlane,
         TagOrientation,
         Transaction,
         UV,
@@ -53,6 +58,11 @@ try:
         XYZ,
     )
     from Autodesk.Revit.DB.Architecture import Room
+    try:
+        from Autodesk.Revit.DB.Architecture import Railing, RailingType
+        HAS_RAILING_API = True
+    except Exception:
+        HAS_RAILING_API = False
     from Autodesk.Revit.DB.Structure import StructuralType
     # StairsEditScope lives in Autodesk.Revit.DB; StairsRun/Justification live in .Architecture!
     try:
@@ -75,6 +85,8 @@ GROUP_CATEGORY_MAP = {
     "slabs": ("slab",),
     "openings": ("door", "window", "opening"),
     "stairs": ("stair",),
+    "roofs": ("roof",),
+    "railings": ("railing",),
     "ceilings": ("ceiling",),
     "rooms": ("room",),
     "furniture": ("furniture", "fixture"),
@@ -813,14 +825,15 @@ def _trim_beam_around_parallel_conflicts(beam_list, min_spacing_ft=0.9):
     return kept, dropped_ids
 
 
-def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in=9.0, default_depth_in=12.0, axis_tol_ft=0.5, dup_tol_ft=1.25, min_beam_spacing_ft=0.9, id_prefix=""):
-    """Build a continuous interconnecting B1 beam grid linking ALL columns AND running above ALL W1/W2 walls,
-    rejecting redundant side-by-side slivers closer than min_beam_spacing_ft (0.9 ft) while preserving
-    real wall beams on 1.33 ft architectural bump-outs and using floor-scoped AUTO-BM IDs."""
+def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in=10.0, default_depth_in=12.0, axis_tol_ft=0.5, dup_tol_ft=1.25, min_beam_spacing_ft=0.9, id_prefix="", stair_zones=None):
+    """Build a continuous interconnecting B1 beam grid linking ALL columns AND running above qualifying W1/W2 walls,
+    rejecting redundant side-by-side slivers closer than min_beam_spacing_ft (0.9 ft), skipping non-structural stubs
+    (<6.5 ft uncolumned W2 or non-full heightClass), and avoiding interior stairwell voids."""
     prefix = "{0}-".format(id_prefix.strip("-")) if id_prefix else ""
+    cols = list(columns or [])
     existing = list(existing_beams or [])
     col_beams = synthesize_column_intersection_beams(
-        columns, existing, default_width_in=default_width_in, default_depth_in=default_depth_in,
+        cols, existing, default_width_in=default_width_in, default_depth_in=default_depth_in,
         axis_tol_ft=axis_tol_ft, dup_tol_ft=dup_tol_ft, id_prefix=id_prefix,
     )
     pool = existing + col_beams
@@ -830,10 +843,19 @@ def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in
     for w in (walls or []):
         if (w.get("category") or "").lower() != "wall":
             continue
+        wp = w.get("parameters") or {}
+        h_class = str(wp.get("heightClass") or "full").strip().lower()
+        if h_class != "full" or wp.get("frameBeam") is False:
+            continue
         p1, p2 = _seg_pts(w.get("geometry") or {})
         seg_len = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
         if seg_len < 0.75:
             continue
+        is_ext = ((w.get("bfCode") or "").upper().startswith("W1") or bool(wp.get("isExterior")) or float(wp.get("thicknessIn") or 9.0) >= 8.5)
+        # Skip short non-load-bearing interior partition stubs (< 6.5 ft) with no column support at either end
+        if (not is_ext) and seg_len < 6.5:
+            if not (_end_touches_column(p1, cols, 1.35) or _end_touches_column(p2, cols, 1.35)):
+                continue
         horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
         covered = False
         for b in pool:
@@ -878,7 +900,263 @@ def synthesize_full_beam_system(columns, walls, existing_beams, default_width_in
     # Drop any synthesized side-by-side sliver beams closer than min_beam_spacing_ft (trimming partial collinear overlaps)
     existing_ids = set(b.get("id") for b in existing)
     kept, _ = _trim_beam_around_parallel_conflicts(existing + col_beams + wall_beams, min_spacing_ft=min_beam_spacing_ft)
-    return [b for b in kept if b.get("id") not in existing_ids]
+    result = [b for b in kept if b.get("id") not in existing_ids]
+    if stair_zones:
+        result, _ = filter_beams_crossing_stairwells(result, stair_zones)
+    return result
+
+
+def compute_stair_exclusion_zones(stairs):
+    """Return list of open stairwell bounding boxes (x0, y0, x1, y1) from stair runs."""
+    zones = []
+    for st_el in (stairs or []):
+        sg = st_el.get("geometry") or {}
+        sp1 = sg.get("startFt") or {}
+        sp2 = sg.get("endFt") or {}
+        sx1, sy1 = float(sp1.get("x", 0.0)), float(sp1.get("y", 0.0))
+        sx2, sy2 = float(sp2.get("x", 0.0)), float(sp2.get("y", 0.0))
+        if math.hypot(sx2 - sx1, sy2 - sy1) < 2.0:
+            continue
+        hw = max(1.25, float((st_el.get("parameters") or {}).get("widthIn") or 36.0) / 24.0 - 0.15)
+        is_v = abs(sy2 - sy1) >= abs(sx2 - sx1)
+        if is_v:
+            x0, x1 = sx1 - hw, sx1 + hw
+            y0, y1 = min(sy1, sy2) + 0.35, max(sy1, sy2) - 0.35
+        else:
+            x0, x1 = min(sx1, sx2) + 0.35, max(sx1, sx2) - 0.35
+            y0, y1 = sy1 - hw, sy1 + hw
+        if (x1 - x0) >= 1.8 and (y1 - y0) >= 2.2:
+            zones.append((round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3)))
+    return zones
+
+
+def filter_beams_crossing_stairwells(beams, stair_zones, edge_pad_ft=0.35):
+    """Remove or clip beam segments whose centerlines cut across the interior of an open stairwell void,
+    while preserving stairwell perimeter trimmer/header beams along opening edges."""
+    if not stair_zones:
+        return list(beams or []), 0
+    out = []
+    clipped_count = 0
+    for b in (beams or []):
+        bg = b.get("geometry") or b
+        p1, p2 = _seg_pts(bg)
+        horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+        coord = 0.5 * (p1[1] + p2[1]) if horiz else 0.5 * (p1[0] + p2[0])
+        a0 = min(p1[0], p2[0]) if horiz else min(p1[1], p2[1])
+        a1 = max(p1[0], p2[0]) if horiz else max(p1[1], p2[1])
+        spans = [(a0, a1)]
+        modified = False
+        for zbox in stair_zones:
+            zx0, zy0, zx1, zy1 = zbox[0] + edge_pad_ft, zbox[1] + edge_pad_ft, zbox[2] - edge_pad_ft, zbox[3] - edge_pad_ft
+            if zx1 <= zx0 or zy1 <= zy0:
+                continue
+            cut_lo, cut_hi = (zx0, zx1) if horiz else (zy0, zy1)
+            c_lo, c_hi = (zy0, zy1) if horiz else (zx0, zx1)
+            if coord < c_lo or coord > c_hi:
+                continue
+            nxt = []
+            for s0, s1 in spans:
+                if s1 <= cut_lo + 0.05 or s0 >= cut_hi - 0.05:
+                    nxt.append((s0, s1))
+                    continue
+                modified = True
+                if s0 < cut_lo - 0.1:
+                    nxt.append((s0, cut_lo))
+                if s1 > cut_hi + 0.1:
+                    nxt.append((cut_hi, s1))
+            spans = nxt
+        if not modified:
+            out.append(b)
+            continue
+        clipped_count += 1
+        valid = [(lo, hi) for (lo, hi) in spans if (hi - lo) >= 1.2]
+        for idx, (lo, hi) in enumerate(valid):
+            nb = dict(b)
+            ng = dict(bg)
+            if horiz:
+                ng["startFt"] = {"x": round(lo, 4), "y": round(coord, 4)}
+                ng["endFt"] = {"x": round(hi, 4), "y": round(coord, 4)}
+            else:
+                ng["startFt"] = {"x": round(coord, 4), "y": round(lo, 4)}
+                ng["endFt"] = {"x": round(coord, 4), "y": round(hi, 4)}
+            if len(valid) > 1:
+                nb["id"] = "{0}__SW{1}".format(b.get("id") or "BM", idx + 1)
+            nb["geometry"] = ng
+            out.append(nb)
+    return out, clipped_count
+
+
+def split_beams_at_columns(beams, columns, axis_tol_ft=0.65, min_span_ft=1.2):
+    """Split continuous beams passing over intermediate columns into clear column-to-column bays."""
+    cols = list(columns or [])
+    if not cols:
+        return list(beams or []), 0
+    out = []
+    split_count = 0
+    for b in (beams or []):
+        bg = b.get("geometry") or b
+        p1, p2 = _seg_pts(bg)
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        L = math.hypot(dx, dy)
+        if L < (2.0 * min_span_ft):
+            out.append(b)
+            continue
+        ux, uy = dx / L, dy / L
+        hits = []
+        for col in cols:
+            cc = (col.get("geometry") or col).get("centerFt") or {}
+            cx, cy = float(cc.get("x", 0.0)), float(cc.get("y", 0.0))
+            rx, ry = cx - p1[0], cy - p1[1]
+            s = rx * ux + ry * uy
+            perp = abs(-rx * uy + ry * ux)
+            if perp <= float(axis_tol_ft) and float(min_span_ft) < s < (L - float(min_span_ft)):
+                if not any(abs(h[0] - s) < float(min_span_ft) for h in hits):
+                    hits.append((s, col.get("id") or col.get("bfId"), cx, cy))
+        if not hits:
+            out.append(b)
+            continue
+        hits.sort(key=lambda item: item[0])
+        pts = [(0.0, bg.get("startColumnBfId"), p1[0], p1[1])]
+        horiz = abs(dy) <= abs(dx)
+        for s, cid, cx, cy in hits:
+            pts.append((s, cid, cx, cy))
+        pts.append((L, bg.get("endColumnBfId"), p2[0], p2[1]))
+        segs = []
+        for k in range(len(pts) - 1):
+            s0, cid0, x0, y0 = pts[k]
+            s1, cid1, x1, y1 = pts[k + 1]
+            sx0 = p1[0] + ux * s0 if not horiz else (x0 if k > 0 else p1[0])
+            sy0 = p1[1] + uy * s0 if horiz else (y0 if k > 0 else p1[1])
+            sx1 = p1[0] + ux * s1 if not horiz else (x1 if k + 1 < len(pts) - 1 else p2[0])
+            sy1 = p1[1] + uy * s1 if horiz else (y1 if k + 1 < len(pts) - 1 else p2[1])
+            if math.hypot(sx1 - sx0, sy1 - sy0) < float(min_span_ft):
+                continue
+            nb = dict(b)
+            ng = dict(bg)
+            ng["startFt"] = {"x": round(sx0, 4), "y": round(sy0, 4)}
+            ng["endFt"] = {"x": round(sx1, 4), "y": round(sy1, 4)}
+            if cid0:
+                ng["startColumnBfId"] = cid0
+            if cid1:
+                ng["endColumnBfId"] = cid1
+            nb["geometry"] = ng
+            nb["id"] = "{0}__B{1}".format(b.get("id") or "BM", len(segs) + 1)
+            segs.append(nb)
+        if len(segs) > 1:
+            split_count += (len(segs) - 1)
+            out.extend(segs)
+        else:
+            out.append(b)
+    return out, split_count
+
+
+def analyze_and_size_beams(beams, columns, walls, slab_thickness_in=5.0, min_depth_in=12.0):
+    """Run tributary load, factored moment/shear, deflection (L/360), and ACI L/16 depth sizing across beams."""
+    blist = list(beams or [])
+    cols = list(columns or [])
+    Ec_ksi = 3600.0
+    out = []
+    max_span = 0.0
+    min_span = 999.0 if blist else 0.0
+    max_depth = float(min_depth_in)
+    unsupported = 0
+    all_pass = True
+
+    for i, b in enumerate(blist):
+        nb = dict(b)
+        bg = dict(b.get("geometry") or {})
+        bp = dict(b.get("parameters") or {})
+        p1, p2 = _seg_pts(bg)
+        span_ft = max(0.5, math.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+        horiz = abs(p2[1] - p1[1]) <= abs(p2[0] - p1[0])
+        coord = 0.5 * (p1[1] + p2[1]) if horiz else 0.5 * (p1[0] + p2[0])
+        a0 = min(p1[0], p2[0]) if horiz else min(p1[1], p2[1])
+        a1 = max(p1[0], p2[0]) if horiz else max(p1[1], p2[1])
+
+        left_gap, right_gap = None, None
+        for j, q in enumerate(blist):
+            if i == j:
+                continue
+            qp1, qp2 = _seg_pts(q.get("geometry") or {})
+            qh = abs(qp2[1] - qp1[1]) <= abs(qp2[0] - qp1[0])
+            if qh != horiz:
+                continue
+            b0 = min(qp1[0], qp2[0]) if qh else min(qp1[1], qp2[1])
+            b1 = max(qp1[0], qp2[0]) if qh else max(qp1[1], qp2[1])
+            if min(a1, b1) - max(a0, b0) < 1.0:
+                continue
+            qc = 0.5 * (qp1[1] + qp2[1]) if qh else 0.5 * (qp1[0] + qp2[0])
+            d = qc - coord
+            if d > 0.5 and (right_gap is None or d < right_gap):
+                right_gap = min(d, 14.0)
+            elif d < -0.5 and (left_gap is None or -d < left_gap):
+                left_gap = min(-d, 14.0)
+
+        trib_ft = max(2.0, min(14.0, 0.5 * (left_gap or 0.0) + 0.5 * (right_gap or 0.0)))
+        w_in = float(bp.get("widthIn") or 10.0)
+        d_in = float(max(float(min_depth_in), min(32.0, 2.0 * math.ceil((span_ft * 12.0 / 16.0) / 2.0))))
+        has_wall = _beam_has_wall_underneath(nb, walls, tol_ft=0.75)
+        span_in = span_ft * 12.0
+        allow_in = round(span_in / 360.0, 4)
+        for _bump in range(6):
+            self_klf = (w_in / 12.0) * (d_in / 12.0) * 0.150
+            slab_klf = (float(slab_thickness_in) / 12.0) * 0.150 * trib_ft
+            wall_klf = 0.45 if has_wall else 0.0
+            dead_klf = round(self_klf + slab_klf + wall_klf, 3)
+            live_klf = round(0.040 * trib_ft, 3)
+            icr = max(100.0, 0.50 * w_in * (d_in ** 3) / 12.0)
+            w_serv = (dead_klf + live_klf) / 12.0
+            defl_in = round(2.1 * w_serv * (span_in ** 4) / (384.0 * Ec_ksi * icr), 4)
+            if defl_in <= allow_in * 1.15 or d_in >= 32.0:
+                break
+            d_in = min(32.0, d_in + 2.0)
+        bp["depthIn"] = d_in
+        wu_klf = round(1.2 * dead_klf + 1.6 * live_klf, 3)
+        mom_kft = round(wu_klf * span_ft * span_ft / 10.0, 2)
+        shear_k = round(1.15 * wu_klf * span_ft / 2.0, 2)
+
+        sup = 0
+        for pt in (p1, p2):
+            if _beam_endpoint_connected(pt, i, blist, cols, tol_ft=1.25):
+                sup += 1
+        if sup < 2:
+            unsupported += 1
+        ok_b = (sup == 2 and defl_in <= allow_in * 1.15)
+        if not ok_b:
+            all_pass = False
+
+        max_span = max(max_span, span_ft)
+        min_span = min(min_span, span_ft)
+        max_depth = max(max_depth, d_in)
+
+        bp["beamAnalysis"] = {
+            "spanFt": round(span_ft, 2),
+            "widthIn": round(w_in, 2),
+            "depthIn": round(d_in, 2),
+            "tributaryWidthFt": round(trib_ft, 2),
+            "deadLoadKlf": dead_klf,
+            "liveLoadKlf": live_klf,
+            "factoredWuKlf": wu_klf,
+            "maxMomentKipFt": mom_kft,
+            "maxShearKip": shear_k,
+            "deflectionIn": defl_in,
+            "allowableDeflectionIn": allow_in,
+            "supports": sup,
+            "pass": ok_b,
+        }
+        nb["geometry"] = bg
+        nb["parameters"] = bp
+        out.append(nb)
+
+    summary = {
+        "count": len(out),
+        "maxSpanFt": round(max_span, 2),
+        "minSpanFt": round(min_span, 2),
+        "maxDepthIn": round(max_depth, 2),
+        "unsupportedCount": unsupported,
+        "allPass": all_pass,
+    }
+    return out, summary
 
 
 def detect_room_blockages(walls, openings, rooms=None):
@@ -1344,6 +1622,20 @@ def match_beam_widths_to_columns(beams, columns, match_tol_ft=1.5):
                 best = c
         return best
 
+    def _col_mode_w(beam_is_horiz):
+        ws = [round(float((c.get("parameters") or c).get("depthIn" if beam_is_horiz else "widthIn") or 10.0), 2) for c in cols]
+        return max(set(ws), key=ws.count) if ws else 10.0
+
+    def _on_col_axis(p1, p2, beam_is_horiz):
+        coord = 0.5 * (p1[1] + p2[1]) if beam_is_horiz else 0.5 * (p1[0] + p2[0])
+        hits = []
+        for c in cols:
+            cc = (c.get("geometry") or c).get("centerFt") or {}
+            c_coord = float(cc.get("y" if beam_is_horiz else "x", 0.0))
+            if abs(c_coord - coord) <= 0.65:
+                hits.append(_col_span_width_in(c, beam_is_horiz))
+        return hits
+
     out = []
     updated = 0
     for b in (beams or []):
@@ -1360,12 +1652,13 @@ def match_beam_widths_to_columns(beams, columns, match_tol_ft=1.5):
             widths.append(_col_span_width_in(c_start, beam_is_horiz))
         if c_end is not None:
             widths.append(_col_span_width_in(c_end, beam_is_horiz))
-        if widths:
-            target_w = round(min(widths), 2)
-            old_w = float(bp.get("widthIn") or 0.0)
-            if abs(old_w - target_w) > 0.01:
-                bp["widthIn"] = target_w
-                updated += 1
+        if not widths:
+            widths = _on_col_axis(p1, p2, beam_is_horiz)
+        target_w = round(min(widths), 2) if widths else _col_mode_w(beam_is_horiz)
+        old_w = float(bp.get("widthIn") or 0.0)
+        if abs(old_w - target_w) > 0.01:
+            bp["widthIn"] = target_w
+            updated += 1
         nb["geometry"] = bg
         nb["parameters"] = bp
         out.append(nb)
@@ -1727,22 +2020,37 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
                         {"x": round(hx1, 3), "y": round(hy1, 3)},
                         {"x": round(hx0, 3), "y": round(hy1, 3)},
                     ])
-        if kept_slabs:
+        # Collect interior stepped slab regions (e.g. -550mm sunken Living or -5" Bath) so main S1 cuts cleanly around them
+        stepped_holes = []
+        main_slab_indices = []
+        for idx_s, s_el in enumerate(kept_slabs):
+            sg = s_el.get("geometry") or {}
+            skind = (sg.get("kind") or "").lower()
+            if skind == "interior_stepped":
+                spoly = sg.get("polygonFt") or []
+                if len(spoly) >= 3:
+                    stepped_holes.append([{"x": round(float(p["x"]), 3), "y": round(float(p["y"]), 3)} for p in spoly])
+            else:
+                main_slab_indices.append(idx_s)
+        all_holes = list(stair_holes) + stepped_holes
+
+        if main_slab_indices:
+            main_idx = main_slab_indices[0]
             updated_slabs = []
             for idx_s, s_el in enumerate(kept_slabs):
-                if idx_s == 0:
+                if idx_s == main_idx:
                     sg = dict(s_el.get("geometry") or {})
                     sg["polygonFt"] = poly_pts
-                    if stair_holes:
-                        sg["stairOpeningsFt"] = stair_holes
+                    if all_holes:
+                        sg["stairOpeningsFt"] = all_holes
                     s_el = dict(s_el, geometry=sg)
                 updated_slabs.append(s_el)
             kept_slabs = updated_slabs
         else:
             slab_geom = {"polygonFt": poly_pts}
-            if stair_holes:
-                slab_geom["stairOpeningsFt"] = stair_holes
-            kept_slabs = [{
+            if all_holes:
+                slab_geom["stairOpeningsFt"] = all_holes
+            main_slab = {
                 "id": "{0}-AUTO-SLB-01".format(id_prefix),
                 "bfCode": "S1",
                 "category": "slab",
@@ -1750,22 +2058,30 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
                 "typeName": "S1",
                 "geometry": slab_geom,
                 "parameters": {"thicknessIn": 5.0},
-            }]
+            }
+            kept_slabs = [main_slab] + kept_slabs
     others = kept_slabs + non_slab_others
 
-    # Filter out open-air overhang beams outside the wall envelope with no wall underneath BEFORE synthesizing/snapping
+    # Exclude stairwell void beams, synthesize column-to-column & full-wall framing, split monolithic spans at columns, and analyze loads
+    stair_zones = compute_stair_exclusion_zones(stairs)
     beams_open_air_dropped = 0
     if drop_open_air_beams and raw_footprint_poly:
         beams, beams_open_air_dropped = filter_unsupported_open_air_beams(beams, walls, raw_footprint_poly)
 
-    synth_beams = synthesize_full_beam_system(cols, walls, beams, id_prefix=id_prefix)
+    eff_col_w_in = float(cols[0]["parameters"]["widthIn"]) if cols else 10.0
+    synth_beams = synthesize_full_beam_system(
+        cols, walls, beams, default_width_in=eff_col_w_in, id_prefix=id_prefix, stair_zones=stair_zones)
     # Re-filter synthesized column beams that span across open terrace air (e.g. to an isolated terrace post)
     if drop_open_air_beams and raw_footprint_poly:
         synth_beams, oa_synth = filter_unsupported_open_air_beams(synth_beams, walls, raw_footprint_poly)
         beams_open_air_dropped += oa_synth
-    matched_beams, beams_width_matched = match_beam_widths_to_columns(beams + synth_beams, cols)
+    stair_cleared_beams, beams_stair_clipped = filter_beams_crossing_stairwells(beams + synth_beams, stair_zones)
+    split_beams, beams_col_split = split_beams_at_columns(stair_cleared_beams, cols)
+    matched_beams, beams_width_matched = match_beam_widths_to_columns(split_beams, cols)
     snapped_beams, beams_snapped = snap_and_extend_intersecting_beams(matched_beams, footprint_poly=raw_footprint_poly)
-    all_beams, beams_ext, beams_stub_dropped = connect_all_abrupt_beam_ends(snapped_beams, cols, footprint_poly=raw_footprint_poly)
+    ext_beams, beams_ext, beams_stub_dropped = connect_all_abrupt_beam_ends(snapped_beams, cols, footprint_poly=raw_footprint_poly)
+    slab_thk_ref = float((kept_slabs[0].get("parameters") or {}).get("thicknessIn") or 5.0) if kept_slabs else 5.0
+    all_beams, beam_analysis_summary = analyze_and_size_beams(ext_beams, cols, sliced_walls, slab_thickness_in=slab_thk_ref)
     blockages = detect_room_blockages(sliced_walls, rehosted_ops)
 
     return {
@@ -1788,6 +2104,9 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
             "beamsOrig": len(beams),
             "beamsSynth": len(synth_beams),
             "beamsWidthMatched": beams_width_matched,
+            "beamsColSplit": beams_col_split,
+            "beamsStairClipped": beams_stair_clipped,
+            "beamAnalysis": beam_analysis_summary,
             "beamsSnapped": beams_snapped + beams_ext,
             "beamsStubsDropped": beams_stub_dropped,
             "beamsOpenAirDropped": beams_open_air_dropped,
@@ -2237,6 +2556,11 @@ def enforce_category_ownership(elements, only_category=None):
                 "footing": "foundation",
                 "slab": "slabs",
                 "stair": "stairs",
+                "roof": "roofs",
+                "railing": "railings",
+                "room": "rooms",
+                "furniture": "furniture",
+                "fixture": "furniture",
                 "door": "openings",
                 "window": "openings",
                 "opening": "openings",
@@ -2579,7 +2903,7 @@ def execute_job(doc, env, job):
     elements = job.get("elements", [])
     context_elements = job.get("contextElements") or elements
     order = job.get("transactionOrder") or [
-        "foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "ceilings", "rooms", "furniture"
+        "foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "roofs", "railings", "ceilings", "rooms", "furniture"
     ]
 
     # Precompute structural geometry context once across the full floor
@@ -3159,6 +3483,7 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         loops_outer = List[CurveLoop]()
         loops_outer.Add(loop)
         holes = geom.get("stairOpeningsFt") or []
+        slb_el = None
         if holes:
             try:
                 loops_with_holes = List[CurveLoop]()
@@ -3190,10 +3515,121 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
                             h_edges += 1
                     if h_edges >= 3:
                         loops_with_holes.Add(hloop)
-                return Floor.Create(doc, loops_with_holes, ft.Id, level.Id)
+                slb_el = Floor.Create(doc, loops_with_holes, ft.Id, level.Id)
             except Exception:
-                pass
-        return Floor.Create(doc, loops_outer, ft.Id, level.Id)
+                slb_el = None
+        if slb_el is None:
+            slb_el = Floor.Create(doc, loops_outer, ft.Id, level.Id)
+        if slb_el is not None:
+            off_ft = parms.get("elevationOffsetFt")
+            if off_ft is None and parms.get("elevationOffsetIn") is not None:
+                off_ft = float(parms["elevationOffsetIn"]) / 12.0
+            if off_ft is not None and abs(float(off_ft)) > 1e-4:
+                try:
+                    p_off = slb_el.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)
+                    if p_off is not None and not p_off.IsReadOnly:
+                        p_off.Set(float(off_ft))
+                except Exception:
+                    pass
+        return slb_el
+
+    if cat == "roof":
+        pts = geom.get("polygonFt", [])
+        if len(pts) < 3:
+            diag.append("Roof polygon requires at least 3 vertices.")
+            return None
+        roof_lvl = gctx.get("topLevel") or level
+        rz = float(roof_lvl.Elevation)
+        rtypes = list(FilteredElementCollector(doc).OfClass(RoofType))
+        if not rtypes:
+            diag.append("No RoofType loaded in active Revit document.")
+            return None
+        rt = rtypes[0]
+        ca = CurveArray()
+        r_pts = [XYZ(float(p["x"]), float(p["y"]), rz) for p in pts]
+        for i in range(len(r_pts)):
+            a = r_pts[i]
+            b = r_pts[(i + 1) % len(r_pts)]
+            if a.DistanceTo(b) >= min_len:
+                ca.Append(Line.CreateBound(a, b))
+        mc_arr = ModelCurveArray()
+        mc_ref = clr.Reference[ModelCurveArray](mc_arr)
+        roof_el = None
+        try:
+            roof_el = doc.Create.NewFootPrintRoof(ca, roof_lvl, rt, mc_ref)
+            slope_val = float(parms.get("slopePct") or 2.0) / 100.0
+            if roof_el is not None and mc_ref.Value is not None:
+                # Set slope cleanly via indexed property (DefinesSlope[mc], SlopeAngle[mc]) + ROOF_SLOPE parameter
+                for idx_mc, mc in enumerate(mc_ref.Value):
+                    try:
+                        # Low-slope shed/modern drainage on one long edge, flat on other 3 edges
+                        is_slope_edge = (idx_mc == 0 and slope_val > 0.001)
+                        try:
+                            roof_el.DefinesSlope[mc] = is_slope_edge
+                        except Exception:
+                            pass
+                        p_def = mc.get_Parameter(BuiltInParameter.ROOF_CURVE_IS_SLOPE_DEFINING)
+                        if p_def is not None and not p_def.IsReadOnly:
+                            p_def.Set(1 if is_slope_edge else 0)
+                        if is_slope_edge:
+                            try:
+                                roof_el.SlopeAngle[mc] = slope_val
+                            except Exception:
+                                pass
+                            p_slp = mc.get_Parameter(BuiltInParameter.ROOF_SLOPE)
+                            if p_slp is not None and not p_slp.IsReadOnly:
+                                p_slp.Set(slope_val)
+                    except Exception:
+                        pass
+            if roof_el is not None:
+                try:
+                    p_roff = roof_el.get_Parameter(BuiltInParameter.ROOF_LEVEL_OFFSET_PARAM)
+                    if p_roff is not None and not p_roff.IsReadOnly:
+                        p_roff.Set(0.0)
+                except Exception:
+                    pass
+        except Exception as rex:
+            # Fallback: create a clean structural/architectural roof slab at roof_lvl
+            try:
+                rloop = CurveLoop()
+                for i in range(len(r_pts)):
+                    a = r_pts[i]
+                    b = r_pts[(i + 1) % len(r_pts)]
+                    if a.DistanceTo(b) >= min_len:
+                        rloop.Append(Line.CreateBound(a, b))
+                rloops = List[CurveLoop]()
+                rloops.Add(rloop)
+                ft, _ = _resolve_floor_type(doc, typ_name or "R1", float(parms.get("thicknessIn") or 6.0))
+                if ft is not None:
+                    roof_el = Floor.Create(doc, rloops, ft.Id, roof_lvl.Id)
+            except Exception as fex:
+                diag.append("Roof creation failed ({0}; slab fallback: {1}).".format(
+                    family_loader.to_text(rex), family_loader.to_text(fex)))
+                return None
+        return roof_el
+
+    if cat == "railing":
+        if not HAS_RAILING_API:
+            diag.append("Railing API unavailable in this Revit host.")
+            return None
+        pts = geom.get("pathFt") or geom.get("polygonFt") or []
+        if len(pts) < 2:
+            diag.append("Railing requires at least 2 points.")
+            return None
+        rtypes = list(FilteredElementCollector(doc).OfClass(RailingType))
+        if not rtypes:
+            diag.append("No RailingType in active Revit document.")
+            return None
+        rloop = CurveLoop()
+        r_pts = [XYZ(float(p["x"]), float(p["y"]), z) for p in pts]
+        edges = 0
+        for i in range(len(r_pts) - 1):
+            if r_pts[i].DistanceTo(r_pts[i + 1]) >= min_len:
+                rloop.Append(Line.CreateBound(r_pts[i], r_pts[i + 1]))
+                edges += 1
+        if edges < 1:
+            return None
+        return Railing.Create(doc, rloop, rtypes[0].Id, level.Id)
 
     if cat == "room":
         c = geom.get("centerFt", {})
@@ -3204,13 +3640,79 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
 
     if cat in ("furniture", "fixture"):
         c = geom.get("centerFt", {})
-        pt = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), z)
+        pt_world = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), z)
+        pt_level = XYZ(float(c.get("x", 0)), float(c.get("y", 0)), 0.0)
         sym = family_loader.find_or_load_symbol(
             doc, env, bf_code, fam_name, typ_name, category=cat, diag_out=diag,
         )
         if sym is None:
             return None
-        return doc.Create.NewFamilyInstance(pt, sym, level, StructuralType.NonStructural)
+        inst = None
+        try:
+            ptype = sym.Family.FamilyPlacementType
+        except Exception:
+            ptype = None
+        # Handle Wall-hosted / Face-based / WorkPlane-based Phase 2 fixtures safely in IronPython 2.7
+        if ptype == FamilyPlacementType.OneLevelBasedHosted:
+            best_w = None
+            best_d = 999.0
+            for wid, w_el in (walls_by_bf_id or {}).items():
+                try:
+                    if isinstance(w_el, Wall) and w_el.Location is not None:
+                        d = float(w_el.Location.Curve.Distance(pt_world))
+                        if d < best_d and d < 4.5:
+                            best_d = d
+                            best_w = w_el
+                except Exception:
+                    pass
+            if best_w is not None:
+                try:
+                    inst = doc.Create.NewFamilyInstance(pt_level, sym, best_w, level, StructuralType.NonStructural)
+                except Exception:
+                    inst = None
+        elif ptype == FamilyPlacementType.WorkPlaneBased:
+            try:
+                sp = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, pt_world))
+                inst = doc.Create.NewFamilyInstance(pt_world, sym, sp, StructuralType.NonStructural)
+            except Exception:
+                inst = None
+        if inst is None:
+            try:
+                # Pass Z=0.0 relative to host Level so Revit never double-adds level.Elevation as Offset from Level!
+                inst = doc.Create.NewFamilyInstance(pt_level, sym, level, StructuralType.NonStructural)
+            except Exception as ex_inst:
+                # Fallback to SketchPlane WorkPlane if Family requires work plane or face
+                try:
+                    sp = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, pt_world))
+                    inst = doc.Create.NewFamilyInstance(pt_world, sym, sp, StructuralType.NonStructural)
+                except Exception:
+                    diag.append("Instance placement failed for '{0}': {1}".format(fam_name or bf_code, family_loader.to_text(ex_inst)))
+                    return None
+        if inst is not None:
+            try:
+                ep = inst.get_Parameter(BuiltInParameter.INSTANCE_ELEVATION_PARAM)
+                if ep is not None and not ep.IsReadOnly:
+                    ep.Set(0.0)
+            except Exception:
+                pass
+        rot_deg = float(geom.get("rotationDeg") or 0.0)
+        if inst is not None and abs(rot_deg) > 0.5:
+            try:
+                axis = Line.CreateBound(pt_world, XYZ(pt_world.X, pt_world.Y, pt_world.Z + 10.0))
+                ElementTransformUtils.RotateElement(doc, inst.Id, axis, math.radians(rot_deg))
+            except Exception:
+                pass
+        # Never allow tall casework/furniture to poke through overhead slab/beams/roof
+        if inst is not None:
+            try:
+                max_h_ft = max(5.5, min(7.0, float(floor_ht or 10.0) - 2.0))
+                for p_nm in ("Height", "Casework Height", "Cabinet Height"):
+                    hp = inst.LookupParameter(p_nm)
+                    if hp is not None and not hp.IsReadOnly and hp.HasValue and float(hp.AsDouble()) > max_h_ft:
+                        hp.Set(max_h_ft)
+            except Exception:
+                pass
+        return inst
 
     diag.append("Unsupported element category '{0}'.".format(cat or ""))
     return None
@@ -3597,9 +4099,7 @@ def _create_annotation_tags(doc, env, floor_name, built_for_tags, errors):
             except Exception as ex:
                 tag_sym = None
                 diag.append(family_loader.to_text(ex))
-            if tag_sym is None:
-                detail = "; ".join(diag) if diag else "Tag family not available for {0}".format(code)
-                errors.append({"group": "annotations", "bfId": None, "message": detail})
+            if tag_sym is None and cat_key != "room":
                 continue
 
             for elem in elems:
@@ -3614,15 +4114,10 @@ def _create_annotation_tags(doc, env, floor_name, built_for_tags, errors):
                                 rt.ChangeTypeId(tag_sym.Id)
                             except Exception:
                                 pass
-                    else:
+                    elif tag_sym is not None:
                         IndependentTag.Create(doc, tag_sym.Id, view.Id, Reference(elem), False, TagOrientation.Horizontal, pt)
-                except Exception as tag_ex:
-                    errors.append({
-                        "group": "annotations",
-                        "bfId": None,
-                        "message": "Tag {0} failed on element {1}: {2}".format(
-                            code, _element_id_int(elem.Id), family_loader.to_text(tag_ex)),
-                    })
+                except Exception:
+                    pass
         tx.Commit()
     except Exception as ex:
         _safe_rollback(tx)

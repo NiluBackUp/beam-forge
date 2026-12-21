@@ -38,8 +38,8 @@ CATEGORY_TO_BIC = {
     "door": ("OST_Doors",),
     "window": ("OST_Windows",),
     "footing": ("OST_StructuralFoundation",),
-    "furniture": ("OST_Furniture", "OST_Casework"),
-    "fixture": ("OST_PlumbingFixtures", "OST_SpecialityEquipment", "OST_Casework"),
+    "furniture": ("OST_Furniture", "OST_FurnitureSystems", "OST_Casework", "OST_GenericModel"),
+    "fixture": ("OST_PlumbingFixtures", "OST_SpecialityEquipment", "OST_Casework", "OST_GenericModel"),
     "tag_door": ("OST_DoorTags",),
     "tag_window": ("OST_WindowTags",),
     "tag_wall": ("OST_WallTags",),
@@ -579,6 +579,43 @@ def _load_rfa_symbols(doc, rfa_path, target_type, fam_name_hint, diag_out):
     return loaded_fam, syms
 
 
+def resolve_sample_family_rfa(env, family_name, bf_code=None, category=None):
+    """Search SAMPLE_FAMILY_DIR (or curated cache subdirs) for an exported Phase 2 .rfa matching family_name."""
+    env = env or {}
+    sdir = env.get("SAMPLE_FAMILY_DIR") or os.environ.get("SAMPLE_FAMILY_DIR") or ""
+    if not sdir or not os.path.isdir(sdir):
+        return None
+    queries = []
+    for raw in (family_name, bf_code):
+        if raw:
+            toks = [t for t in re.split(r'[^a-z0-9]+', raw.lower()) if len(t) >= 3 and t not in ("fur", "fix", "tag", "commercial", "standard")]
+            if toks:
+                queries.append(toks)
+    if not queries:
+        return None
+    rfa_files = []
+    try:
+        for fn in os.listdir(sdir):
+            if fn.lower().endswith(".rfa"):
+                rfa_files.append((fn, fn.lower(), os.path.join(sdir, fn)))
+    except Exception:
+        return None
+    best_path = None
+    best_score = 0
+    fam_low = (family_name or "").lower()
+    for fn, fn_low, fullp in rfa_files:
+        score = 0
+        if fam_low and fam_low in fn_low:
+            score += 100
+        for toks in queries:
+            hits = sum(1 for t in toks if t in fn_low)
+            score += hits * 15
+        if score > best_score:
+            best_score = score
+            best_path = fullp
+    return best_path if best_score >= 15 else None
+
+
 def find_or_load_symbol(doc, env, bf_code, family_name, type_name, width_in=None, height_in=None,
                         depth_in=None, category=None, diag_out=None):
     if not HAS_REVIT:
@@ -639,6 +676,17 @@ def find_or_load_symbol(doc, env, bf_code, family_name, type_name, width_in=None
                     return sym
     elif diag_out is not None:
         diag_out.append("No manifest entry for bfCode='{0}', family='{1}'.".format(bf_code or "", family_name or ""))
+
+    # 2b. Search SAMPLE_FAMILY_DIR for user-exported Phase 2 architectural/fixture/tag .rfa files
+    if cat in ("furniture", "fixture", "tag_room", "tag_door", "tag_window", "tag_wall", "tag_column", "door", "window"):
+        sample_rfa = resolve_sample_family_rfa(env, effective_fam_name, bf_code=bf_code, category=cat)
+        if sample_rfa:
+            _, loaded_syms = _load_rfa_symbols(doc, sample_rfa, effective_type, os.path.splitext(os.path.basename(sample_rfa))[0], diag_out)
+            if loaded_syms:
+                sym = _duplicate_or_reuse_symbol(
+                    doc, loaded_syms, effective_type, cat, width_in, height_in, depth_in, diag_out)
+                if sym is not None:
+                    return sym
 
     # 3. Clean fallback to any already-loaded Revit FamilySymbol in the matching BuiltInCategory
     fallback_syms = _find_category_fallback_symbols(doc, cat)

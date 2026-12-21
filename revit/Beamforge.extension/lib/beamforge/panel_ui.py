@@ -1169,7 +1169,8 @@ def _render_agents_rows(panel, agents, can_approve_all_base, val_errors, on_prev
         if aid == "validator":
             b_app.Content = "Gate"; b_app.IsEnabled = False
         elif aid == "documentation":
-            b_app.Content = "Phase 2"; b_app.IsEnabled = False
+            b_app.Content = "Active" if str(a.get("phaseScope") or "") == "phase-2" else "Phase 2"
+            b_app.IsEnabled = False
         elif a.get("approved"):
             b_app.Content = "Approved"; b_app.IsEnabled = False
         elif aid == "mep" and not a.get("approvalRequired"):
@@ -1209,8 +1210,9 @@ def _build_agents_page(env, state, log_fn, headless):
     btn_run_plan = _btn_a("Run 6-Agent Plan")
     btn_approve_all = _btn_a("Approve All"); btn_approve_all.IsEnabled = False
     btn_build_serial = _btn_a("Build Serially in Revit"); btn_build_serial.FontWeight = FontWeights.SemiBold; btn_build_serial.IsEnabled = False
-    btn_doc_run = _btn_a("Doc 02 Run (Phase 2 Locked)", mr=0); btn_doc_run.IsEnabled = False
-    for w in (chk_intake_ok, btn_run_plan, btn_approve_all, btn_build_serial, btn_doc_run): bar.Children.Add(w)
+    btn_unlock_p2 = _btn_a("Unlock Phase 2")
+    btn_doc_run = _btn_a("Doc 02 Run / 03 Update", mr=0); btn_doc_run.IsEnabled = False
+    for w in (chk_intake_ok, btn_run_plan, btn_approve_all, btn_build_serial, btn_unlock_p2, btn_doc_run): bar.Children.Add(w)
     sp_top.Children.Add(bar)
 
     lbl_gate = TextBlock(); lbl_gate.FontSize = 10.8; lbl_gate.Foreground = _hex_brush(_HEX_MUTED)
@@ -1279,6 +1281,9 @@ def _build_agents_page(env, state, log_fn, headless):
         can_bld = bool(snap.get("canBuildSerially")) and val_errs == 0
         btn_approve_all.IsEnabled = can_all
         btn_build_serial.IsEnabled = can_bld
+        p2_open = bool((snap.get("documentationPreview") or {}).get("runEnabled"))
+        btn_doc_run.IsEnabled = p2_open
+        btn_unlock_p2.Content = "Phase 2 Active" if p2_open else "Unlock Phase 2"
         lbl_gate.Text = str(snap.get("buildLockReason") or "")
         lbl_gate.Foreground = _hex_brush("#B91C1C" if val_errs > 0 else ("#107C10" if can_bld else _HEX_MUTED))
         lbl_totals.Text = "Model Totals — Planned: {0}  |  Verified in Revit (BF_ID): {1}  |  Disconnected: {2}  |  Last Run New: {3}  (Doc sheets separate)".format(
@@ -1334,9 +1339,39 @@ def _build_agents_page(env, state, log_fn, headless):
         except Exception as ex:
             lbl_gate.Text = "Serial build failed: " + str(ex); log_fn("Serial build error: " + str(ex))
 
+    def _on_unlock_phase2(s, a):
+        proj_id = state.get("projectId")
+        if not proj_id: return
+        try:
+            res = _backend_request(env, "POST", "/api/projects/{0}/phase2/unlock".format(proj_id), {"enabled": True, "synthesizeFloors": True}, timeout_sec=120)
+            log_fn("Phase 2 unlocked: " + str(res.get("floors") or "OK"))
+            flr_id = state.get("floorId")
+            if flr_id:
+                snap = _backend_request(env, "GET", "/api/floors/{0}/agents/latest".format(flr_id), None)
+                _apply_snap(snap)
+        except Exception as ex:
+            lbl_gate.Text = "Unlock Phase 2 failed: " + str(ex); log_fn("Phase 2 unlock error: " + str(ex))
+
+    def _on_doc_run(s, a):
+        proj_id = state.get("projectId")
+        if not proj_id: return
+        try:
+            res = _backend_request(env, "POST", "/api/projects/{0}/documentation/run".format(proj_id), {}, timeout_sec=180)
+            doc_r = res.get("documentation") or {}
+            log_fn("Doc 02 Run OK: sheetsCreated={0} totalSheets={1} schedules={2} alum={3}".format(
+                doc_r.get("sheetsCreated"), doc_r.get("totalSheets"), doc_r.get("totalSchedules"), doc_r.get("verifiedAluminiumCount")))
+            flr_id = state.get("floorId")
+            if flr_id:
+                snap = _backend_request(env, "GET", "/api/floors/{0}/agents/latest".format(flr_id), None)
+                _apply_snap(snap)
+        except Exception as ex:
+            lbl_gate.Text = "Doc 02 Run failed: " + str(ex); log_fn("Doc 02 Run error: " + str(ex))
+
     btn_run_plan.Click += _on_run_plan
     btn_approve_all.Click += _on_approve_all
     btn_build_serial.Click += _on_build_serial
+    btn_unlock_p2.Click += _on_unlock_phase2
+    btn_doc_run.Click += _on_doc_run
     _apply_snap(None)
 
     return scroll, {
