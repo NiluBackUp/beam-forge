@@ -132,7 +132,8 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("55. QA Rule-Based VG Filters, Saved 3D Views, Red Revision Clouds, Base Point Reader & Archived n8n Workflow", () => TestQaFiltersViewsRevisionCloudsAndBasePointsAsync(rootDir)),
     ("56. Phase 2 Site & Environment: Read-Only Rule Guide, Weak-Input Guard, Generic PDF Synthesis & Separate Counters", () => TestSiteEnvironmentSynthesizerAndApiAsync(rootDir)),
     ("57. Deterministic Furniture Refiner (arXiv 2509.00543 / PolyLayout): Zero Overlap, Door Clearance, Reachability & Metrics", () => TestDeterministicLayoutRefinerAsync()),
-    ("58. Curated Public Site APIs (14/15): 4 Providers OFF by Default, Consent Gate, Coordinate Rounding, Cache & Mocked HTTP", () => TestPublicSiteApiServiceAndRoutesAsync(rootDir))
+    ("58. Curated Public Site APIs (14/15): 4 Providers OFF by Default, Consent Gate, Coordinate Rounding, Cache & Mocked HTTP", () => TestPublicSiteApiServiceAndRoutesAsync(rootDir)),
+    ("59. Marine Domain Guard: Detect NSMV Ship GA (422, 0 Fake Elements) & Normal House Regression Pass", () => TestMarineDomainGuardAndApiAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -5332,6 +5333,78 @@ static async Task TestPublicSiteApiServiceAndRoutesAsync(string root)
         Assert(regRes.IsSuccessStatusCode, "GET /api/public-apis/registry must return 200.");
         var qRes = await http.PostAsync("/api/public-apis/pvgis_solar/query", new StringContent("{\"latitude\":28.6,\"longitude\":77.2,\"userConsent\":true}", Encoding.UTF8, "application/json"));
         Assert(qRes.StatusCode == HttpStatusCode.Conflict, $"Disabled public API route must return 409 Conflict, got {(int)qRes.StatusCode}");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestMarineDomainGuardAndApiAsync(string root)
+{
+    // 1. NSMV Phase 3 ship GA signals must trigger clean refusal with 0 fake building elements
+    var nsmvLines = new[]
+    {
+        "United States Maritime Administration",
+        "NSMV PHASE 3 GENERAL ARRANGEMENT",
+        "LENGTH OVERALL 159.74 m",
+        "LENGTH BETWEEN PERPENDICULARS 154.00 m",
+        "06 LEVEL - 33900 ABL",
+        "MAIN DECK - 16800 ABL",
+        "TANK TOP - 1980 ABL",
+        "INBOARD PROFILE - PORT",
+        "750mm FRAME SPACING",
+        "FZ1 FZ2 FZ3 FZ4 FZ5",
+        "BHD WTD BOW THRUSTER"
+    };
+    var shipCheck = MarineDomainGuard.Inspect(nsmvLines, "2015-017-03-01.pdf");
+    Assert(shipCheck.IsMarineDomain, "NSMV ship GA must be flagged as marine_vessel_ga.");
+    Assert(shipCheck.Domain == "marine_vessel_ga", $"Expected marine_vessel_ga, got {shipCheck.Domain}");
+    Assert(shipCheck.SignalCount >= 6, $"Expected >= 6 marine signals, got {shipCheck.SignalCount}");
+    Assert(shipCheck.FakeWallsColumnsFootings == 0, "FakeWallsColumnsFootings must be 0.");
+    Assert(shipCheck.RevisionCloudNote.Contains("Unsupported marine/vessel GA"), "Revision cloud note must explain unsupported domain.");
+
+    // 2. Normal house regression (even mentioning 'Deck' and 'Observation Deck') must PASS as building
+    var houseLines = new[]
+    {
+        "Autodesk Sample House",
+        "Level 1 0",
+        "Level 2 3000",
+        "Foundation -800",
+        "Kitchen & Dining 73 m2",
+        "Living 70 m2",
+        "Observation Deck",
+        "Deck",
+        "Planting Schedule",
+        "T1 Honey Locust 8"
+    };
+    var houseCheck = MarineDomainGuard.Inspect(houseLines, "sampleInputData.pdf");
+    Assert(!houseCheck.IsMarineDomain && houseCheck.Domain == "building", $"House PDF must NOT trigger marine guard (signals={string.Join(",", houseCheck.MatchedSignals)}).");
+
+    // 3. API route check: /api/domain/check returns 422 for ship, 200 for house
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_dom_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_BRIDGE_TOKEN=dom-tok
+        PYREVIT_ROUTES_HOST=127.0.0.1
+        PYREVIT_ROUTES_PORT=48884
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("dom-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        var rShip = await http.PostAsync("/api/domain/check", new StringContent(JsonSerializer.Serialize(new { ocrLines = nsmvLines, fileName = "nsmv.pdf" }), Encoding.UTF8, "application/json"));
+        Assert(rShip.StatusCode == HttpStatusCode.UnprocessableEntity, $"Expected 422 for marine GA, got {(int)rShip.StatusCode}");
+
+        var rHouse = await http.PostAsync("/api/domain/check", new StringContent(JsonSerializer.Serialize(new { ocrLines = houseLines, fileName = "sampleInputData.pdf" }), Encoding.UTF8, "application/json"));
+        Assert(rHouse.IsSuccessStatusCode, $"Expected 200 for house plan, got {(int)rHouse.StatusCode}");
     }
     finally
     {

@@ -1850,6 +1850,21 @@ public static class BeamforgeServer
         });
 
         // --- One-Click Autonomous PDF Detect: render -> OCR -> classify -> auto-calibrate -> CV -> 6-agent parallel plan ---
+        api.MapPost("/domain/check", async (HttpRequest req, CancellationToken ct) =>
+        {
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            var lines = body?["ocrLines"]?.AsArray()?
+                .Select(x => x?.GetValue<string>() ?? "")
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .ToList() ?? [];
+            var fileName = body?["fileName"]?.GetValue<string>();
+            var check = MarineDomainGuard.Inspect(lines, fileName);
+            return check.IsMarineDomain ? Results.UnprocessableEntity(check) : Results.Ok(check);
+        });
+
         api.MapPost("/autorun/pdf-auto-detect", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
         {
             string rawBody;
@@ -1877,6 +1892,30 @@ public static class BeamforgeServer
                 runId, null, [pdfPath], ctx.Env.DataDir, renderPdfThumbs: true, ct,
                 batchOcrScriptPath: batchOcrScript, runOfflineOcr: true,
                 learnedRoleLookup: key => learnedLabels.TryGetValue(key, out var lr) ? lr : null);
+
+            // Domain Guard: fail cleanly on marine/vessel GA PDFs before creating any floors/walls/columns/footings
+            var ocrLinesForDomain = reg.Items
+                .SelectMany(i => new[] { i.FileName, i.ExtractedTextSnippet, i.SuggestedFloorName })
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s!)
+                .ToList();
+            var domainCheck = MarineDomainGuard.Inspect(ocrLinesForDomain, Path.GetFileName(pdfPath));
+            if (domainCheck.IsMarineDomain)
+            {
+                return Results.UnprocessableEntity(new
+                {
+                    ok = false,
+                    unsupportedDomain = domainCheck.Domain,
+                    signalCount = domainCheck.SignalCount,
+                    matchedSignals = domainCheck.MatchedSignals,
+                    message = domainCheck.Message,
+                    qaReport = domainCheck.Message,
+                    revisionCloudNote = domainCheck.RevisionCloudNote,
+                    plannedElements = 0,
+                    fakeWallsColumnsFootings = 0,
+                    pagesIndexed = reg.Items.Count
+                });
+            }
 
             // Extract real floor-to-floor & foundation datum heights from elevation sheets when present
             var (elevFloorHtFt, elevFootingOffFt) = ExtractElevationDatumHeightsFt(reg.Items);

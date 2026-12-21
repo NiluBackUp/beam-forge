@@ -705,6 +705,11 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
 - **Deterministic Layout Refiner (`DeterministicLayoutRefiner.cs`):** Implements arXiv `2509.00543` / PolyLayout patterns with **zero LLM-generated code** — fewest-legal-spots-first greedy placement, wall-seeking alignment, inside-room containment, `>= 1.0 ft` clearance envelope, door-swing clearance, BFS room connectivity, and validator metrics (`OverlapRate`, `CirculationMinWidthFt`, `CirculationReachableRatio`, `SpaceEfficiency`, `RequiredFurnitureMissing`, `PlannedCount` vs `VerifiedPlacedCount`).
 - **Curated Public Site APIs (`config/public-apis.json` + `PublicSiteApiService.cs`):** Exactly 4 providers (`open_meteo`, `nominatim_osm`, `open_topo_data`, `pvgis_solar`), **feature-flagged OFF by default**, explicit `userConsent=true` gate, rounded coordinates (`2` decimals), identifying `User-Agent`, cache TTL + daily quota guard, `skip_with_qa_note` fallback. Routes: `GET /api/public-apis/registry`, `POST /api/public-apis/{providerId}/query` (`409` when disabled/no consent). Tests mock HTTP only (0 live calls in CI).
 
+## 56. Marine Domain Guard (`NSMV Phase 3` Stress Test) & `structNew` vs `structVerified` Reconciliation (2026-12-21)
+- **Domain Guard only (no marine build):** Added `MarineDomainGuard.cs` detecting `LOA`, `LBP`, `ABL`, `BHD`/`WTD`, `FR` frame spacing, `FZ1–FZ5` fire zones, `TANK TOP`/`INNER BOTTOM`, `MAIN DECK`/`2ND–4TH DECK`, `INBOARD/OUTBOARD PROFILE`, and naval terms (`>= 3` signals required so house `"Deck"`/`"Observation Deck"` never false-positives). Wired into `POST /api/autorun/pdf-auto-detect` (returns `422` before creating floors/walls/columns/footings, emits QA report + revision cloud note, `fakeWallsColumnsFootings=0`) and `POST /api/domain/check`. Added `Test 59`.
+- **Reconciliation (`structNew=192` vs `structVerified=122`, `planned=135`):** `structNew=192` counts **every** newly created Revit element returned by `builder.py` (incl. **70 auto-synthesized/derived** elements: 1:1 `F1` footings, `B9`-split `B1` beams, column-sliced wall segments, Phase 2 stepped slabs, roofs, furniture). `structVerified=122` counts **only** pre-build SQLite `elements` IDs matched back with a live `RevitUniqueId` (`13` merged/deduped/renamed). All `192` passed `SyncFloorAsync` (`disconnected=0`, Run 2 `new=0`).
+
+
 
 
 
