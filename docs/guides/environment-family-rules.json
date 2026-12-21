@@ -1,0 +1,1011 @@
+{
+  "schemaVersion": "1.0-general-rules-only", 
+  "extractedUtc": "2026-12-21T10:31:03Z", 
+  "capabilities": {
+    "hasToposolid": false, 
+    "hasPropertyLines": true
+  }, 
+  "safetyGuarantee": "Read-only extraction. Zero XY coordinates, zero world positions, zero references to specific instances.", 
+  "ok": true, 
+  "categories": {
+    "Roofs": {
+      "Basic Roof": {
+        "hostRules": [
+          "UnHostedOrDatum"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": -1.6399999999999999, 
+          "maxFt": -1.6399999999999999, 
+          "minFt": -1.6399999999999999
+        }, 
+        "materials": [
+          "Gypsum Wall Board", 
+          "Insulation / Thermal Barriers - Rigid insulation", 
+          "Roofing - Asphalt", 
+          "Roofing - Felt", 
+          "Roofing - Metal Standing Seam", 
+          "Softwood, Lumber", 
+          "Structure - Timber Joist/Rafter Layer", 
+          "Vapour / Moisture Barriers - Vapour Retarder", 
+          "Wood - Firring", 
+          "Wood - Furring", 
+          "Wood - Sheathing - Chipboard"
+        ], 
+        "typeNames": [
+          "SG Metal Panels roof", 
+          "Warm Roof - Timber"
+        ], 
+        "countInReference": 2
+      }
+    }, 
+    "Casework": {
+      "4500_Kitchen Island_DW": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Acetal Resin, Black", 
+          "Terrazzo"
+        ], 
+        "typeNames": [
+          "4500_Kitchen Island_DW"
+        ], 
+        "countInReference": 1
+      }, 
+      "4500_Kitchen Island": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Acetal Resin, Black", 
+          "Terrazzo"
+        ], 
+        "typeNames": [
+          "4500_Kitchen Island"
+        ], 
+        "countInReference": 1
+      }
+    }, 
+    "LightingFixtures": {
+      "Trck_BswySystms_Cooper_RSA_Profile Series_AR111 Closed Back Integral Xfmr": {
+        "hostRules": [
+          "Ceilings"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Default Light Source", 
+          "Metal - Cooper Industries - Aluminum"
+        ], 
+        "typeNames": [
+          "Trck_BswySystms_Cooper_RSA_Profile Series_AR111 Closed Back Integral Xfmr"
+        ], 
+        "countInReference": 8
+      }, 
+      "SH_Lighting-Pendant-Litecontrol-Mod66-8_Foot_09": {
+        "hostRules": [
+          "Ceilings"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 9.0199999999999996, 
+          "maxFt": 9.0199999999999996, 
+          "minFt": 9.0199999999999996
+        }, 
+        "materials": [
+          "Glass, White, High Luminance", 
+          "SH_Aluminum, Anodized Black"
+        ], 
+        "typeNames": [
+          "P-D-66N28T8"
+        ], 
+        "countInReference": 2
+      }
+    }, 
+    "Furniture": {
+      "Side Table 2 (2)": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Herman Miller - Finish 47 Trivalent Chrome", 
+          "Herman Miller - Finish PA Polished Aluminum", 
+          "Herman Miller - Veneer Z5 Maple"
+        ], 
+        "typeNames": [
+          "Side Table 2 (2)"
+        ], 
+        "countInReference": 2
+      }, 
+      "Seat - Single with Island": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Herman Miller - Seat Fabric 8T07 Crossing Pumpkin", 
+          "Herman Miller - Veneer Z5 Maple"
+        ], 
+        "typeNames": [
+          "Model with Island"
+        ], 
+        "countInReference": 1
+      }, 
+      "Cabinet 1": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Glass - Transparent", 
+          "Metal - Stainless", 
+          "Wood - Medium Brown"
+        ], 
+        "typeNames": [
+          "W1500XD400XH530"
+        ], 
+        "countInReference": 1
+      }, 
+      "Table-Dining 01 (M)": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Herman Miller - Veneer OU Walnut", 
+          "Herman Miller - Veneer UX Walnut on Cherry"
+        ], 
+        "typeNames": [
+          "1800 x 900 mm"
+        ], 
+        "countInReference": 2
+      }, 
+      "Dining Chair (3)": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Herman Miller - Finish 47 Trivalent Chrome", 
+          "Herman Miller - Veneer Z5 Maple"
+        ], 
+        "typeNames": [
+          "Dining Chair (3)"
+        ], 
+        "countInReference": 8
+      }, 
+      "Bar Chair": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Herman Miller - Finish 47 Trivalent Chrome", 
+          "Leather - Tan"
+        ], 
+        "typeNames": [
+          "Bar Chair"
+        ], 
+        "countInReference": 6
+      }, 
+      "Seating - Artemis - Lounge chair": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Chair Fabric", 
+          "Chair wood"
+        ], 
+        "typeNames": [
+          "Seating - Artemis - Lounge chair"
+        ], 
+        "countInReference": 2
+      }, 
+      "M_TV - Flat Screen": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 1.74, 
+          "maxFt": 1.74, 
+          "minFt": 1.74
+        }, 
+        "materials": [
+          "TV - Black", 
+          "TV - Glass", 
+          "TV - Screen"
+        ], 
+        "typeNames": [
+          "0810mm"
+        ], 
+        "countInReference": 1
+      }, 
+      "Sofa - Ottoman": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Herman Miller - Seat Fabric 8T07 Crossing Pumpkin", 
+          "Herman Miller - Veneer Z5 Maple"
+        ], 
+        "typeNames": [
+          "W600XD600", 
+          "W600XD600 2"
+        ], 
+        "countInReference": 7
+      }
+    }, 
+    "PlumbingFixtures": {
+      "Bathtub-TOTO-Nexus-FBF794S": {
+        "hostRules": [
+          "Levels"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Metal - TOTO - Enameled - 01 Cotton", 
+          "Plastic - TOTO - 01 Cotton"
+        ], 
+        "typeNames": [
+          "01 Cotton"
+        ], 
+        "countInReference": 1
+      }, 
+      "M_Shower Stall-2D": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [], 
+        "typeNames": [
+          "M_Shower Stall-2D", 
+          "small"
+        ], 
+        "countInReference": 3
+      }, 
+      "DC_Tankworks_PLM_5000L": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": -14.76, 
+          "maxFt": -14.76, 
+          "minFt": -14.76
+        }, 
+        "materials": [
+          "Tankworks - Colorbond - Pale Eucalypt"
+        ], 
+        "typeNames": [
+          "5000L 3500x900x1860"
+        ], 
+        "countInReference": 2
+      }, 
+      "Faucet-8inch_Reach-Kohler-Purist-7507": {
+        "hostRules": [
+          "Plumbing Fixtures"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 3.0899999999999999, 
+          "maxFt": 3.0899999999999999, 
+          "minFt": 3.0899999999999999
+        }, 
+        "materials": [
+          "Chrome-Kohler-CP-Polished_Chrome"
+        ], 
+        "typeNames": [
+          "Chrome-Polished_Chrome-CP"
+        ], 
+        "countInReference": 1
+      }, 
+      "Sink-Offset-Kohler-Vault-3823_4": {
+        "hostRules": [
+          "Casework"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 3.0899999999999999, 
+          "maxFt": 3.0899999999999999, 
+          "minFt": 3.0899999999999999
+        }, 
+        "materials": [
+          "Steel-Kohler-NA-Stainless"
+        ], 
+        "typeNames": [
+          "Steel-Stainless-NA"
+        ], 
+        "countInReference": 1
+      }, 
+      "Lavatory-TOTO-Luminist_Rectangle_Vessel_LLT151": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 2.46, 
+          "maxFt": 2.46, 
+          "minFt": 2.46
+        }, 
+        "materials": [
+          "Epoxy Resin - TOTO - 61 Angelic White", 
+          "Metal - TOTO - Chrome - Polished"
+        ], 
+        "typeNames": [
+          "Standard"
+        ], 
+        "countInReference": 4
+      }
+    }, 
+    "Planting": {
+      "RPC Tree - Deciduous": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.94999999999999996, 
+          "maxFt": 14.449999999999999, 
+          "minFt": -1.77
+        }, 
+        "materials": [], 
+        "typeNames": [
+          "Hawthorn - 25'", 
+          "Honey Locust - 25'", 
+          "Largetooth Aspen - 25'", 
+          "Lombardy Poplar - 40'", 
+          "Red Ash - 25'", 
+          "Red Maple - 30'", 
+          "Scarlet Oak - 42'"
+        ], 
+        "countInReference": 16
+      }
+    }, 
+    "Railings": {
+      "Railing": {
+        "hostRules": [
+          "UnHostedOrDatum"
+        ], 
+        "relativeOffsetSummaryFt": null, 
+        "materials": [], 
+        "typeNames": [
+          "SH_1100mm"
+        ], 
+        "countInReference": 10
+      }
+    }, 
+    "Doors": {
+      "Curtain Wall Dbl Glass": {
+        "hostRules": [
+          "Walls"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": -9.8399999999999999
+        }, 
+        "materials": [
+          "Glass", 
+          "Metal - Aluminum"
+        ], 
+        "typeNames": [
+          "Curtain Wall Dbl Glass"
+        ], 
+        "countInReference": 3
+      }, 
+      "Pocket_Slider_Door_5851": {
+        "hostRules": [
+          "Walls"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Door - Frame", 
+          "Door - Panel"
+        ], 
+        "typeNames": [
+          "2.027 x 0.945"
+        ], 
+        "countInReference": 3
+      }, 
+      "Entrance door": {
+        "hostRules": [
+          "Walls"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Glass", 
+          "SH_Aluminum, Anodized Black"
+        ], 
+        "typeNames": [
+          "Entrance door"
+        ], 
+        "countInReference": 2
+      }, 
+      "M_Double-Flush": {
+        "hostRules": [
+          "Walls"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Door - Frame", 
+          "Door - Panel"
+        ], 
+        "typeNames": [
+          "1730 x 2134mm"
+        ], 
+        "countInReference": 1
+      }, 
+      "Single-Flush": {
+        "hostRules": [
+          "Walls"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Door - Frame", 
+          "Door - Panel"
+        ], 
+        "typeNames": [
+          "800 x 2100"
+        ], 
+        "countInReference": 7
+      }
+    }, 
+    "Entourage": {
+      "RPC Male": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": -0.48999999999999999, 
+          "maxFt": -0.48999999999999999, 
+          "minFt": -0.48999999999999999
+        }, 
+        "materials": [], 
+        "typeNames": [
+          "Alex"
+        ], 
+        "countInReference": 1
+      }, 
+      "M_RPC Beetle": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 1.97, 
+          "maxFt": 1.97, 
+          "minFt": 1.97
+        }, 
+        "materials": [], 
+        "typeNames": [
+          "M_RPC Beetle"
+        ], 
+        "countInReference": 1
+      }, 
+      "RPC Female": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": -0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [], 
+        "typeNames": [
+          "YinYin"
+        ], 
+        "countInReference": 3
+      }
+    }, 
+    "CurtainPanels": {
+      "System Panel": {
+        "hostRules": [
+          "Walls"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 1.8, 
+          "minFt": -9.8399999999999999
+        }, 
+        "materials": [
+          "Glass"
+        ], 
+        "typeNames": [
+          "Glazed"
+        ], 
+        "countInReference": 46
+      }
+    }, 
+    "Floors": {
+      "Floor": {
+        "hostRules": [
+          "UnHostedOrDatum"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": -1.97
+        }, 
+        "materials": [
+          "Carpet (1)", 
+          "Concrete, Cast In Situ", 
+          "Concrete, Sand/Cement Screed", 
+          "Damp-proofing", 
+          "Rigid insulation", 
+          "SH_resin Floor", 
+          "Site - Hardcore", 
+          "Structure - Timber Joist/Rafter Layer"
+        ], 
+        "typeNames": [
+          "Concrete-Domestic 425mm", 
+          "Generic 150mm", 
+          "Generic 300", 
+          "Insitu Concrete 225mm", 
+          "Timber Suspended Floor"
+        ], 
+        "countInReference": 8
+      }
+    }, 
+    "GenericModel": {
+      "aalto vase - tall": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 3.1000000000000001, 
+          "maxFt": 3.1000000000000001, 
+          "minFt": 3.1000000000000001
+        }, 
+        "materials": [
+          "Glass - Aalto - White Paint"
+        ], 
+        "typeNames": [
+          "White"
+        ], 
+        "countInReference": 1
+      }, 
+      "fire place hang": {
+        "hostRules": [
+          "Levels"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Iron, Cast"
+        ], 
+        "typeNames": [
+          "fire place hang"
+        ], 
+        "countInReference": 1
+      }, 
+      "Miele Built-under Dishwasher G 4101 U CS": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Buttons", 
+          "Fascia", 
+          "Logo", 
+          "Main body", 
+          "Plinth"
+        ], 
+        "typeNames": [
+          "Miele Built-under Dishwasher G 4101 U CS"
+        ], 
+        "countInReference": 1
+      }, 
+      "Walvit_Hung Bowl_604118 W": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Porcelain"
+        ], 
+        "typeNames": [
+          "Walvit"
+        ], 
+        "countInReference": 4
+      }, 
+      "Water Glass": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 2.46, 
+          "maxFt": 2.46, 
+          "minFt": 2.46
+        }, 
+        "materials": [
+          "Glass - Crystal Wine Glass", 
+          "Juice"
+        ], 
+        "typeNames": [
+          "Water Glass"
+        ], 
+        "countInReference": 8
+      }, 
+      "White Porcelain Plate": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 2.46, 
+          "maxFt": 2.46, 
+          "minFt": 2.46
+        }, 
+        "materials": [
+          "Ceramic Dish"
+        ], 
+        "typeNames": [
+          "Fine China - Plate"
+        ], 
+        "countInReference": 8
+      }, 
+      "Miele Induction Cooktop KM 6350 LPT": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": -0.37, 
+          "maxFt": -0.37, 
+          "minFt": -0.37
+        }, 
+        "materials": [
+          "Black Glass", 
+          "Black Glass Pan", 
+          "Clean Steel", 
+          "Plastic", 
+          "Rubber", 
+          "Stainless Steel"
+        ], 
+        "typeNames": [
+          "Miele Induction Cooktop 6350 LPT"
+        ], 
+        "countInReference": 1
+      }, 
+      "Miele Washing Machine W 5820 WPS": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Black panel", 
+          "Buttons", 
+          "Door", 
+          "Glass", 
+          "Logo", 
+          "Main body"
+        ], 
+        "typeNames": [
+          "Miele Washing Machine W 5820 WPS"
+        ], 
+        "countInReference": 1
+      }
+    }, 
+    "Site": {
+      "M_Wind Power Generator": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 1.6399999999999999, 
+          "maxFt": 1.6399999999999999, 
+          "minFt": 1.6399999999999999
+        }, 
+        "materials": [
+          "SH_Metal - Steel"
+        ], 
+        "typeNames": [
+          "9 Meters High"
+        ], 
+        "countInReference": 3
+      }
+    }, 
+    "CurtainWalls": {
+      "Basic Wall": {
+        "hostRules": [
+          "UnHostedOrDatum"
+        ], 
+        "relativeOffsetSummaryFt": null, 
+        "materials": [
+          "Air", 
+          "CL Concrete_ panels", 
+          "Concrete - Cast In Situ", 
+          "Concrete, Cast In Situ", 
+          "Concrete, Sand/Cement Screed", 
+          "Finishes - Exterior - Timber Cladding", 
+          "Finishes - Interior - Gypsum Wall Board", 
+          "Finishes - Interior - Plasterboard", 
+          "Metal Stud Layer", 
+          "Structure - Timber Insulated Panel - Insulation", 
+          "Structure - Timber Insulated Panel - OSB", 
+          "Wood - Stud Layer"
+        ], 
+        "typeNames": [
+          "CL_W1", 
+          "Cavity wall_sliders", 
+          "Foundation - 300mm Concrete", 
+          "Interior - 165 Partition (1-hr)", 
+          "Interior - Partition", 
+          "Retaining - 300mm Concrete", 
+          "SIP 202mm Wall - conc clad", 
+          "Wall - Timber Clad"
+        ], 
+        "countInReference": 47
+      }, 
+      "Curtain Wall": {
+        "hostRules": [
+          "UnHostedOrDatum"
+        ], 
+        "relativeOffsetSummaryFt": null, 
+        "materials": [], 
+        "typeNames": [
+          "SH_Curtain wall"
+        ], 
+        "countInReference": 9
+      }
+    }, 
+    "Windows": {
+      "Single Window": {
+        "hostRules": [
+          "Walls"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Glass", 
+          "Glass, Clear Glazing", 
+          "SH_Aluminum, Anodized Black", 
+          "Wood_Walnut black"
+        ], 
+        "typeNames": [
+          "Standard"
+        ], 
+        "countInReference": 15
+      }, 
+      "M_Skylight": {
+        "hostRules": [
+          "Roofs"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 1.03, 
+          "maxFt": 1.03, 
+          "minFt": -3.1099999999999999
+        }, 
+        "materials": [
+          "Glass", 
+          "SH_Aluminum, Anodized Black"
+        ], 
+        "typeNames": [
+          "1180 x 1170mm"
+        ], 
+        "countInReference": 2
+      }
+    }, 
+    "SpecialityEquipment": {
+      "Miele Built-in Microwave M 8260-2": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 3.02, 
+          "maxFt": 3.02, 
+          "minFt": 3.02
+        }, 
+        "materials": [
+          "Black Glass", 
+          "Black Plastic", 
+          "Cleansteel", 
+          "Stainless Steel", 
+          "Stainless Steel 1"
+        ], 
+        "typeNames": [
+          "Miele Microwave M 8260-2"
+        ], 
+        "countInReference": 1
+      }, 
+      "Miele Oven H 5681 BP": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 1.1499999999999999, 
+          "maxFt": 1.1499999999999999, 
+          "minFt": 1.1499999999999999
+        }, 
+        "materials": [
+          "Black Glass", 
+          "Black Plastic", 
+          "Cleansteel", 
+          "Stainless Steel"
+        ], 
+        "typeNames": [
+          "Miele Oven H 5681 BP"
+        ], 
+        "countInReference": 1
+      }, 
+      "Vase (3)-with Flower": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": -0.070000000000000007, 
+          "maxFt": -0.070000000000000007, 
+          "minFt": -0.070000000000000007
+        }, 
+        "materials": [
+          "Flower", 
+          "Red Vase", 
+          "Stem"
+        ], 
+        "typeNames": [
+          "Vase (3)-with Flower"
+        ], 
+        "countInReference": 1
+      }, 
+      "Miele Tumble Dryer T 7944 C": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Black Glass", 
+          "Silver Aluminium", 
+          "Stainless Steel"
+        ], 
+        "typeNames": [
+          "Miele Tumble Dryer T 7944 C"
+        ], 
+        "countInReference": 1
+      }, 
+      "Miele MasterCool KF 1911 Vi": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 0.0, 
+          "maxFt": 0.0, 
+          "minFt": 0.0
+        }, 
+        "materials": [
+          "Metal", 
+          "Metal 1", 
+          "Metal 2", 
+          "Rubber"
+        ], 
+        "typeNames": [
+          "Miele Fridge/Freezer KF 1911 Vi"
+        ], 
+        "countInReference": 1
+      }, 
+      "Miele Built-in Rangehood DA 2210": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 4.7599999999999998, 
+          "maxFt": 4.7599999999999998, 
+          "minFt": 4.7599999999999998
+        }, 
+        "materials": [
+          "Black Glass", 
+          "Black Plastic", 
+          "Lighting", 
+          "Stainless Steel"
+        ], 
+        "typeNames": [
+          "Rangehood DA-2210"
+        ], 
+        "countInReference": 1
+      }, 
+      "Wine Bottles": {
+        "hostRules": [
+          "LevelHosted"
+        ], 
+        "relativeOffsetSummaryFt": {
+          "medianFt": 2.46, 
+          "maxFt": 2.46, 
+          "minFt": 2.46
+        }, 
+        "materials": [
+          "Aluminum_Green", 
+          "Green Glass", 
+          "Water"
+        ], 
+        "typeNames": [
+          "Wine Bottles"
+        ], 
+        "countInReference": 1
+      }
+    }
+  }
+}
