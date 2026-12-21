@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "1.0-general-patterns-only",
+  "purpose": "Generalized domain-guard & structural-difference patterns for marine/vessel GA drawings. Training/reference only — NOT a cache.",
+  "safetyGuarantee": "Zero coordinates, zero hull/deck layouts, zero client names/addresses, zero project-specific IDs, zero raw PDF text.",
+  "domain": "marine_vessel_ga",
+  "actionPolicy": "fail_clean_unsupported_domain",
+  "detection": {
+    "minDistinctSignals": 3,
+    "signalCategories": [
+      "LOA / LENGTH OVERALL",
+      "LBP / LENGTH BETWEEN PERPENDICULARS",
+      "ABL / ABOVE BASELINE",
+      "BHD / BULKHEAD / WTD",
+      "FR / FRAME SPACING",
+      "FZ1..FZ5 fire zones",
+      "TANK TOP / INNER BOTTOM / DOUBLE BOTTOM",
+      "MAIN DECK / 2ND-4TH DECK / QUARTERDECK",
+      "INBOARD / OUTBOARD / WATERLINE PROFILE",
+      "NAVAL_MISC (BOW/STERN THRUSTER, PORT/STARBOARD, RO/RO, MARITIME)"
+    ],
+    "falsePositiveProtection": "Building PDFs containing only 'Deck' or 'Observation Deck' produce < 3 distinct signals and stay in 'building' domain."
+  },
+  "generalStructuralDifferences": {
+    "deckDatumPattern": "Marine vessels use Above Baseline (ABL) vertical datums (often 6-12+ decks) with zero below-grade concrete footings.",
+    "frameSpacingPattern": "Regular longitudinal frame stations (FR 0..N, typically 500-1000 mm spacing) replace 2D architectural column grids.",
+    "dualPlanSheetPattern": "GA sheets frequently pack 2+ stacked or side-by-side deck plans per page at small scale (e.g. 1:200 to 1:500).",
+    "emptyOcrHandling": "Vector/CAD-exported GA PDFs often have 0 embedded OCR characters; detect via raster/high-DPI fallback or explicit domain check, never inventing walls/columns/footings."
+  },
+  "promotionHygiene": {
+    "requiresTestOnDifferentProject": true,
+    "versionedRollbackSupported": true,
+    "neverStore": [
+      "exact_coordinates",
+      "element_positions",
+      "client_names_or_addresses",
+      "copied_layouts",
+      "project_specific_ids",
+      "raw_pdf_text_with_private_data"
+    ]
+  },
+  "expectedGuardOutput": {
+    "httpStatus": 422,
+    "unsupportedDomain": "marine_vessel_ga",
+    "fakeWallsColumnsFootings": 0,
+    "emitsQaReport": true,
+    "emitsRevisionCloudNote": true
+  }
+}

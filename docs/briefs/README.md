@@ -1,5 +1,7 @@
 # Beamforge brief pack
 
+START HERE: 00-START-HERE-marine-pdf-study-build.md plus nsmv-general-arrangement-rev1.pdf, marine study Auto-Run prompt first.
+
 Compiled 20 Dec 2026 from Ikio's messages in this chat.
 
 Contents:
@@ -30,3 +32,4 @@ Note: "Rivet" in the original means Autodesk Revit.
 - `VERIFICATION-5-RUNS.md` — 5 correction/verification runs, 21 Dec 2026
 - `14-reel-public-apis.md` — public-apis reel, discovery source only, curated weather/geocoding/elevation/solar candidates, gate each API, never runtime dependency
 - `15-public-apis-research-proper.md` — proper docs pass: 5 providers NASA POWER (design climate), PVGIS 6 (solar), Open-Meteo (prototype only, non-commercial), Nominatim (1 req/sec per app, off by default), Open Topo Data (1000/day, testing); endpoints, cache, consent, phase gate, sources
+- `16-training-not-cache.md` — learning generalises to similar projects, no memorised coordinates/layouts/client data, test on different project before promotion

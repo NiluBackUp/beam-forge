@@ -709,6 +709,12 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
 - **Domain Guard only (no marine build):** Added `MarineDomainGuard.cs` detecting `LOA`, `LBP`, `ABL`, `BHD`/`WTD`, `FR` frame spacing, `FZ1–FZ5` fire zones, `TANK TOP`/`INNER BOTTOM`, `MAIN DECK`/`2ND–4TH DECK`, `INBOARD/OUTBOARD PROFILE`, and naval terms (`>= 3` signals required so house `"Deck"`/`"Observation Deck"` never false-positives). Wired into `POST /api/autorun/pdf-auto-detect` (returns `422` before creating floors/walls/columns/footings, emits QA report + revision cloud note, `fakeWallsColumnsFootings=0`) and `POST /api/domain/check`. Added `Test 59`.
 - **Reconciliation (`structNew=192` vs `structVerified=122`, `planned=135`):** `structNew=192` counts **every** newly created Revit element returned by `builder.py` (incl. **70 auto-synthesized/derived** elements: 1:1 `F1` footings, `B9`-split `B1` beams, column-sliced wall segments, Phase 2 stepped slabs, roofs, furniture). `structVerified=122` counts **only** pre-build SQLite `elements` IDs matched back with a live `RevitUniqueId` (`13` merged/deduped/renamed). All `192` passed `SyncFloorAsync` (`disconnected=0`, Run 2 `new=0`).
 
+## 57. Brief Pack 9: Generalized Marine GA Pattern Guide (`16-training-not-cache.md`, 2026-12-21)
+- **Archived:** `docs/briefs/00-START-HERE-marine-pdf-study-build.md`, `docs/briefs/16-training-not-cache.md`, and updated `docs/briefs/README.md`.
+- **Generalized pattern guide (`docs/guides/marine-ga-domain-patterns.json`):** Training/reference rules **only** — zero coordinates, zero hull/deck layouts, zero client names/addresses, zero project-specific IDs, zero raw PDF text. Captures signal threshold (`>= 3`), `ABL` deck datum pattern, `FR` frame spacing pattern, dual-plan sheet pattern, and empty OCR handling rule (`422 marine_vessel_ga`, `0` fake walls/columns/footings).
+- **Live check catch:** Installed `Beamforge.Backend.exe` returned `404` on `/api/domain/check` because it was last repaired before commit `2b41822` added `MarineDomainGuard`. A repair install (`scripts/train-and-verify-loop.ps1 -Repair` with Revit closed) is needed to update the installed binary; `Test 59` already verifies `422` (ship) / `200` (house) in-memory.
+
+
 
 
 
