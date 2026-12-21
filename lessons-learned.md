@@ -700,6 +700,12 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   2. `Highlighted toposolid and floor overlap.` (`0 Errors, 3 Warnings`) → Attached `_SuppressWarningsPreprocessor` (`IFailuresPreprocessor`) to the environment `Transaction` so non-error warnings are cleanly deleted without blocking modal popups.
 - **Verified:** `56/56` tests green, `32/32` synthetic benchmark, IronPython 2.7 compile clean on all 6 modules, `ALL_PARITY_OK=True`, `SECRET_SCAN_CLEAN`.
 
+## 55. Brief Packs 5/6/7: Deterministic Layout Refiner (`12`/`13`) & Curated Public Site APIs (`14`/`15`) (2026-12-21)
+- **Archived into `docs/briefs/`:** `12-arxiv-text-to-layout.md`, `13-text2bim-research-more.md`, `14-reel-public-apis.md`, `15-public-apis-research-proper.md`, updated `README.md` & `links.md`.
+- **Deterministic Layout Refiner (`DeterministicLayoutRefiner.cs`):** Implements arXiv `2509.00543` / PolyLayout patterns with **zero LLM-generated code** — fewest-legal-spots-first greedy placement, wall-seeking alignment, inside-room containment, `>= 1.0 ft` clearance envelope, door-swing clearance, BFS room connectivity, and validator metrics (`OverlapRate`, `CirculationMinWidthFt`, `CirculationReachableRatio`, `SpaceEfficiency`, `RequiredFurnitureMissing`, `PlannedCount` vs `VerifiedPlacedCount`).
+- **Curated Public Site APIs (`config/public-apis.json` + `PublicSiteApiService.cs`):** Exactly 4 providers (`open_meteo`, `nominatim_osm`, `open_topo_data`, `pvgis_solar`), **feature-flagged OFF by default**, explicit `userConsent=true` gate, rounded coordinates (`2` decimals), identifying `User-Agent`, cache TTL + daily quota guard, `skip_with_qa_note` fallback. Routes: `GET /api/public-apis/registry`, `POST /api/public-apis/{providerId}/query` (`409` when disabled/no consent). Tests mock HTTP only (0 live calls in CI).
+
+
 
 
 

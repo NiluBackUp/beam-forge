@@ -130,7 +130,9 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("53. Beam Framing Analysis (B8 Stairwell Void Clip, B9 Column-to-Column Split, ACI L/16 Depth & Moment/Deflection)", () => TestBeamAnalysisStairExclusionAndColumnSplitsAsync()),
     ("54. Phase 2 Architecture & Documentation: Unlock API, Rooms/Sunken Slab/Roofs, Sample Family Loader & Idempotent 02 Run", () => TestPhase2ArchitectureAndDocumentationApiAsync(rootDir)),
     ("55. QA Rule-Based VG Filters, Saved 3D Views, Red Revision Clouds, Base Point Reader & Archived n8n Workflow", () => TestQaFiltersViewsRevisionCloudsAndBasePointsAsync(rootDir)),
-    ("56. Phase 2 Site & Environment: Read-Only Rule Guide, Weak-Input Guard, Generic PDF Synthesis & Separate Counters", () => TestSiteEnvironmentSynthesizerAndApiAsync(rootDir))
+    ("56. Phase 2 Site & Environment: Read-Only Rule Guide, Weak-Input Guard, Generic PDF Synthesis & Separate Counters", () => TestSiteEnvironmentSynthesizerAndApiAsync(rootDir)),
+    ("57. Deterministic Furniture Refiner (arXiv 2509.00543 / PolyLayout): Zero Overlap, Door Clearance, Reachability & Metrics", () => TestDeterministicLayoutRefinerAsync()),
+    ("58. Curated Public Site APIs (14/15): 4 Providers OFF by Default, Consent Gate, Coordinate Rounding, Cache & Mocked HTTP", () => TestPublicSiteApiServiceAndRoutesAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -5236,6 +5238,111 @@ static async Task TestSiteEnvironmentSynthesizerAndApiAsync(string root)
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static Task TestDeterministicLayoutRefinerAsync()
+{
+    var rooms = new List<LayoutRoomRect>
+    {
+        new("R1", "Bedroom", 0, 0, 14, 12, ["R2"]),
+        new("R2", "Hall", 14, 0, 20, 12, ["R1"]),
+        new("R3", "IsolatedCloset", 25, 0, 30, 5, [])
+    };
+    var doors = new List<LayoutDoorOpening>
+    {
+        new("D1", "R1", 13.5, 6.0, 2.5)
+    };
+    var reqs = new List<FurniturePlacementRequest>
+    {
+        new("BED-1", "R1", "Bed", 6.5, 7.0, RequiresWallBack: true, IsRequired: true, MinClearanceFt: 1.0),
+        new("NIGHT-1", "R1", "Nightstand", 2.0, 2.0, RequiresWallBack: true, IsRequired: false, MinClearanceFt: 1.0),
+        new("DESK-1", "R1", "Desk", 4.0, 2.0, RequiresWallBack: true, IsRequired: true, MinClearanceFt: 1.0),
+        new("GIANT-FAIL", "R3", "Wardrobe", 12.0, 12.0, RequiresWallBack: true, IsRequired: true, MinClearanceFt: 1.0)
+    };
+
+    var res = DeterministicLayoutRefiner.RefineAndValidate(rooms, doors, reqs, gridStepFt: 0.5);
+    Assert(res.Metrics.PlannedCount == 4, "PlannedCount must equal 4.");
+    Assert(res.Metrics.VerifiedPlacedCount == 3, $"Expected 3 placed items, got {res.Metrics.VerifiedPlacedCount}");
+    Assert(res.Metrics.UnplacedCount == 1 && res.UnplacedItemIds.Contains("GIANT-FAIL"), "Oversized wardrobe must stay unplaced.");
+    Assert(res.Metrics.OverlapRate == 0.0, $"Expected 0.0 overlapRate, got {res.Metrics.OverlapRate}");
+    Assert(res.Metrics.RequiredFurnitureMissing.Contains("R3:GIANT-FAIL"), "Required missing item must be reported.");
+    Assert(res.Metrics.UnreachableRoomIds.Contains("R3"), "Disconnected room R3 must be flagged unreachable.");
+    Assert(res.Metrics.CirculationReachableRatio < 1.0, "Reachable ratio must be < 1.0 when R3 is isolated.");
+    Assert(res.Metrics.SpaceEfficiency > 0.0, "SpaceEfficiency must be > 0.");
+    Assert(res.Placed.All(p => p.WallAligned), "All wall-back items must align to a room wall.");
+    return Task.CompletedTask;
+}
+
+static async Task TestPublicSiteApiServiceAndRoutesAsync(string root)
+{
+    var cfgPath = Path.Combine(root, "config", "public-apis.json");
+    Assert(File.Exists(cfgPath), "config/public-apis.json must exist.");
+
+    int httpCalls = 0;
+    var mockHandler = new InlineMockHttpHandler(req =>
+    {
+        httpCalls++;
+        var url = req.RequestUri!.ToString();
+        Assert(!url.Contains("28.6139"), $"Coordinates must be rounded to 2 decimals before outbound call, got {url}");
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"ok\":true,\"source\":\"mock\"}", Encoding.UTF8, "application/json")
+        };
+    });
+
+    var svc = new Beamforge.Core.Site.PublicSiteApiService(cfgPath, new HttpClient(mockHandler));
+    Assert(svc.Registry.Providers.Count == 4, $"Expected exactly 4 curated providers, got {svc.Registry.Providers.Count}");
+    Assert(svc.Registry.Providers.All(p => !p.Enabled), "All 4 public APIs must be OFF by default.");
+    Assert(!svc.Registry.ModelBuildDependsOnExternalApis, "Model build must never depend on external APIs.");
+
+    // Default OFF rejects without network call
+    var offRes = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: false);
+    Assert(!offRes.Ok && offRes.SkippedWithQaNote && httpCalls == 0, "Disabled provider must skip with QA note and 0 HTTP calls.");
+
+    // Consent required even if enabled
+    var noConsent = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: false, overrideEnabledForTest: true);
+    Assert(!noConsent.Ok && noConsent.SkippedWithQaNote && httpCalls == 0, "Missing consent must skip with 0 HTTP calls.");
+
+    // Enabled + consent -> 1 mocked HTTP call, second call hits cache (0 extra calls)
+    var ok1 = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: true);
+    var ok2 = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: true);
+    Assert(ok1.Ok && !ok1.CacheHit && httpCalls == 1, "First enabled+consented query should execute 1 HTTP call.");
+    Assert(ok2.Ok && ok2.CacheHit && httpCalls == 1, "Second identical query must hit cache with 0 extra HTTP calls.");
+
+    // Live API route wiring check (registry 200, disabled query 409)
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_pub_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_BRIDGE_TOKEN=pub-tok
+        PYREVIT_ROUTES_HOST=127.0.0.1
+        PYREVIT_ROUTES_PORT=48884
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("pub-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        var regRes = await http.GetAsync("/api/public-apis/registry");
+        Assert(regRes.IsSuccessStatusCode, "GET /api/public-apis/registry must return 200.");
+        var qRes = await http.PostAsync("/api/public-apis/pvgis_solar/query", new StringContent("{\"latitude\":28.6,\"longitude\":77.2,\"userConsent\":true}", Encoding.UTF8, "application/json"));
+        Assert(qRes.StatusCode == HttpStatusCode.Conflict, $"Disabled public API route must return 409 Conflict, got {(int)qRes.StatusCode}");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+sealed class InlineMockHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(fn(request));
 }
 
 sealed class MockGeminiClient(string expectedJson) : IGeminiClient
