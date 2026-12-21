@@ -249,7 +249,9 @@ public sealed class EnvConfig
     public string FamilyLibraryBranch => Get("FAMILY_LIBRARY_BRANCH", "main");
     public string FamilyManifestPath => ResolveFile(Get("FAMILY_MANIFEST_PATH"), Path.Combine(RootDirectory, "config", "families.json"));
     public string FamilyCacheDir => ResolveDir(Get("FAMILY_CACHE_DIR"), Path.Combine(DataDir, "family-cache"));
+    public string SampleFamilyDir => Get("SAMPLE_FAMILY_DIR");
     public string RevitLibraryDir => Get("REVIT_LIBRARY_DIR");
+    public bool Phase2Enabled => GetBool("BEAMFORGE_PHASE2_ENABLED", false);
 
     public string UpdateRepoUrl => Get("UPDATE_REPO_URL", "https://github.com/NiluBackUp/beam-forge").TrimEnd('/');
     public string UpdateChannel => Get("UPDATE_CHANNEL", "stable");
@@ -354,7 +356,9 @@ public sealed class EnvConfig
         ["familyLibraryBranch"] = FamilyLibraryBranch,
         ["familyManifestPath"] = FamilyManifestPath,
         ["familyCacheDir"] = FamilyCacheDir,
+        ["sampleFamilyDir"] = SampleFamilyDir,
         ["revitLibraryDir"] = RevitLibraryDir,
+        ["phase2Enabled"] = Phase2Enabled,
         ["updateRepoUrl"] = UpdateRepoUrl,
         ["updateChannel"] = UpdateChannel,
         ["updateCheckOnStart"] = UpdateCheckOnStart

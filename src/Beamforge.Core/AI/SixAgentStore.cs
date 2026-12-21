@@ -58,32 +58,33 @@ public sealed class SixAgentStore(SqliteDb db)
 
     public DocumentationSetupConfig GetDocumentationSetup(string projectId)
     {
-        var rows = db.Query("SELECT config_json FROM documentation_setup WHERE project_id = @pid LIMIT 1;", ("pid", projectId));
+        var rows = db.Query("SELECT config_json, phase2_enabled FROM documentation_setup WHERE project_id = @pid LIMIT 1;", ("pid", projectId));
         if (rows.Count == 0) return new DocumentationSetupConfig();
         var json = Convert.ToString(rows[0]["config_json"]) ?? "";
         if (string.IsNullOrWhiteSpace(json)) return new DocumentationSetupConfig();
         var cfg = JsonSerializer.Deserialize<DocumentationSetupConfig>(json, JsonDefaults.Options) ?? new DocumentationSetupConfig();
-        cfg.Phase2Enabled = false; // Always respect Phase 2 lock until explicitly unlocked in code/settings
+        var dbFlag = rows[0].TryGetValue("phase2_enabled", out var p2o) && Convert.ToInt32(p2o ?? 0) != 0;
+        cfg.Phase2Enabled = cfg.Phase2Enabled || dbFlag;
         return cfg;
     }
 
     public DocumentationSetupConfig SaveDocumentationSetup(string projectId, DocumentationSetupConfig setup)
     {
-        setup.Phase2Enabled = false; // Hard lock: 02 Run / 03 Update stay deferred-phase-2
         setup.UpdatedUtc = DateTimeOffset.UtcNow.ToString("O");
         var json = JsonSerializer.Serialize(setup, JsonDefaults.Options);
         db.ExecuteNonQuery("""
             INSERT INTO documentation_setup (project_id, config_json, user_confirmed, phase2_enabled, updated_utc)
-            VALUES (@pid, @json, @uc, 0, @uu)
+            VALUES (@pid, @json, @uc, @p2, @uu)
             ON CONFLICT(project_id) DO UPDATE SET
                 config_json = excluded.config_json,
                 user_confirmed = excluded.user_confirmed,
-                phase2_enabled = 0,
+                phase2_enabled = excluded.phase2_enabled,
                 updated_utc = excluded.updated_utc;
             """,
             ("pid", projectId),
             ("json", json),
             ("uc", setup.UserConfirmed ? 1 : 0),
+            ("p2", setup.Phase2Enabled ? 1 : 0),
             ("uu", setup.UpdatedUtc));
         return setup;
     }

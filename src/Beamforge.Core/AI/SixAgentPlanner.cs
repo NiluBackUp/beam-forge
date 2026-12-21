@@ -18,7 +18,7 @@ public static class SixAgentIds
 
     public static readonly string[] LockedBuildPhaseOrder =
     [
-        "foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "rooms", "mep", "documentation"
+        "foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "roofs", "railings", "rooms", "furniture", "mep", "documentation"
     ];
 }
 
@@ -169,7 +169,7 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
         // Parallel planning across Agents 1-5 (pure typed JSON plans, zero Revit API calls, concurrency guarded)
         var tIntake = Task.Run(() => BuildIntakePlan(floor, floorElements, intakeTextHints), ct);
         var tStruct = Task.Run(() => BuildStructurePlan(floor, floorElements, verifiedSet), ct);
-        var tArch = Task.Run(() => BuildArchitecturePlan(floor, floorElements, verifiedSet), ct);
+        var tArch = Task.Run(() => BuildArchitecturePlan(floor, floorElements, verifiedSet, setup.Phase2Enabled), ct);
         var tMep = Task.Run(() => BuildMepPlan(floorElements, intakeTextHints, verifiedSet), ct);
         var tDoc = Task.Run(() => BuildDocumentationPlan(floor, floorElements, setup, verifiedSet), ct);
 
@@ -310,7 +310,7 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
         };
     }
 
-    private static AgentPlanRecord BuildArchitecturePlan(FloorRecord floor, IReadOnlyList<ElementRecord> elements, HashSet<string> verifiedIds)
+    private static AgentPlanRecord BuildArchitecturePlan(FloorRecord floor, IReadOnlyList<ElementRecord> elements, HashSet<string> verifiedIds, bool phase2Enabled = false)
     {
         var elems = elements.Where(e => IsArchitectureCategory(e.Category)).ToList();
         int verified = elems.Count(e => verifiedIds.Contains(e.Id) || !string.IsNullOrWhiteSpace(e.RevitUniqueId));
@@ -321,7 +321,7 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
             ["floorId"] = floor.Id,
             ["countsByCategory"] = JsonSerializer.SerializeToNode(byCat),
             ["bfIds"] = JsonSerializer.SerializeToNode(elems.Select(e => e.Id).Take(60).ToList()),
-            ["roomTagsStatus"] = "deferred-phase-2"
+            ["roomTagsStatus"] = phase2Enabled ? "phase-2-active" : "deferred-phase-2"
         };
         return new AgentPlanRecord
         {
@@ -331,8 +331,10 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
             ApprovalRequired = true,
             PlannedCount = elems.Count,
             VerifiedPlacedCount = verified,
-            Note = $"Planned {elems.Count} wall/opening/stair element(s) (room tags deferred-phase-2); verified in Revit: {verified}.",
-            PhaseScope = "phase-1",
+            Note = phase2Enabled
+                ? $"Phase 2 active: planned {elems.Count} arch element(s) (walls, openings, stairs, rooms, furniture, roofs/railings); verified: {verified}."
+                : $"Planned {elems.Count} wall/opening/stair element(s) (room tags deferred-phase-2); verified in Revit: {verified}.",
+            PhaseScope = phase2Enabled ? "phase-2" : "phase-1",
             PlanSummaryJson = payload.ToJsonString()
         };
     }
@@ -389,6 +391,7 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
     {
         var sheets = new List<SheetPlanPreviewItem>();
         int seq = 101;
+        string pStatus = setup.Phase2Enabled ? "phase-2-active" : "deferred-phase-2";
         foreach (var vt in setup.IncludedViewTypes)
         {
             sheets.Add(new SheetPlanPreviewItem
@@ -396,8 +399,10 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
                 SheetNumber = $"A-{seq++}",
                 SheetName = $"{floor.Name} - {vt.Replace('_', ' ')}",
                 ViewType = vt,
-                PhaseStatus = "deferred-phase-2",
-                Notes = "Read-only sheet-plan preview (02 Run / 03 Update locked until Phase 2 opens)."
+                PhaseStatus = pStatus,
+                Notes = setup.Phase2Enabled
+                    ? "Ready for 02 Run / 03 Update in Revit (ViewSheet + Viewport + ViewSchedule)."
+                    : "Read-only sheet-plan preview (02 Run / 03 Update locked until Phase 2 opens)."
             });
         }
 
@@ -411,8 +416,8 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
 
         var preview = new DocumentationPreviewPlan
         {
-            PhaseStatus = "deferred-phase-2",
-            RunEnabled = false,
+            PhaseStatus = pStatus,
+            RunEnabled = setup.Phase2Enabled,
             Setup = setup,
             PlannedSheets = sheets,
             SchedulePreviewNames = [.. setup.ScheduleDefinitions],
@@ -427,9 +432,11 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
             Status = SixAgentStatuses.Done,
             ApprovalRequired = false,
             PlannedCount = sheets.Count, // Sheet preview count ONLY — never added into TotalPlannedCount
-            VerifiedPlacedCount = 0, // 02 Run locked until Phase 2 opens!
-            Note = $"Read-only preview: {sheets.Count} sheet(s), {setup.ScheduleDefinitions.Count} schedule def(s) incl. aluminium ({verifiedAlum} verified in Revit). 02 Run / 03 Update deferred-phase-2.",
-            PhaseScope = "deferred-phase-2",
+            VerifiedPlacedCount = 0, // Populated by Revit documentation run
+            Note = setup.Phase2Enabled
+                ? $"Phase 2 unlocked: {sheets.Count} sheet(s), {setup.ScheduleDefinitions.Count} schedule(s) incl. aluminium ({verifiedAlum} verified in Revit). Ready for 02 Run / 03 Update."
+                : $"Read-only preview: {sheets.Count} sheet(s), {setup.ScheduleDefinitions.Count} schedule def(s) incl. aluminium ({verifiedAlum} verified in Revit). 02 Run / 03 Update deferred-phase-2.",
+            PhaseScope = setup.Phase2Enabled ? "phase-2" : "deferred-phase-2",
             PlanSummaryJson = JsonSerializer.Serialize(preview, JsonDefaults.Options)
         };
         return (rec, preview);
@@ -481,5 +488,5 @@ public sealed class SixAgentPlanner(AutonomousGuideLoader guides)
         (cat ?? "").ToLowerInvariant() is "column" or "footing" or "foundation" or "beam" or "framing" or "slab" or "floor" or "grid" or "level";
 
     private static bool IsArchitectureCategory(string? cat) =>
-        (cat ?? "").ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room";
+        (cat ?? "").ToLowerInvariant() is "wall" or "door" or "window" or "opening" or "stair" or "room" or "furniture" or "fixture" or "roof" or "railing";
 }

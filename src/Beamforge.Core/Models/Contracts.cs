@@ -535,6 +535,8 @@ public sealed class BridgeJob
     public string? TemplatePath { get; set; }
     public string? DynPath { get; set; }
     public CadUnderlayInfo? CadUnderlay { get; set; }
+    public bool CreateAnnotations { get; set; } = false;
+    public bool AddRoofSlab { get; set; } = false;
     public string Units { get; set; } = "feet-inches";
     public List<string> TransactionOrder { get; set; } =
     [

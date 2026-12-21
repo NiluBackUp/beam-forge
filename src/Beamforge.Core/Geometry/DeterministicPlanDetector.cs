@@ -2457,7 +2457,7 @@ public static class DeterministicPlanDetector
         int wnIdx = prior.Count(o => o.Kind == "window") + 1;
         int drIdx = prior.Count(o => o.Kind == "door") + 1;
 
-        void TryAddWindow(Point2D tagCenterFt, string sourceDesc, double widthIn = 48.0)
+        void TryAddWindow(Point2D tagCenterFt, string sourceDesc, double widthIn = 36.0)
         {
             CandidateWall? bestWall = null;
             double bestDist = double.MaxValue;
@@ -2465,10 +2465,10 @@ public static class DeterministicPlanDetector
             foreach (var ew in extWalls)
             {
                 double len = Dist(ew.StartFt, ew.EndFt);
-                if (len < widthIn / 12.0 + 1.0) continue;
+                if (len < widthIn / 12.0 + 0.8) continue;
                 var proj = ProjectOntoSegment(tagCenterFt, ew.StartFt, ew.EndFt);
                 double d = Dist(tagCenterFt, proj);
-                if (d >= 0.45 && d <= 5.5 && d < bestDist)
+                if (d >= 0.25 && d <= 6.2 && d < bestDist)
                 {
                     bestDist = d;
                     bestWall = ew;
@@ -2476,13 +2476,30 @@ public static class DeterministicPlanDetector
                 }
             }
             if (bestWall is null) return;
-            // Clamp away from wall ends & columns (>= 0.90 ft jamb clearance)
-            double margin = (widthIn / 24.0) + 0.6;
-            double dStart = Dist(bestProj, bestWall.StartFt);
-            double dEnd = Dist(bestProj, bestWall.EndFt);
-            if (dStart < margin || dEnd < margin) return;
-            if (cols.Any(c => Dist(c.CenterFt, bestProj) < (widthIn / 24.0) + (c.WidthIn / 24.0) + 0.75)) return;
-            if (added.Any(o => o.Kind == "window" && Dist(o.CenterFt, bestProj) < 2.5)) return;
+
+            // Clamp/nudge along host exterior wall away from endpoints & columns (>= 0.90 ft jamb clearance) instead of silent drop
+            double wallLen = Dist(bestWall.StartFt, bestWall.EndFt);
+            double ux = (bestWall.EndFt.X - bestWall.StartFt.X) / Math.Max(1e-6, wallLen);
+            double uy = (bestWall.EndFt.Y - bestWall.StartFt.Y) / Math.Max(1e-6, wallLen);
+            double s = (bestProj.X - bestWall.StartFt.X) * ux + (bestProj.Y - bestWall.StartFt.Y) * uy;
+            double margin = (widthIn / 24.0) + 0.55;
+            if (wallLen < 2.0 * margin) return;
+            s = Math.Clamp(s, margin, wallLen - margin);
+            bestProj = new Point2D(bestWall.StartFt.X + ux * s, bestWall.StartFt.Y + uy * s);
+
+            // Push away from any nearby column on this wall span
+            for (int iter = 0; iter < 3; iter++)
+            {
+                var hitCol = cols.FirstOrDefault(c => Dist(c.CenterFt, bestProj) < (widthIn / 24.0) + (c.WidthIn / 24.0) + 0.65);
+                if (hitCol is null) break;
+                double cs = (hitCol.CenterFt.X - bestWall.StartFt.X) * ux + (hitCol.CenterFt.Y - bestWall.StartFt.Y) * uy;
+                double reqClear = (widthIn / 24.0) + (hitCol.WidthIn / 24.0) + 0.90;
+                double cand = s >= cs ? cs + reqClear : cs - reqClear;
+                s = Math.Clamp(cand, margin, wallLen - margin);
+                bestProj = new Point2D(bestWall.StartFt.X + ux * s, bestWall.StartFt.Y + uy * s);
+            }
+            if (cols.Any(c => Dist(c.CenterFt, bestProj) < (widthIn / 24.0) + (c.WidthIn / 24.0) + 0.55)) return;
+            if (added.Any(o => o.Kind == "window" && Dist(o.CenterFt, bestProj) < 2.2)) return;
 
             var px = transform.WorldToImage(bestProj.X, bestProj.Y);
             int halfSpanPx = Math.Max(8, (int)Math.Round((widthIn / 24.0) * ppf));
@@ -2503,7 +2520,7 @@ public static class DeterministicPlanDetector
             foreach (var tok in rawOcrTokens)
             {
                 var txt = (tok.Text ?? "").Trim();
-                if (!System.Text.RegularExpressions.Regex.IsMatch(txt, @"^(?:46|W\d{1,2}|WIN\d{0,2})$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                if (!System.Text.RegularExpressions.Regex.IsMatch(txt, @"^(?:46|4G|W\d{1,2}|WIN\d{0,2})$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                     continue;
                 double cx = (tok.PxBounds.MinX + tok.PxBounds.MaxX) * 0.5;
                 double cy = (tok.PxBounds.MinY + tok.PxBounds.MaxY) * 0.5;
@@ -2512,27 +2529,34 @@ public static class DeterministicPlanDetector
             }
         }
 
-        // (1b) Compact dark-outlined hollow marker blobs strictly OUTSIDE the building perimeter (catches hex/diamond tags missed by OCR)
+        // (1b) Compact dark-outlined hollow marker blobs strictly OUTSIDE building perimeter (even in L-shaped setbacks!)
         var vExtWalls = extWalls.Where(wl => wl.Orientation == "V").ToList();
-        var tagComps = ExtractInkComponents(inkMask, w, h, minArea: 28, maxArea: 650);
+        var hExtWalls = extWalls.Where(wl => wl.Orientation == "H").ToList();
+        bool IsStrictlyInterior(Point2D pt)
+        {
+            int leftCross = vExtWalls.Count(vw =>
+                pt.Y > Math.Min(vw.StartFt.Y, vw.EndFt.Y) - 0.1 &&
+                pt.Y < Math.Max(vw.StartFt.Y, vw.EndFt.Y) + 0.1 &&
+                0.5 * (vw.StartFt.X + vw.EndFt.X) < pt.X - 0.6);
+            int upCross = hExtWalls.Count(hw =>
+                pt.X > Math.Min(hw.StartFt.X, hw.EndFt.X) - 0.1 &&
+                pt.X < Math.Max(hw.StartFt.X, hw.EndFt.X) + 0.1 &&
+                0.5 * (hw.StartFt.Y + hw.EndFt.Y) < pt.Y - 0.6);
+            return (leftCross % 2 == 1) && (upCross % 2 == 1);
+        }
+
+        var tagComps = ExtractInkComponents(inkMask, w, h, minArea: 20, maxArea: 950);
         foreach (var tb in tagComps)
         {
             int bw = tb.MaxX - tb.MinX + 1, bh = tb.MaxY - tb.MinY + 1;
-            if (bw < 14 || bw > 54 || bh < 12 || bh > 48) continue;
+            if (bw < 11 || bw > 62 || bh < 10 || bh > 56) continue;
             double aspect = (double)bw / bh;
-            if (aspect < 0.65 || aspect > 2.2) continue;
+            if (aspect < 0.60 || aspect > 2.3) continue;
             double cx = (tb.MinX + tb.MaxX) * 0.5;
             double cy = (tb.MinY + tb.MaxY) * 0.5;
             var ptFt = transform.ImageToWorld(cx + opt.TileOffsetXPx, cy + opt.TileOffsetYPx);
-            // Skip blobs enclosed inside vertical exterior wall bounds at this Y scanline (L-shape / courtyard safe!)
-            var rowWalls = vExtWalls.Where(vw => ptFt.Y >= Math.Min(vw.StartFt.Y, vw.EndFt.Y) - 0.5 && ptFt.Y <= Math.Max(vw.StartFt.Y, vw.EndFt.Y) + 0.5).ToList();
-            if (rowWalls.Count >= 2)
-            {
-                double rowMinX = rowWalls.Min(vw => (vw.StartFt.X + vw.EndFt.X) * 0.5);
-                double rowMaxX = rowWalls.Max(vw => (vw.StartFt.X + vw.EndFt.X) * 0.5);
-                if (ptFt.X > rowMinX + 0.8 && ptFt.X < rowMaxX - 0.8)
-                    continue;
-            }
+            if (IsStrictlyInterior(ptFt))
+                continue;
             TryAddWindow(ptFt, $"Hollow exterior tag blob px=({tb.MinX}..{tb.MaxX},{tb.MinY}..{tb.MaxY})");
         }
 
