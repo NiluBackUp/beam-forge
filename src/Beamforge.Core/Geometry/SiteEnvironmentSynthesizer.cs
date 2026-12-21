@@ -62,7 +62,7 @@ public sealed record SiteEnvironmentPlan(
 public static class SiteEnvironmentSynthesizer
 {
     private static readonly Regex BearingRegex = new(
-        @"([NS])\s*(\d{1,2})\s*[°º]?\s*(\d{1,2})\s*['’]?\s*(\d{1,2})\s*[""”]?\s*([EW])\s+(\d{1,4}(?:\.\d{1,2})?)\s*['’ftFT]?",
+        @"([NS])\s*(\d{1,2})[^0-9\r\n]{0,4}\s*(\d{1,2})[^0-9\r\n]{0,4}\s*(\d{1,2})[^0-9A-Za-z\r\n]{0,4}\s*([EW])\s+(\d{1,4}(?:\.\d{1,2})?)\s*['’ftFT]?",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex PlantingRowRegex = new(

@@ -91,6 +91,14 @@ def _collect_existing_bf_ids(doc):
                     existing.add(val)
         except Exception:
             pass
+        try:
+            pc = el.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+            if pc is not None and pc.HasValue:
+                cval = (pc.AsString() or "").strip()
+                if cval.startswith("ENV-"):
+                    existing.add(cval)
+        except Exception:
+            pass
     return existing
 
 
@@ -147,6 +155,22 @@ def _build_toposolid(doc, topo_pts, ground_level, existing_ids):
         return "unsupported", "Revit Toposolid API unavailable."
     if not topo_pts or len(topo_pts) < 4:
         return "skipped_empty", "Insufficient contour points."
+    # Bulletproof idempotency check in case template didn't bind BF_ID on Toposolid
+    try:
+        for existing_t in FilteredElementCollector(doc).OfClass(Toposolid):
+            try:
+                pc = existing_t.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                if pc is not None and pc.HasValue and (pc.AsString() or "").strip() == bf_id:
+                    return "skipped", None
+                tid = existing_t.GetTypeId()
+                if tid is not None and tid != ElementId.InvalidElementId:
+                    tt_el = doc.GetElement(tid)
+                    if tt_el is not None and family_loader.get_element_name(tt_el).strip().lower() == "bf-site-toposolid":
+                        return "skipped", None
+            except Exception:
+                pass
+    except Exception:
+        pass
     try:
         ttypes = list(FilteredElementCollector(doc).OfClass(ToposolidType))
         if not ttypes:
@@ -156,7 +180,6 @@ def _build_toposolid(doc, topo_pts, ground_level, existing_ids):
         span_z = max(zs_raw) - min(zs_raw)
         # Revit 2024 requires ToposolidType thickness >= vertical slope drop + margin,
         # otherwise it throws "Toposolid is too thin for its given type."
-        # Clamp extreme contour drops gently and ensure a sufficiently thick ToposolidType.
         target_type = None
         for tt in ttypes:
             if family_loader.get_element_name(tt).strip().lower() == "bf-site-toposolid":
@@ -179,12 +202,12 @@ def _build_toposolid(doc, topo_pts, ground_level, existing_ids):
         except Exception:
             pass
 
-        # Place contour points shifted smoothly so the lowest corner is never deeper than 2.0 ft
-        # below the host level and total drop fits safely inside the Toposolid thickness.
-        max_safe_drop = 4.0
+        # Keep the Toposolid surface cleanly below the ground floor slab (z <= -0.8 ft)
+        # so Revit emits zero "toposolid and floor overlap" warnings.
+        max_safe_drop = 2.2
         scale_z = (max_safe_drop / span_z) if span_z > max_safe_drop else 1.0
         min_raw_z = min(zs_raw)
-        base_z = max(-2.0, min_raw_z)
+        base_z = -3.0
 
         pts = List[XYZ]()
         xs = []
@@ -207,6 +230,12 @@ def _build_toposolid(doc, topo_pts, ground_level, existing_ids):
         topo = Toposolid.Create(doc, loops, pts, target_type.Id, ground_level.Id)
         if topo is not None:
             shared_params.tag_element(topo, bf_id, "ENV-TOPO", "Site", filter_group="ENV-TOPO")
+            try:
+                pc = topo.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                if pc is not None and not pc.IsReadOnly:
+                    pc.Set(bf_id)
+            except Exception:
+                pass
             return "new", _el_id_int(topo.Id)
     except Exception as ex:
         return "error", family_loader.to_text(ex)
@@ -347,6 +376,12 @@ def run_environment(doc, env=None, payload=None):
                         family_loader.get_element_name(lvl) if lvl else "Site",
                         filter_group=str(spec.get("filterGroup") or "ENV-CONTEXT"),
                     )
+                    try:
+                        pc = inst.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                        if pc is not None and not pc.IsReadOnly:
+                            pc.Set(bf_id)
+                    except Exception:
+                        pass
                     new_count += 1
                     verified_bf_ids.append(bf_id)
             except Exception as exs:

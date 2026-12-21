@@ -137,6 +137,17 @@ def ensure_shared_parameters(doc, data_dir=None):
             target_cats.append(BuiltInCategory.OST_RevisionClouds)
         except Exception:
             pass
+        try:
+            target_cats.append(BuiltInCategory.OST_Toposolid)
+        except Exception:
+            pass
+        for extra_cat_name in ("OST_Planting", "OST_Site", "OST_Entourage", "OST_GenericModel", "OST_LightingFixtures"):
+            try:
+                bic = getattr(BuiltInCategory, extra_cat_name, None)
+                if bic is not None:
+                    target_cats.append(bic)
+            except Exception:
+                pass
         for bic in target_cats:
             try:
                 cat = doc.Settings.Categories.get_Item(bic)
