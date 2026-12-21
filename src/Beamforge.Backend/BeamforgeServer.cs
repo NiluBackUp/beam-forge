@@ -2772,6 +2772,30 @@ public static class BeamforgeServer
             return Results.Text(content, "text/csv");
         });
 
+        // --- Public Site Context APIs (curated 4 providers, feature-flagged OFF by default) ---
+        api.MapGet("/public-apis/registry", (BeamforgeAppContext ctx) =>
+        {
+            var svc = new Beamforge.Core.Site.PublicSiteApiService(Path.Combine(ctx.Env.RootDirectory, "config", "public-apis.json"));
+            return Results.Ok(svc.Registry);
+        });
+
+        api.MapPost("/public-apis/{providerId}/query", async (string providerId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var svc = new Beamforge.Core.Site.PublicSiteApiService(Path.Combine(ctx.Env.RootDirectory, "config", "public-apis.json"));
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            double? lat = body?["latitude"] is JsonValue lv && lv.TryGetValue<double>(out var ld) ? ld : null;
+            double? lon = body?["longitude"] is JsonValue ln && ln.TryGetValue<double>(out var lnd) ? lnd : null;
+            string? addr = body?["address"]?.GetValue<string>();
+            bool consent = body?["userConsent"] is JsonValue cv && cv.TryGetValue<bool>(out var cb) && cb;
+            var res = await svc.QueryAsync(providerId, lat, lon, addr, consent, overrideEnabledForTest: false, ct);
+            if (!res.Ok && res.SkippedWithQaNote)
+                return Results.Conflict(res);
+            return Results.Ok(res);
+        });
+
         api.MapPost("/projects/{projectId}/qa/base-points", async (string projectId, BeamforgeAppContext ctx, CancellationToken ct) =>
         {
             var proj = ctx.Repo.GetProject(projectId);

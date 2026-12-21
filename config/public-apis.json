@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "1.0",
+  "discoveryIndexOnly": "https://github.com/public-apis/public-apis",
+  "defaultEnabled": false,
+  "requiresUserConsentForAddressOrCoords": true,
+  "coordinateRoundingDecimals": 2,
+  "modelBuildDependsOnExternalApis": false,
+  "rejectedCategories": [
+    "crypto",
+    "stocks",
+    "movies",
+    "sports",
+    "ip_geolocation",
+    "apilayer_upsell_apis"
+  ],
+  "providers": [
+    {
+      "id": "open_meteo",
+      "name": "Open-Meteo Weather, Elevation & Geocoding",
+      "enabled": false,
+      "baseUrl": "https://api.open-meteo.com",
+      "requiresKey": false,
+      "serverSideOnly": true,
+      "license": "CC BY 4.0",
+      "attribution": "Weather & elevation data by Open-Meteo.com (CC BY 4.0)",
+      "nonCommercialNotice": "Free tier is non-commercial only; commercial use requires a paid plan or user-supplied key.",
+      "rateLimit": "600/min, 5000/hour, 10000/day, 300000/month",
+      "dailyQuota": 1000,
+      "cacheTtlSeconds": 21600,
+      "purpose": "Optional site climate/weather/elevation sanity context",
+      "fallbackPolicy": "skip_with_qa_note"
+    },
+    {
+      "id": "nominatim_osm",
+      "name": "Nominatim OpenStreetMap Geocoding",
+      "enabled": false,
+      "baseUrl": "https://nominatim.openstreetmap.org",
+      "requiresKey": false,
+      "serverSideOnly": true,
+      "license": "ODbL 1.0",
+      "attribution": "© OpenStreetMap contributors (Nominatim)",
+      "nonCommercialNotice": "Public server allows max 1 req/sec with identifying User-Agent; never bulk query.",
+      "rateLimit": "1 req/sec max",
+      "dailyQuota": 100,
+      "cacheTtlSeconds": 604800,
+      "purpose": "Optional single-address site lookup (cached aggressively)",
+      "fallbackPolicy": "skip_with_qa_note"
+    },
+    {
+      "id": "open_topo_data",
+      "name": "Open Topo Data Elevation",
+      "enabled": false,
+      "baseUrl": "https://api.opentopodata.org",
+      "requiresKey": false,
+      "serverSideOnly": true,
+      "license": "Open Data (dataset-dependent)",
+      "attribution": "Elevation sanity check via Open Topo Data",
+      "nonCommercialNotice": "HTTPS backend-only (no CORS). Sanity check against PDF contours/base point only; never override document.",
+      "rateLimit": "1 req/sec public limit",
+      "dailyQuota": 200,
+      "cacheTtlSeconds": 604800,
+      "purpose": "Optional elevation sanity check vs PDF contours/base point",
+      "fallbackPolicy": "skip_with_qa_note"
+    },
+    {
+      "id": "pvgis_solar",
+      "name": "EU JRC PVGIS Solar",
+      "enabled": false,
+      "baseUrl": "https://re.jrc.ec.europa.eu/api/v5_2",
+      "requiresKey": false,
+      "serverSideOnly": true,
+      "license": "European Commission Reuse Policy",
+      "attribution": "Solar PV estimate via EU JRC PVGIS (typical meteorological year, not a guarantee)",
+      "nonCommercialNotice": "Cite source; PVcalc/seriescalc values are typical-year estimates.",
+      "rateLimit": "30 calls/sec/IP",
+      "dailyQuota": 500,
+      "cacheTtlSeconds": 86400,
+      "purpose": "Optional solar PV array orientation & yield estimate in Site & Environment slice",
+      "fallbackPolicy": "skip_with_qa_note"
+    }
+  ]
+}
