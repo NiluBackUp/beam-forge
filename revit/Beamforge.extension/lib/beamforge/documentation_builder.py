@@ -25,6 +25,7 @@ try:
         Transaction,
         Transform,
         View3D,
+        ViewDuplicateOption,
         ViewFamily,
         ViewFamilyType,
         ViewPlan,
@@ -302,18 +303,35 @@ def run_documentation(doc, env, payload):
                 except Exception as exs:
                     errors.append(nm + ": " + family_loader.to_text(exs))
 
-        # 4. Ensure Floor Plan references
+        # 4. Ensure Floor Plan references (broad match: L1/L2, Ground/Level 1/2, First/Second Floor)
+        plan_candidates = []
         for vp in FilteredElementCollector(doc).OfClass(ViewPlan):
             try:
                 if vp.IsTemplate:
                     continue
                 nm = family_loader.get_element_name(vp).lower()
-                if "ground" in nm or "level 1" in nm:
-                    created_views.setdefault("plan_gf", vp)
-                elif "level 2" in nm:
-                    created_views.setdefault("plan_l2", vp)
+                if "ceiling" in nm or "reflected" in nm or "rcp" in nm:
+                    continue
+                plan_candidates.append((vp, nm))
+                if "plan_gf" not in created_views and (
+                        "ground" in nm or "level 1" in nm or "level1" in nm or "l1" in nm or
+                        "first floor" in nm or "gf" in nm):
+                    created_views["plan_gf"] = vp
+                elif "plan_l2" not in created_views and (
+                        "level 2" in nm or "level2" in nm or "l2" in nm or
+                        "second floor" in nm or "upper" in nm):
+                    created_views["plan_l2"] = vp
             except Exception:
                 pass
+        # Fallback: use the first two non-ceiling plan views when names did not match.
+        if "plan_gf" not in created_views and plan_candidates:
+            created_views["plan_gf"] = plan_candidates[0][0]
+        if "plan_l2" not in created_views and len(plan_candidates) > 1:
+            gf_id = _el_id_int(created_views["plan_gf"].Id) if "plan_gf" in created_views else None
+            for vp, nm in plan_candidates:
+                if gf_id is None or _el_id_int(vp.Id) != gf_id:
+                    created_views["plan_l2"] = vp
+                    break
 
         # 5. Ensure Revit ViewSchedules (Doors, Windows, Aluminium Items, Walls, Columns, Foundations, Beams)
         sch_specs = (
@@ -372,7 +390,14 @@ def run_documentation(doc, env, payload):
                 if v is None or _el_id_int(v.Id) in existing_vps:
                     continue
                 try:
-                    if Viewport.CanAddViewToSheet(doc, sh.Id, v.Id):
+                    # A view can live on only one sheet; duplicate it if it is already placed elsewhere (e.g. template sheet).
+                    if not Viewport.CanAddViewToSheet(doc, sh.Id, v.Id):
+                        try:
+                            dup_id = v.Duplicate(ViewDuplicateOption.Duplicate)
+                            v = doc.GetElement(dup_id)
+                        except Exception:
+                            pass
+                    if v is not None and Viewport.CanAddViewToSheet(doc, sh.Id, v.Id):
                         Viewport.Create(doc, sh.Id, v.Id, slots[si % len(slots)])
                         existing_vps.add(_el_id_int(v.Id))
                         viewports_placed += 1
