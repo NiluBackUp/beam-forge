@@ -248,6 +248,21 @@ def _build_property_lines(doc, bearings, anchor_x, anchor_y, z_ft, existing_ids)
         return "skipped", 0
     if not bearings or len(bearings) < 3:
         return "skipped_empty", 0
+    # Extra idempotency guard for ModelCurve property lines across templates without OST_Lines binding
+    try:
+        from Autodesk.Revit.DB import ModelCurve
+        for emc in FilteredElementCollector(doc).OfClass(ModelCurve):
+            try:
+                pe = emc.LookupParameter("BF_ID")
+                if pe is not None and pe.HasValue and (pe.AsString() or "").strip() == bf_id:
+                    return "skipped", 0
+                pc = emc.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                if pc is not None and pc.HasValue and (pc.AsString() or "").strip() == bf_id:
+                    return "skipped", 0
+            except Exception:
+                pass
+    except Exception:
+        pass
     created = 0
     cx = float(anchor_x)
     cy = float(anchor_y)
@@ -267,6 +282,12 @@ def _build_property_lines(doc, bearings, anchor_x, anchor_y, z_ft, existing_ids)
             if mc is not None:
                 seg_id = bf_id if idx == 0 else "{0}-{1:02d}".format(bf_id, idx + 1)
                 shared_params.tag_element(mc, seg_id, "ENV-PROP", "Site", filter_group="ENV-SITE")
+                try:
+                    pc = mc.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                    if pc is not None and not pc.IsReadOnly:
+                        pc.Set(seg_id)
+                except Exception:
+                    pass
                 created += 1
             cx, cy = nx, ny
     except Exception:
