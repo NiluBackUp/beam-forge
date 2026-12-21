@@ -5291,21 +5291,22 @@ static async Task TestPublicSiteApiServiceAndRoutesAsync(string root)
     });
 
     var svc = new Beamforge.Core.Site.PublicSiteApiService(cfgPath, new HttpClient(mockHandler));
-    Assert(svc.Registry.Providers.Count == 4, $"Expected exactly 4 curated providers, got {svc.Registry.Providers.Count}");
-    Assert(svc.Registry.Providers.All(p => !p.Enabled), "All 4 public APIs must be OFF by default.");
+    Assert(svc.Registry.Providers.Count == 5, $"Expected exactly 5 curated providers (incl. nasa_power), got {svc.Registry.Providers.Count}");
+    Assert(svc.Registry.Providers.Any(p => p.Id == "nasa_power"), "Registry must include nasa_power (preferred design climate).");
+    Assert(svc.Registry.Providers.All(p => !p.Enabled), "All 5 public APIs must be OFF by default.");
     Assert(!svc.Registry.ModelBuildDependsOnExternalApis, "Model build must never depend on external APIs.");
 
     // Default OFF rejects without network call
-    var offRes = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: false);
+    var offRes = await svc.QueryAsync("nasa_power", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: false);
     Assert(!offRes.Ok && offRes.SkippedWithQaNote && httpCalls == 0, "Disabled provider must skip with QA note and 0 HTTP calls.");
 
     // Consent required even if enabled
-    var noConsent = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: false, overrideEnabledForTest: true);
+    var noConsent = await svc.QueryAsync("nasa_power", 28.6139, 77.2090, null, userConsent: false, overrideEnabledForTest: true);
     Assert(!noConsent.Ok && noConsent.SkippedWithQaNote && httpCalls == 0, "Missing consent must skip with 0 HTTP calls.");
 
     // Enabled + consent -> 1 mocked HTTP call, second call hits cache (0 extra calls)
-    var ok1 = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: true);
-    var ok2 = await svc.QueryAsync("open_meteo", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: true);
+    var ok1 = await svc.QueryAsync("nasa_power", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: true);
+    var ok2 = await svc.QueryAsync("nasa_power", 28.6139, 77.2090, null, userConsent: true, overrideEnabledForTest: true);
     Assert(ok1.Ok && !ok1.CacheHit && httpCalls == 1, "First enabled+consented query should execute 1 HTTP call.");
     Assert(ok2.Ok && ok2.CacheHit && httpCalls == 1, "Second identical query must hit cache with 0 extra HTTP calls.");
 

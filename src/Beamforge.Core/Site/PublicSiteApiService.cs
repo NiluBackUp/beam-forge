@@ -97,10 +97,15 @@ public sealed class PublicSiteApiService
         string url;
         switch (provider.Id.ToLowerInvariant())
         {
+            case "nasa_power":
+                if (rLat is null || rLon is null)
+                    return new PublicApiQueryResult(false, provider.Id, true, false, provider.Attribution, provider.NonCommercialNotice, null, "latitude and longitude required.");
+                url = $"{provider.BaseUrl.TrimEnd('/')}/api/temporal/climatology/point?parameters=T2M,ALLSKY_SFC_SW_DWN,WS10M,PRECTOTCORR&community=SB&longitude={rLon}&latitude={rLat}&format=JSON";
+                break;
             case "open_meteo":
                 if (rLat is null || rLon is null)
                     return new PublicApiQueryResult(false, provider.Id, true, false, provider.Attribution, provider.NonCommercialNotice, null, "latitude and longitude required.");
-                url = $"{provider.BaseUrl.TrimEnd('/')}/v1/forecast?latitude={rLat}&longitude={rLon}&current=temperature_2m,wind_speed_10m";
+                url = $"{provider.BaseUrl.TrimEnd('/')}/v1/elevation?latitude={rLat}&longitude={rLon}";
                 break;
             case "nominatim_osm":
                 if (string.IsNullOrWhiteSpace(cleanAddr))
@@ -110,7 +115,7 @@ public sealed class PublicSiteApiService
             case "open_topo_data":
                 if (rLat is null || rLon is null)
                     return new PublicApiQueryResult(false, provider.Id, true, false, provider.Attribution, provider.NonCommercialNotice, null, "latitude and longitude required.");
-                url = $"{provider.BaseUrl.TrimEnd('/')}/v1/srtm90m?locations={rLat},{rLon}";
+                url = $"{provider.BaseUrl.TrimEnd('/')}/v1/srtm30m?locations={rLat},{rLon}";
                 break;
             case "pvgis_solar":
                 if (rLat is null || rLon is null)

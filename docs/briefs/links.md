@@ -13,3 +13,8 @@
 - arXiv Text-to-Layout paper: https://arxiv.org/html/2509.00543v1
 - Reel public-apis repo: https://www.instagram.com/reel/DcOUTdiz3yZ/
 - public-apis repo: https://github.com/public-apis/public-apis
+- NASA POWER climatology API: https://power.larc.nasa.gov/docs/services/api/temporal/climatology/
+- PVGIS 6 API: https://joint-research-centre.ec.europa.eu/photovoltaic-geographical-information-system-pvgis/using-pvgis-6/using-pvgis_en
+- Open-Meteo terms/elevation: https://open-meteo.com/en/terms , https://open-meteo.com/en/docs/elevation-api
+- Nominatim usage policy: https://operations.osmfoundation.org/policies/nominatim/
+- Open Topo Data API: https://www.opentopodata.org/api/

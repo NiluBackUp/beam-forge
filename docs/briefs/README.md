@@ -29,4 +29,4 @@ Note: "Rivet" in the original means Autodesk Revit.
 - `13-text2bim-research-more.md` — Text2BIM follow-up research: dimension labels as metric constraints, versioned engineering-semantic JSON core, furniture placement order, validator metrics
 - `VERIFICATION-5-RUNS.md` — 5 correction/verification runs, 21 Dec 2026
 - `14-reel-public-apis.md` — public-apis reel, discovery source only, curated weather/geocoding/elevation/solar candidates, gate each API, never runtime dependency
-- `15-public-apis-research-proper.md` — curated 4 providers Open-Meteo, Nominatim, Open Topo Data, PVGIS, terms and limits, backend cache, feature flag
+- `15-public-apis-research-proper.md` — proper docs pass: 5 providers NASA POWER (design climate), PVGIS 6 (solar), Open-Meteo (prototype only, non-commercial), Nominatim (1 req/sec per app, off by default), Open Topo Data (1000/day, testing); endpoints, cache, consent, phase gate, sources
