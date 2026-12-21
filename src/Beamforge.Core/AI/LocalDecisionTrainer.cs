@@ -11,7 +11,8 @@ public sealed record DecisionTrainingExample(
     string ElementId,
     double[] Features,
     int Label, // 1 = yes/enforce/keep, 0 = no/reject
-    string Source);
+    string Source,
+    string Domain = ProjectDomainClassifier.BuildingResidential);
 
 public sealed record TaskEvalMetrics(
     int Count,
@@ -55,6 +56,13 @@ public sealed record TrainedBinaryTaskModel(
     }
 }
 
+public sealed record DomainDecisionModel(
+    string Domain,
+    int ProjectCount,
+    int TrainProjectCount,
+    int ValidationProjectCount,
+    Dictionary<string, TrainedBinaryTaskModel> Tasks);
+
 public sealed record LocalDecisionModelArtifact(
     string SchemaVersion,
     string TrainedAtUtc,
@@ -63,14 +71,36 @@ public sealed record LocalDecisionModelArtifact(
     int TrainProjectCount,
     int ValidationProjectCount,
     string LicenceNote,
-    Dictionary<string, TrainedBinaryTaskModel> Tasks)
+    Dictionary<string, TrainedBinaryTaskModel> Tasks,
+    Dictionary<string, DomainDecisionModel>? Domains = null)
 {
+    /// <summary>
+    /// Predicts with the domain-isolated bucket when <paramref name="domain"/> is given.
+    /// A requested domain never falls back to the residential legacy <see cref="Tasks"/> bucket:
+    /// a missing domain bucket or missing task in that domain throws instead of guessing.
+    /// Only legacy no-domain callers (residential data / old tests) use <see cref="Tasks"/>.
+    /// </summary>
     public (string Label, double Confidence, bool NeedsUserSelection) Predict(
-        string task, double[] features, double threshold = 0.70)
+        string task, double[] features, double threshold = 0.70, string? domain = null)
     {
-        if (!Tasks.TryGetValue(task, out var model))
-            throw new KeyNotFoundException($"No trained local model for task '{task}'.");
-        return model.Predict(features, threshold);
+        static TrainedBinaryTaskModel? Find(Dictionary<string, TrainedBinaryTaskModel>? tasks, string key) =>
+            tasks is null
+                ? null
+                : tasks.FirstOrDefault(kv => kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase)).Value;
+
+        if (!string.IsNullOrWhiteSpace(domain))
+        {
+            var bucket = Domains?.FirstOrDefault(kv => kv.Key.Equals(domain, StringComparison.OrdinalIgnoreCase)).Value;
+            if (bucket is null)
+                throw new KeyNotFoundException($"No trained local model bucket for domain '{domain}'.");
+            var scoped = Find(bucket.Tasks, task)
+                ?? throw new KeyNotFoundException($"No trained local model for task '{task}' in domain '{domain}'.");
+            return scoped.Predict(features, threshold);
+        }
+
+        var legacy = Find(Tasks, task)
+            ?? throw new KeyNotFoundException($"No trained local model for task '{task}'.");
+        return legacy.Predict(features, threshold);
     }
 }
 
@@ -108,10 +138,10 @@ public static class LocalDecisionTrainer
         int proceduralProjectCount = 60,
         int seed = 2026)
     {
-        var allProjects = new List<(string ProjectId, FloorExtraction Plan, string Source)>();
+        var allProjects = new List<(string ProjectId, FloorExtraction Plan, string Source, string Domain)>();
         foreach (var (projId, plan) in SyntheticPlanBenchmark.GenerateProceduralProjects(proceduralProjectCount, seed))
         {
-            allProjects.Add((projId, plan, $"synthetic:{projId}"));
+            allProjects.Add((projId, plan, $"synthetic:{projId}", SyntheticPlanBenchmark.DomainForProjectId(projId)));
         }
 
         if (!string.IsNullOrWhiteSpace(repoRoot))
@@ -125,23 +155,23 @@ public static class LocalDecisionTrainer
                     var fx = JsonSerializer.Deserialize<FloorExtraction>(json, JsonDefaults.Options);
                     if (fx is null || fx.Walls.Count == 0) continue;
                     string fname = Path.GetFileName(path);
-                    allProjects.Add(($"fixture:{fname}", fx, $"fixture:{fname}"));
+                    allProjects.Add(($"fixture:{fname}", fx, $"fixture:{fname}", ProjectDomainClassifier.BuildingResidential));
                 }
             }
         }
 
         var examples = new List<DecisionTrainingExample>();
         var rng = new Random(seed + 77);
-        foreach (var (projId, plan, source) in allProjects)
+        foreach (var (projId, plan, source, domain) in allProjects)
         {
-            examples.AddRange(ExtractExamplesFromPlan(projId, plan, source, rng));
+            examples.AddRange(ExtractExamplesFromPlan(projId, plan, source, domain, rng));
         }
 
         return (examples, allProjects.Count);
     }
 
     private static List<DecisionTrainingExample> ExtractExamplesFromPlan(
-        string projId, FloorExtraction plan, string source, Random rng)
+        string projId, FloorExtraction plan, string source, string domain, Random rng)
     {
         var list = new List<DecisionTrainingExample>();
         if (plan.Walls.Count == 0) return list;
@@ -164,7 +194,7 @@ public static class LocalDecisionTrainer
             list.Add(new DecisionTrainingExample(
                 "is_exterior_wall", projId, w.BfId,
                 [w.ThicknessIn / maxThk, onPerimX ? 1.0 : 0.0, onPerimY ? 1.0 : 0.0, len, w.IsStructural ? 1.0 : 0.0],
-                isExt ? 1 : 0, source));
+                isExt ? 1 : 0, source, domain));
         }
 
         // 2. column_has_footing (real positives + explicit unfooted interior non-structural post negatives + upper-floor no-footing rule)
@@ -189,14 +219,14 @@ public static class LocalDecisionTrainer
             list.Add(new DecisionTrainingExample(
                 "column_has_footing", projId, c.BfId,
                 [c.WidthIn, c.WidthIn * c.DepthIn, onPerim ? 1.0 : 0.0, wallHits, beamHits, isUpperFloor ? 1.0 : 0.0],
-                hasFtg ? 1 : 0, source));
+                hasFtg ? 1 : 0, source, domain));
             // Paired upper-floor negative example on every procedural ground floor column so model learns the real stacking rule
             if (!isUpperFloor && source.StartsWith("synthetic:", StringComparison.OrdinalIgnoreCase))
             {
                 list.Add(new DecisionTrainingExample(
                     "column_has_footing", projId, $"{c.BfId}-L2",
                     [c.WidthIn, c.WidthIn * c.DepthIn, onPerim ? 1.0 : 0.0, wallHits, beamHits, 1.0],
-                    0, source + ":upper"));
+                    0, source + ":upper", domain));
             }
         }
         // Add synthetic interior non-bearing post (negative) so classifier learns real structural footing boundary
@@ -204,7 +234,7 @@ public static class LocalDecisionTrainer
         list.Add(new DecisionTrainingExample(
             "column_has_footing", projId, $"{projId}-NEG-POST",
             [postW, postW * postW, 0.0, rng.Next(0, 2), 0.0, 0.0],
-            0, source + ":neg"));
+            0, source + ":neg", domain));
 
         // 3. opening_clashes_column (real openings + hard-negative jamb-clash pair)
         var wallsById = plan.Walls.ToDictionary(w => w.BfId, StringComparer.OrdinalIgnoreCase);
@@ -228,7 +258,7 @@ public static class LocalDecisionTrainer
             list.Add(new DecisionTrainingExample(
                 "opening_clashes_column", projId, op.BfId,
                 [wFt, nearest, minClear, hostLen, op.Kind == "door" ? 1.0 : 0.0],
-                clashes ? 1 : 0, source));
+                clashes ? 1 : 0, source, domain));
         }
         // Deliberate tight jamb clash example per project (< 0.5 ft clearance)
         double tightW = 2.5 + rng.NextDouble() * 1.5;
@@ -237,7 +267,7 @@ public static class LocalDecisionTrainer
         list.Add(new DecisionTrainingExample(
             "opening_clashes_column", projId, $"{projId}-POS-CLASH",
             [tightW, tightDist, tightClear, 8.0 + rng.NextDouble() * 6.0, rng.Next(0, 2)],
-            1, source + ":clash"));
+            1, source + ":clash", domain));
 
         // 4. keep_slab (ground slab keep=1, unenclosed outdoor terrace/patio/deck/porch keep=0)
         foreach (var sl in plan.Slabs)
@@ -248,7 +278,7 @@ public static class LocalDecisionTrainer
             list.Add(new DecisionTrainingExample(
                 "keep_slab", projId, sl.BfId,
                 [area, isOutdoor ? 1.0 : 0.0, isOutdoor ? 0.0 : 1.0, sl.ThicknessIn],
-                isOutdoor ? 0 : 1, source));
+                isOutdoor ? 0 : 1, source, domain));
         }
 
         // 5. needs_overhead_beam (real beams=1, short un-beamed interior stub walls=0)
@@ -261,13 +291,13 @@ public static class LocalDecisionTrainer
             list.Add(new DecisionTrainingExample(
                 "needs_overhead_beam", projId, b.BfId,
                 [span, twoCols ? 1.0 : 0.0, onPerim ? 1.0 : 0.0, b.WidthIn],
-                1, source));
+                1, source, domain));
         }
         // Negative example: short interior non-bearing partition without column endpoints
         list.Add(new DecisionTrainingExample(
             "needs_overhead_beam", projId, $"{projId}-NEG-STUB",
             [2.0 + rng.NextDouble() * 3.0, 0.0, 0.0, 4.5 + rng.NextDouble() * 3.0],
-            0, source + ":neg"));
+            0, source + ":neg", domain));
 
         return list;
     }
@@ -280,32 +310,52 @@ public static class LocalDecisionTrainer
         double l2 = 0.01)
     {
         var allProjects = examples.Select(e => e.ProjectId).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p).ToList();
-        var rng = new Random(42);
-        var shuffled = allProjects.OrderBy(_ => rng.Next()).ToList();
         int valProjCount = Math.Max(1, (int)Math.Round(allProjects.Count * validationFraction));
-        var valProjects = shuffled.Take(valProjCount).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var trainedTasks = new Dictionary<string, TrainedBinaryTaskModel>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (task, featNames) in TaskFeatureNames)
+        // Per-domain isolated training buckets with their own projectId split (zero cross-domain mixing).
+        var domains = new Dictionary<string, DomainDecisionModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var grp in examples.GroupBy(e => string.IsNullOrWhiteSpace(e.Domain)
+                     ? ProjectDomainClassifier.BuildingResidential
+                     : e.Domain))
         {
-            var taskRows = examples.Where(e => e.Task.Equals(task, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (taskRows.Count < 10) continue;
-            var trainRows = taskRows.Where(e => !valProjects.Contains(e.ProjectId)).ToList();
-            var valRows = taskRows.Where(e => valProjects.Contains(e.ProjectId)).ToList();
-            if (trainRows.Count < 5 || valRows.Count < 2) continue;
+            string domain = grp.Key;
+            var domProjects = grp.Select(e => e.ProjectId).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p).ToList();
+            var drng = new Random(42);
+            var domShuffled = domProjects.OrderBy(_ => drng.Next()).ToList();
+            int dValCount = Math.Max(1, (int)Math.Round(domProjects.Count * validationFraction));
+            if (domProjects.Count > 1 && dValCount >= domProjects.Count) dValCount = domProjects.Count - 1;
+            var dValProjects = domShuffled.Take(dValCount).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            trainedTasks[task] = TrainSingleBinaryTask(task, featNames, trainRows, valRows, epochs, learningRate, l2);
+            var dTasks = new Dictionary<string, TrainedBinaryTaskModel>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (task, featNames) in TaskFeatureNames)
+            {
+                var taskRows = grp.Where(e => e.Task.Equals(task, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (taskRows.Count < 10) continue;
+                var trainRows = taskRows.Where(e => !dValProjects.Contains(e.ProjectId)).ToList();
+                var valRows = taskRows.Where(e => dValProjects.Contains(e.ProjectId)).ToList();
+                if (trainRows.Count < 5 || valRows.Count < 2) continue;
+                dTasks[task] = TrainSingleBinaryTask(task, featNames, trainRows, valRows, epochs, learningRate, l2);
+            }
+            domains[domain] = new DomainDecisionModel(
+                domain, domProjects.Count, domProjects.Count - dValCount, dValCount, dTasks);
         }
 
+        // Legacy `Tasks` stays the residential bucket for existing callers; domain callers pass `domain`.
+        // DecisionTrainingExample defaults Domain to building_residential, so legacy data lands there too.
+        var legacyTasks = domains.TryGetValue(ProjectDomainClassifier.BuildingResidential, out var resBucket)
+            ? resBucket.Tasks
+            : new Dictionary<string, TrainedBinaryTaskModel>(StringComparer.OrdinalIgnoreCase);
+
         return new LocalDecisionModelArtifact(
-            "1.0.0",
+            "1.1.0",
             DateTimeOffset.UtcNow.ToString("o"),
             allProjects.Count,
             examples.Count,
             allProjects.Count - valProjCount,
             valProjCount,
-            "100% Beamforge-owned synthetic procedural projects + read-only repo fixtures. Zero NC datasets.",
-            trainedTasks);
+            "100% Beamforge-owned synthetic procedural projects + read-only repo fixtures, split strictly by projectId and isolated per domain. Zero NC datasets.",
+            legacyTasks,
+            domains);
     }
 
     private static TrainedBinaryTaskModel TrainSingleBinaryTask(
@@ -404,6 +454,7 @@ public static class LocalDecisionTrainer
             lines.Add(JsonSerializer.Serialize(new
             {
                 task = ex.Task,
+                domain = string.IsNullOrWhiteSpace(ex.Domain) ? ProjectDomainClassifier.BuildingResidential : ex.Domain,
                 projectId = ex.ProjectId,
                 id = ex.ElementId,
                 source = ex.Source,
