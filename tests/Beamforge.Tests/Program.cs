@@ -133,8 +133,12 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("56. Phase 2 Site & Environment: Read-Only Rule Guide, Weak-Input Guard, Generic PDF Synthesis & Separate Counters", () => TestSiteEnvironmentSynthesizerAndApiAsync(rootDir)),
     ("57. Deterministic Furniture Refiner (arXiv 2509.00543 / PolyLayout): Zero Overlap, Door Clearance, Reachability & Metrics", () => TestDeterministicLayoutRefinerAsync()),
     ("58. Curated Public Site APIs (14/15): 4 Providers OFF by Default, Consent Gate, Coordinate Rounding, Cache & Mocked HTTP", () => TestPublicSiteApiServiceAndRoutesAsync(rootDir)),
-    ("59. Marine Domain Guard: Detect NSMV Ship GA (422, 0 Fake Elements) & Normal House Regression Pass", () => TestMarineDomainGuardAndApiAsync(rootDir))
-};
+    ("59. Marine Domain Guard: Detect NSMV Ship GA (422, 0 Fake Elements) & Normal House Regression Pass", () => TestMarineDomainGuardAndApiAsync(rootDir)),
+    ("60. Domain Classifier (6 Isolated Domains), Per-Domain Training Buckets & 13 Synthetic Archetypes", () => TestDomainClassificationAndIsolationAsync(rootDir)),
+    ("61. Per-Project Domain Profile in SQLite: Saved Before Extraction, Reused by projectId & Isolated Across Projects", () => TestProjectDomainProfilePersistenceAsync(rootDir)),
+        ("62. Domain Routing in pdf-auto-detect: civil_site -> Phase 2 Site Only, unknown_unsupported -> Pause + QA Note (0 Structure)", () => TestDomainRoutingInPdfAutoDetectAsync(rootDir)),
+    ("63. End-to-End pdf-auto-detect Routing Through OCR Classifier: civil_site and unknown_unsupported Without Pre-Seeded Profile", () => TestPdfAutoDetectEndToEndNoPreseedAsync(rootDir))
+};
 
 int passed = 0, failed = 0;
 foreach (var (name, body) in tests)
@@ -1916,6 +1920,15 @@ static int RunTrainCorpusCli(string root)
     {
         Console.WriteLine($"  [task] {task,-24} trN={m.TrainMetrics.Count,4} trAcc={m.TrainMetrics.Accuracy:0.000} trF1={m.TrainMetrics.F1:0.000} | vaN={m.ValidationMetrics.Count,3} vaPos={m.ValidationMetrics.Positives,3} vaAcc={m.ValidationMetrics.Accuracy:0.000} vaPrec={m.ValidationMetrics.Precision:0.000} vaRec={m.ValidationMetrics.Recall:0.000} vaF1={m.ValidationMetrics.F1:0.000} vaBrier={m.ValidationMetrics.BrierScore:0.0000}");
     }
+    if (artifact.Domains is not null)
+    {
+        foreach (var (domain, dm) in artifact.Domains.OrderBy(kv => kv.Key))
+        {
+            Console.WriteLine($"  [domain] {domain,-24} projects={dm.ProjectCount} trainProjects={dm.TrainProjectCount} valProjects={dm.ValidationProjectCount} tasks={dm.Tasks.Count}");
+            foreach (var (task, m) in dm.Tasks.OrderBy(kv => kv.Key))
+                Console.WriteLine($"    [domain-task] {task,-24} vaN={m.ValidationMetrics.Count,3} vaAcc={m.ValidationMetrics.Accuracy:0.000} vaF1={m.ValidationMetrics.F1:0.000} vaBrier={m.ValidationMetrics.BrierScore:0.0000}");
+        }
+    }
     return 0;
 }
 
@@ -2134,20 +2147,21 @@ static Task TestMultiProjectTrainingAndEvalAsync(string root)
     {
         LocalDecisionTrainer.SaveModelArtifact(artifact, tmpModel);
         var loaded = LocalDecisionTrainer.LoadModelArtifact(tmpModel);
-        var (extLabel, extConf, extNeedsSel) = loaded.Predict("is_exterior_wall", [1.0, 1.0, 1.0, 28.0, 1.0]);
-        var (intLabel, intConf, _) = loaded.Predict("is_exterior_wall", [0.5, 0.0, 0.0, 12.0, 0.0]);
+        const string resDomain = ProjectDomainClassifier.BuildingResidential;
+        var (extLabel, extConf, extNeedsSel) = loaded.Predict("is_exterior_wall", [1.0, 1.0, 1.0, 28.0, 1.0], domain: resDomain);
+        var (intLabel, intConf, _) = loaded.Predict("is_exterior_wall", [0.5, 0.0, 0.0, 12.0, 0.0], domain: resDomain);
         Assert(extLabel == "yes" && extConf >= 0.85 && !extNeedsSel, $"Expected confident exterior wall prediction, got {extLabel} ({extConf:0.00})");
         Assert(intLabel == "no" && intConf >= 0.85, $"Expected confident interior wall prediction, got {intLabel} ({intConf:0.00})");
 
-        var (clashLabel, clashConf, _) = loaded.Predict("opening_clashes_column", [3.0, 1.8, -0.3, 10.0, 1.0]);
+        var (clashLabel, clashConf, _) = loaded.Predict("opening_clashes_column", [3.0, 1.8, -0.3, 10.0, 1.0], domain: resDomain);
         Assert(clashLabel == "yes" && clashConf >= 0.75, $"Expected jamb clash detection, got {clashLabel} ({clashConf:0.00})");
 
-        var (terraceLabel, _, _) = loaded.Predict("keep_slab", [180.0, 1.0, 0.0, 5.0]);
+        var (terraceLabel, _, _) = loaded.Predict("keep_slab", [180.0, 1.0, 0.0, 5.0], domain: resDomain);
         Assert(terraceLabel == "no", $"Expected outdoor terrace slab reject, got {terraceLabel}");
 
         // Ground-floor column gets a footing; identical Level 2 column must NOT get a footing!
-        var (l1Ftg, l1Conf, _) = loaded.Predict("column_has_footing", [15.0, 225.0, 1.0, 2.0, 2.0, 0.0]);
-        var (l2Ftg, l2Conf, _) = loaded.Predict("column_has_footing", [15.0, 225.0, 1.0, 2.0, 2.0, 1.0]);
+        var (l1Ftg, l1Conf, _) = loaded.Predict("column_has_footing", [15.0, 225.0, 1.0, 2.0, 2.0, 0.0], domain: resDomain);
+        var (l2Ftg, l2Conf, _) = loaded.Predict("column_has_footing", [15.0, 225.0, 1.0, 2.0, 2.0, 1.0], domain: resDomain);
         Assert(l1Ftg == "yes" && l1Conf >= 0.85, $"Expected L1 column footing=yes, got {l1Ftg} ({l1Conf:0.00})");
         Assert(l2Ftg == "no" && l2Conf >= 0.85, $"Expected L2 column footing=no, got {l2Ftg} ({l2Conf:0.00})");
     }
@@ -2156,15 +2170,20 @@ static Task TestMultiProjectTrainingAndEvalAsync(string root)
         try { File.Delete(tmpModel); } catch { }
     }
 
-    // 4. Verify expanded archetype builder covers all 8 distinct archetypes cleanly
-    Assert(SyntheticPlanBenchmark.DefaultArchetypes.Count == 8, "Expected 8 project archetypes");
+    // 4. Verify expanded archetype builder covers all 13 distinct archetypes cleanly (across 3 building domains)
+    Assert(SyntheticPlanBenchmark.DefaultArchetypes.Count == 13, $"Expected 13 project archetypes, got {SyntheticPlanBenchmark.DefaultArchetypes.Count}");
     Assert(SyntheticPlanBenchmark.DefaultVariants.Count == 4, "Expected 4 rendering style variants");
+    Assert(artifact.Domains is { Count: >= 3 }, "Expected >= 3 per-domain training buckets (residential, commercial, industrial)");
+    var archetypeDomains = SyntheticPlanBenchmark.DefaultArchetypes.Select(SyntheticPlanBenchmark.DomainForArchetype).ToHashSet();
+    Assert(archetypeDomains.Contains("building_residential") && archetypeDomains.Contains("building_commercial") && archetypeDomains.Contains("industrial_warehouse"),
+        $"Expected archetypes to cover residential, commercial and industrial domains, got: {string.Join(", ", archetypeDomains)}");
     var cleanVar = SyntheticPlanBenchmark.DefaultVariants[0];
     foreach (var arch in SyntheticPlanBenchmark.DefaultArchetypes)
     {
         var p = SyntheticPlanBenchmark.BuildArchetypePlan(arch, cleanVar);
         Assert(p.Walls.Count >= 5 && p.Columns.Count >= 7 && p.Openings.Count >= 6,
             $"Archetype '{arch}' must contain walls, columns, and openings");
+        _ = SyntheticPlanBenchmark.DomainForArchetype(arch);
     }
 
     // 5. Verify Test 25 compatibility: default RunSuite returns 4 rect-3room variants, all passing
@@ -5341,7 +5360,356 @@ static async Task TestPublicSiteApiServiceAndRoutesAsync(string root)
     }
 }
 
-static async Task TestMarineDomainGuardAndApiAsync(string root)
+static async Task TestDomainClassificationAndIsolationAsync(string root)
+{
+    // 1. Six isolated domains: classification + per-domain settings profile
+    var res = ProjectDomainClassifier.Analyze(["Level 1 0", "Kitchen", "Bath", "Bedroom", "Foundation"], "house.pdf");
+    Assert(res.Domain == ProjectDomainClassifier.BuildingResidential && res.HttpStatus == 200 && res.IsSupportedBuildingDomain,
+        $"Expected building_residential, got {res.Domain} ({res.HttpStatus})");
+    Assert(res.Settings.FootingsOnlyAtGround && res.Settings.AllowFurnitureRules && !res.Settings.AllowCurtainWallPanels,
+        "Residential settings must be footings-at-ground, furniture on, no curtain wall panels");
+
+    var com = ProjectDomainClassifier.Analyze(["CORE", "Lobby", "Corridor", "Grid A", "Curtain Wall", "MEP Shaft", "Fire Exit"], "tower.pdf");
+    Assert(com.Domain == ProjectDomainClassifier.BuildingCommercial && com.HttpStatus == 200 && com.IsSupportedBuildingDomain,
+        $"Expected building_commercial, got {com.Domain} ({com.HttpStatus})");
+    Assert(com.Settings.AllowCurtainWallPanels && com.Settings.MaxColumnsPerFloor > res.Settings.MaxColumnsPerFloor && com.Settings.MinBayFt > res.Settings.MinBayFt,
+        "Commercial settings must allow curtain walls, higher column caps and wider min bays than residential");
+
+    var ind = ProjectDomainClassifier.Analyze(["Clear Span", "Portal Frame", "Steel Truss", "Loading Dock", "Grade Slab"], "warehouse.pdf");
+    Assert(ind.Domain == ProjectDomainClassifier.IndustrialWarehouse && ind.HttpStatus == 200 && ind.IsSupportedBuildingDomain,
+        $"Expected industrial_warehouse, got {ind.Domain} ({ind.HttpStatus})");
+    Assert(ind.Settings.IsolatedPadFootings && !ind.Settings.AllowFurnitureRules && ind.Settings.MinBayFt >= 25.0,
+        "Industrial settings must be steel profile: isolated pad footings, no furniture rules, wide >=25ft bays");
+
+    var marineLines = new[] { "MARITIME", "LENGTH OVERALL 159.74 m", "LENGTH BETWEEN PERPENDICULARS 154.00 m", "TANK TOP - 1980 ABL", "MAIN DECK - 16800 ABL", "750mm FRAME SPACING", "FZ1 FZ2 FZ3" };
+    var mar = ProjectDomainClassifier.Analyze(marineLines, "nsmv.pdf");
+    Assert(mar.Domain == ProjectDomainClassifier.MarineVesselGa && mar.HttpStatus == 422 && mar.IsMarineDomain && !mar.IsSupportedBuildingDomain,
+        $"Expected marine_vessel_ga 422, got {mar.Domain} ({mar.HttpStatus})");
+    Assert(mar.FakeWallsColumnsFootings == 0 && mar.RevisionCloudNote.Contains("Unsupported marine/vessel GA"),
+        "Marine domain must emit 0 fake elements and revision cloud note");
+
+    var civ = ProjectDomainClassifier.Analyze(["Topography", "Contour", "Property Line", "Bearing N45E", "Drainage", "Planting Schedule"], "site.pdf");
+    Assert(civ.Domain == ProjectDomainClassifier.CivilSite && civ.HttpStatus == 200 && !civ.IsSupportedBuildingDomain,
+        $"Expected civil_site (no 422, no structure build), got {civ.Domain} ({civ.HttpStatus})");
+    Assert(civ.Settings.RequiresPhase2Unlock && !civ.Settings.AllowedToBuildStructure && civ.RevisionCloudNote.Length > 0,
+        "Civil site profile must be Phase 2 environment only with QA note");
+
+    var unkEmpty = ProjectDomainClassifier.Analyze([], null);
+    var unkWeak = ProjectDomainClassifier.Analyze(["Kitchen"], "scan.pdf");
+    Assert(unkEmpty.Domain == ProjectDomainClassifier.UnknownUnsupported && unkWeak.Domain == ProjectDomainClassifier.UnknownUnsupported,
+        $"Empty OCR and single weak signal must be unknown_unsupported, got {unkEmpty.Domain}/{unkWeak.Domain}");
+    Assert(!unkEmpty.IsSupportedBuildingDomain && unkEmpty.RevisionCloudNote.Length > 0, "Unknown domain must pause for review with QA note");
+
+    // Settings profiles must be distinct per domain
+    var profiles = new[] { res, com, ind, mar, civ, unkEmpty }.Select(r => r.Settings).ToList();
+    Assert(profiles.Select(s => s.PipelineAction).Distinct().Count() == 6, "All 6 domains must have distinct pipeline actions");
+    Assert(profiles.Count(s => s.AllowedToBuildStructure) == 3, "Only the 3 building domains may build structure");
+    Assert(profiles.Count(s => s.RequiresQaReview) == 3, "Marine, civil and unknown must require QA review");
+
+    // 2. Domain-isolated training buckets: strict projectId split, no cross-domain project mixing
+    var (examples, _) = LocalDecisionTrainer.BuildMultiProjectCorpus(root, proceduralProjectCount: 26, seed: 2026);
+    Assert(examples.All(e => !string.IsNullOrWhiteSpace(e.Domain)), "Every training example must carry a domain tag");
+    foreach (var ex in examples)
+    {
+        string expected = ex.ProjectId.StartsWith("synproj_", StringComparison.OrdinalIgnoreCase)
+            ? SyntheticPlanBenchmark.DomainForProjectId(ex.ProjectId)
+            : ProjectDomainClassifier.BuildingResidential;
+        Assert(ex.Domain == expected, $"Example {ex.ProjectId} tagged '{ex.Domain}', expected '{expected}'");
+    }
+    var projectDomains = examples.GroupBy(e => e.ProjectId).ToDictionary(g => g.Key, g => g.Select(e => e.Domain).Distinct().ToList());
+    Assert(projectDomains.Values.All(d => d.Count == 1), "A projectId must belong to exactly one domain bucket (no leakage)");
+
+    var artifact = LocalDecisionTrainer.TrainAndEvaluate(examples);
+    Assert(artifact.Domains is { Count: >= 3 }, "Expected per-domain model buckets for residential, commercial, industrial");
+    foreach (var (domain, dm) in artifact.Domains!)
+    {
+        Assert(dm.ProjectCount >= 2 && dm.ValidationProjectCount >= 1 && dm.TrainProjectCount >= 1,
+            $"Domain '{domain}' split invalid: projects={dm.ProjectCount} train={dm.TrainProjectCount} val={dm.ValidationProjectCount}");
+        Assert(dm.TrainProjectCount + dm.ValidationProjectCount == dm.ProjectCount,
+            $"Domain '{domain}' train+val must equal project count");
+        foreach (var (task, m) in dm.Tasks)
+            Assert(m.ValidationMetrics.Count > 0, $"Domain '{domain}' task '{task}' has empty validation set");
+    }
+    var resModel = artifact.Domains!["building_residential"];
+    var (extLabel, extConf, _) = artifact.Predict("is_exterior_wall", [1.0, 1.0, 1.0, 28.0, 1.0], domain: "building_residential");
+    Assert(extLabel == "yes" && extConf >= 0.85, $"Domain-scoped prediction failed, got {extLabel} ({extConf:0.00})");
+    Assert(resModel.Tasks.ContainsKey("is_exterior_wall") && resModel.Tasks.ContainsKey("column_has_footing"),
+        "Residential bucket must train core structural tasks");
+
+    // Explicit domain never falls back to the residential legacy Tasks bucket.
+    var (comExt, comExtConf, _) = artifact.Predict("is_exterior_wall", [1.0, 1.0, 1.0, 28.0, 1.0], domain: ProjectDomainClassifier.BuildingCommercial);
+    Assert(comExt == "yes" && comExtConf >= 0.85, $"Commercial bucket prediction failed, got {comExt} ({comExtConf:0.00})");
+    var (indFtg, indFtgConf, _) = artifact.Predict("column_has_footing", [20.0, 400.0, 1.0, 2.0, 2.0, 0.0], domain: ProjectDomainClassifier.IndustrialWarehouse);
+    Assert(indFtg == "yes" && indFtgConf >= 0.80, $"Industrial bucket prediction failed, got {indFtg} ({indFtgConf:0.00})");
+    bool industrialSlabThrew = false;
+    try { artifact.Predict("keep_slab", [180.0, 1.0, 0.0, 5.0], domain: ProjectDomainClassifier.IndustrialWarehouse); }
+    catch (KeyNotFoundException) { industrialSlabThrew = true; }
+    Assert(industrialSlabThrew, "Industrial bucket lacks keep_slab and must throw, never fall back to residential Tasks");
+    bool missingDomainThrew = false;
+    try { artifact.Predict("is_exterior_wall", [1.0, 1.0, 1.0, 28.0, 1.0], domain: ProjectDomainClassifier.CivilSite); }
+    catch (KeyNotFoundException) { missingDomainThrew = true; }
+    Assert(missingDomainThrew, "Missing domain bucket must throw, never fall back to residential Tasks");
+
+    // 3. 13 synthetic archetypes across 3 domains (incl. new commercial/industrial expansion)
+    Assert(SyntheticPlanBenchmark.DefaultArchetypes.Count == 13, "Expected 13 synthetic archetypes");
+    Assert(SyntheticPlanBenchmark.DefaultArchetypes.Distinct().Count() == 13, "Archetype names must be unique");
+    foreach (var newArch in new[] { "t-shape-offices", "warehouse-wide-bay", "dense-column-grid-hall", "h-shape-wing-building", "narrow-highrise" })
+        Assert(SyntheticPlanBenchmark.DefaultArchetypes.Contains(newArch), $"Missing new archetype '{newArch}'");
+    Assert(SyntheticPlanBenchmark.DomainForArchetype("warehouse-wide-bay") == ProjectDomainClassifier.IndustrialWarehouse, "warehouse-wide-bay must be industrial");
+    Assert(SyntheticPlanBenchmark.DomainForArchetype("dense-column-grid-hall") == ProjectDomainClassifier.BuildingCommercial, "dense-column-grid-hall must be commercial");
+    var dense = SyntheticPlanBenchmark.BuildArchetypePlan("dense-column-grid-hall", SyntheticPlanBenchmark.DefaultVariants[0]);
+    Assert(dense.Columns.Count >= 200, $"dense-column-grid-hall must have 200+ columns, got {dense.Columns.Count}");
+
+    // 4. Corpus JSONL carries domain field
+    var tmpJsonl = Path.Combine(Path.GetTempPath(), $"bf_domcorpus_{Guid.NewGuid():N}.jsonl");
+    try
+    {
+        LocalDecisionTrainer.ExportCorpusJsonl(examples.Take(5).ToList(), tmpJsonl);
+        var firstLine = File.ReadLines(tmpJsonl).First();
+        Assert(firstLine.Contains("\"domain\""), "Corpus JSONL must include domain field");
+    }
+    finally
+    {
+        try { File.Delete(tmpJsonl); } catch { }
+    }
+
+    await Task.CompletedTask;
+}
+
+static async Task TestProjectDomainProfilePersistenceAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_prof_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_BRIDGE_TOKEN=prof-tok
+        PYREVIT_ROUTES_HOST=127.0.0.1
+        PYREVIT_ROUTES_PORT=48884
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("prof-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        Assert(ctx.AppliedMigrations.Contains("0007_project_domains"), "Expected migration 0007_project_domains to apply");
+
+        // 1. Classifier result is stored per projectId before extraction and reloads with identical profile
+        var proj = ctx.Repo.CreateProject("Profile Test", 2024);
+        Assert(ctx.Repo.GetProjectDomain(proj.Id) is null, "New project must not have a stored domain profile");
+        var house = ProjectDomainClassifier.Analyze(["Level 1 0", "Kitchen", "Bedroom", "Foundation"], "house.pdf");
+        ctx.Repo.SaveProjectDomain(proj.Id, house);
+        var loaded = ctx.Repo.GetProjectDomain(proj.Id);
+        Assert(loaded is not null && loaded.ProjectId == proj.Id && loaded.Domain == ProjectDomainClassifier.BuildingResidential,
+            $"Stored profile must reload for projectId with building_residential, got {loaded?.Domain}");
+        Assert(loaded!.HttpStatus == house.HttpStatus && loaded.SignalCount == house.SignalCount &&
+               loaded.MatchedSignals.SequenceEqual(house.MatchedSignals),
+            "Stored profile must keep HTTP status, signal count and matched signal keys");
+        Assert(loaded.Settings == house.Settings, "Stored settings profile must round-trip exactly (all isolated flags)");
+        var reused = loaded.ToResult();
+        Assert(reused.Domain == house.Domain && reused.Settings == house.Settings && reused.HttpStatus == house.HttpStatus,
+            "Reused project domain result must match the saved classification");
+
+        // 2. Upsert by projectId (one row per project), marine refusal profile persists too
+        var nsmvLines = new[] { "United States Maritime Administration", "NSMV PHASE 3 GENERAL ARRANGEMENT", "LENGTH OVERALL 159.74 m", "LENGTH BETWEEN PERPENDICULARS 154.00 m", "TANK TOP - 1980 ABL", "MAIN DECK - 16800 ABL", "750mm FRAME SPACING", "FZ1 FZ2 FZ3" };
+        var ship = ProjectDomainClassifier.Analyze(nsmvLines, "nsmv.pdf");
+        ctx.Repo.SaveProjectDomain(proj.Id, ship);
+        var loadedShip = ctx.Repo.GetProjectDomain(proj.Id);
+        Assert(loadedShip is not null && loadedShip.Domain == ProjectDomainClassifier.MarineVesselGa && loadedShip.HttpStatus == 422 &&
+               loadedShip.IsMarineDomain && loadedShip.Settings.PipelineAction == "refuse_http_422",
+            "Marine 422 refusal profile must persist for the project");
+        var rowCount = Convert.ToInt32(ctx.Db.Query("SELECT COUNT(*) AS cnt FROM project_domains WHERE project_id = @pid;", ("pid", proj.Id))[0]["cnt"]);
+        Assert(rowCount == 1, $"Expected exactly 1 profile row per projectId, got {rowCount}");
+
+        // 3. Profiles are isolated per projectId (second project keeps its own domain)
+        var proj2 = ctx.Repo.CreateProject("Warehouse Project", 2024);
+        var warehouse = ProjectDomainClassifier.Analyze(["Clear Span", "Portal Frame", "Steel Truss", "Loading Dock", "Grade Slab"], "wh.pdf");
+        ctx.Repo.SaveProjectDomain(proj2.Id, warehouse);
+        Assert(ctx.Repo.GetProjectDomain(proj.Id)!.Domain == ProjectDomainClassifier.MarineVesselGa &&
+               ctx.Repo.GetProjectDomain(proj2.Id)!.Domain == ProjectDomainClassifier.IndustrialWarehouse,
+            "Each projectId must keep its own isolated domain profile");
+
+        // 4. Stored row holds rules-only fields (no raw OCR text column/data)
+        var cols = ctx.Db.Query("PRAGMA table_info(project_domains);")
+            .Select(r => Convert.ToString(r["name"]) ?? "").ToList();
+        Assert(cols.Contains("domain") && cols.Contains("settings_json") && cols.Contains("matched_signals_json") &&
+               !cols.Contains("ocr_lines") && !cols.Contains("raw_text"),
+            "project_domains must store rules-only profile fields, never raw OCR text");
+
+        // 5. API: GET /api/projects/{projectId}/domain returns the stored profile; unknown project -> 404
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        var okRes = await http.GetAsync($"/api/projects/{proj2.Id}/domain");
+        Assert(okRes.IsSuccessStatusCode, $"Expected 200 for stored project domain, got {(int)okRes.StatusCode}");
+        var json = JsonNode.Parse(await okRes.Content.ReadAsStringAsync())!;
+        Assert(json["projectId"]!.GetValue<string>() == proj2.Id &&
+               json["domain"]!.GetValue<string>() == ProjectDomainClassifier.IndustrialWarehouse &&
+               json["settings"]!["isolatedPadFootings"]!.GetValue<bool>(),
+            "GET project domain must return the stored industrial profile with its settings");
+        var nf = await http.GetAsync("/api/projects/proj_missing/domain");
+        Assert(nf.StatusCode == HttpStatusCode.NotFound, $"Expected 404 for unknown project domain, got {(int)nf.StatusCode}");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestDomainRoutingInPdfAutoDetectAsync(string root)
+{
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_route_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_BRIDGE_TOKEN=route-tok
+        PYREVIT_ROUTES_HOST=127.0.0.1
+        PYREVIT_ROUTES_PORT=48884
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("route-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o), Encoding.UTF8, "application/json");
+        var tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+        var sheetPath = Path.Combine(tmp, "site-sheet.png");
+        await File.WriteAllBytesAsync(sheetPath, tinyPng);
+
+        // 1. civil_site: Phase 2 Site & Environment only, zero structure floors/elements
+        var civilProj = ctx.Repo.CreateProject("Civil Site", 2024);
+        var civilResult = ProjectDomainClassifier.Analyze(["Topography", "Contour", "Property Line", "Bearing N45E 90", "Drainage", "Planting Schedule"], "site.pdf");
+        Assert(civilResult.Domain == ProjectDomainClassifier.CivilSite, "Expected civil_site classification");
+        ctx.Repo.SaveProjectDomain(civilProj.Id, civilResult);
+        var civilRes = await http.PostAsync("/api/autorun/pdf-auto-detect", J(new { pdfPath = sheetPath, projectId = civilProj.Id }));
+        Assert(civilRes.IsSuccessStatusCode, $"Civil auto-detect must return 200, got {(int)civilRes.StatusCode}");
+        var civilJson = JsonNode.Parse(await civilRes.Content.ReadAsStringAsync())!;
+        Assert(civilJson["domain"]!.GetValue<string>() == ProjectDomainClassifier.CivilSite, "Response must report civil_site domain");
+        Assert(civilJson["structureBuilt"]!.GetValue<bool>() == false && civilJson["plannedElements"]!.GetValue<int>() == 0 &&
+               civilJson["fakeWallsColumnsFootings"]!.GetValue<int>() == 0 && civilJson["structurePlannedCount"]!.GetValue<int>() == 0,
+            "Civil site must build 0 structure elements");
+        Assert(civilJson["floors"]!.AsArray().Count == 0, "Civil site must not create building floors");
+        Assert(civilJson["phaseStatus"]!.GetValue<string>() == "deferred-phase-2", "Civil site must defer Phase 2 when lock is closed");
+        Assert(civilJson["pipelineAction"]!.GetValue<string>() == "phase2_site_environment_only", "Civil site pipeline action must be Phase 2 site/environment only");
+        Assert(!string.IsNullOrWhiteSpace(civilJson["qaReport"]?.GetValue<string>()), "Civil site must return a QA report");
+        Assert(civilJson["qaIssues"] is JsonArray && civilJson["environmentPlannedCount"] is not null, "Civil site must return the environment plan summary");
+        Assert(ctx.Repo.ListFloors(civilProj.Id).Count == 0 && ctx.Repo.ListElementsForProject(civilProj.Id).Count == 0,
+            "Civil site must persist 0 floors and 0 structural elements");
+
+        // 2. civil_site with Phase 2 unlocked routes to the environment bridge, still 0 structure
+        var civilRes2 = await http.PostAsync("/api/autorun/pdf-auto-detect", J(new { pdfPath = sheetPath, projectId = civilProj.Id, phase2 = true }));
+        Assert(civilRes2.IsSuccessStatusCode, $"Civil auto-detect with Phase 2 must return 200, got {(int)civilRes2.StatusCode}");
+        var civilJson2 = JsonNode.Parse(await civilRes2.Content.ReadAsStringAsync())!;
+        Assert(civilJson2["phaseStatus"]!.GetValue<string>() == "phase-2-active" && civilJson2["environmentBridgeOk"]!.GetValue<bool>(),
+            $"Civil site with Phase 2 unlocked must run the environment bridge, got {civilJson2["phaseStatus"]}");
+        Assert(civilJson2["structureBuilt"]!.GetValue<bool>() == false && ctx.Repo.ListFloors(civilProj.Id).Count == 0 && ctx.Repo.ListElementsForProject(civilProj.Id).Count == 0,
+            "Civil site with Phase 2 unlocked must still build 0 structure");
+
+        // 3. unknown_unsupported: pause with QA note, zero structure
+        var unknownProj = ctx.Repo.CreateProject("Mystery Scan", 2024);
+        var unknownResult = ProjectDomainClassifier.Analyze(["Kitchen"], "scan.pdf");
+        Assert(unknownResult.Domain == ProjectDomainClassifier.UnknownUnsupported, "Expected unknown_unsupported classification");
+        ctx.Repo.SaveProjectDomain(unknownProj.Id, unknownResult);
+        var unknownRes = await http.PostAsync("/api/autorun/pdf-auto-detect", J(new { pdfPath = sheetPath, projectId = unknownProj.Id }));
+        Assert(unknownRes.IsSuccessStatusCode, $"Unknown auto-detect must return 200 pause payload, got {(int)unknownRes.StatusCode}");
+        var unknownJson = JsonNode.Parse(await unknownRes.Content.ReadAsStringAsync())!;
+        Assert(unknownJson["paused"]!.GetValue<bool>() && unknownJson["ok"]!.GetValue<bool>() == false, "Unknown domain must return paused=true, ok=false");
+        Assert(unknownJson["domain"]!.GetValue<string>() == ProjectDomainClassifier.UnknownUnsupported &&
+               unknownJson["structureBuilt"]!.GetValue<bool>() == false && unknownJson["plannedElements"]!.GetValue<int>() == 0 &&
+               unknownJson["fakeWallsColumnsFootings"]!.GetValue<int>() == 0,
+            "Unknown domain must pause and build 0 structure");
+        Assert(!string.IsNullOrWhiteSpace(unknownJson["qaReport"]?.GetValue<string>()) &&
+               !string.IsNullOrWhiteSpace(unknownJson["revisionCloudNote"]?.GetValue<string>()),
+            "Unknown domain pause must include QA report and revision cloud note");
+        Assert(unknownJson["floors"]!.AsArray().Count == 0 && ctx.Repo.ListFloors(unknownProj.Id).Count == 0 &&
+               ctx.Repo.ListElementsForProject(unknownProj.Id).Count == 0,
+            "Unknown domain must not create floors or elements");
+
+        // 4. Stored profiles are reused, not re-classified (domainReused=true)
+        Assert(civilJson["domainReused"]!.GetValue<bool>() && unknownJson["domainReused"]!.GetValue<bool>(),
+            "Stored per-project domain profiles must be reused in pdf-auto-detect");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestPdfAutoDetectEndToEndNoPreseedAsync(string root)
+{
+    // End-to-end: no stored domain profile is saved before the call. The classifier must read
+    // the real image sheet through the intake/OCR path and route on the OCR/file-name signals.
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_e2e_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_BRIDGE_TOKEN=e2e-tok
+        PYREVIT_ROUTES_HOST=127.0.0.1
+        PYREVIT_ROUTES_PORT=48884
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("e2e-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o), Encoding.UTF8, "application/json");
+        var tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+
+        // Civil site: real image sheet named with site/civil OCR signals, no pre-seeded profile.
+        var civilPath = Path.Combine(tmp, "civil site topography contour property line bearing.png");
+        await File.WriteAllBytesAsync(civilPath, tinyPng);
+        var civilProj = ctx.Repo.CreateProject("Civil Site E2E", 2024);
+        Assert(ctx.Repo.GetProjectDomain(civilProj.Id) is null, "Civil test must start without a stored domain profile");
+        var civilRes = await http.PostAsync("/api/autorun/pdf-auto-detect", J(new { pdfPath = civilPath, projectId = civilProj.Id }));
+        Assert(civilRes.IsSuccessStatusCode, $"Civil auto-detect must return 200, got {(int)civilRes.StatusCode}");
+        var civilJson = JsonNode.Parse(await civilRes.Content.ReadAsStringAsync())!;
+        Assert(civilJson["domain"]!.GetValue<string>() == ProjectDomainClassifier.CivilSite, "Civil image sheet must classify as civil_site");
+        Assert(civilJson["domainReused"]!.GetValue<bool>() == false, "Civil route must classify, not reuse a stored profile");
+        Assert(civilJson["structureBuilt"]!.GetValue<bool>() == false && civilJson["plannedElements"]!.GetValue<int>() == 0 &&
+               civilJson["fakeWallsColumnsFootings"]!.GetValue<int>() == 0 && civilJson["structurePlannedCount"]!.GetValue<int>() == 0,
+            "Civil site must build 0 structure elements");
+        Assert(civilJson["floors"]!.AsArray().Count == 0 && ctx.Repo.ListFloors(civilProj.Id).Count == 0 &&
+               ctx.Repo.ListElementsForProject(civilProj.Id).Count == 0,
+            "Civil site must persist 0 floors and 0 structural elements");
+        Assert(civilJson["phaseStatus"]!.GetValue<string>() == "deferred-phase-2", "Civil site must defer Phase 2 when lock is closed");
+        Assert(civilJson["pipelineAction"]!.GetValue<string>() == "phase2_site_environment_only", "Civil site pipeline action must be Phase 2 site/environment only");
+
+        // Unknown: real image sheet with no domain signals and no pre-seeded profile.
+        var unknownPath = Path.Combine(tmp, "mystery snapshot.png");
+        await File.WriteAllBytesAsync(unknownPath, tinyPng);
+        var unknownProj = ctx.Repo.CreateProject("Mystery Scan E2E", 2024);
+        Assert(ctx.Repo.GetProjectDomain(unknownProj.Id) is null, "Unknown test must start without a stored domain profile");
+        var unknownRes = await http.PostAsync("/api/autorun/pdf-auto-detect", J(new { pdfPath = unknownPath, projectId = unknownProj.Id }));
+        Assert(unknownRes.IsSuccessStatusCode, $"Unknown auto-detect must return 200 pause payload, got {(int)unknownRes.StatusCode}");
+        var unknownJson = JsonNode.Parse(await unknownRes.Content.ReadAsStringAsync())!;
+        Assert(unknownJson["paused"]!.GetValue<bool>() && unknownJson["ok"]!.GetValue<bool>() == false, "Unknown domain must return paused=true, ok=false");
+        Assert(unknownJson["domain"]!.GetValue<string>() == ProjectDomainClassifier.UnknownUnsupported, "Unknown image sheet must classify as unknown_unsupported");
+        Assert(unknownJson["domainReused"]!.GetValue<bool>() == false, "Unknown route must classify, not reuse a stored profile");
+        Assert(unknownJson["structureBuilt"]!.GetValue<bool>() == false && unknownJson["plannedElements"]!.GetValue<int>() == 0 &&
+               unknownJson["fakeWallsColumnsFootings"]!.GetValue<int>() == 0,
+            "Unknown domain must pause and build 0 structure");
+        Assert(unknownJson["floors"]!.AsArray().Count == 0 && ctx.Repo.ListFloors(unknownProj.Id).Count == 0 &&
+               ctx.Repo.ListElementsForProject(unknownProj.Id).Count == 0,
+            "Unknown domain must not create floors or elements");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestMarineDomainGuardAndApiAsync(string root)
 {
     // 1. NSMV Phase 3 ship GA signals must trigger clean refusal with 0 fake building elements
     var nsmvLines = new[]
