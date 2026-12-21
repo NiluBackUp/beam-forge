@@ -22,7 +22,7 @@ public sealed record SyntheticBenchmarkCaseResult(
 
 /// <summary>
 /// Deterministic multi-project synthetic floor-plan generator and regression benchmark harness.
-/// Renders normalized Beamforge FloorExtraction JSON across 8 distinct architectural archetypes
+/// Renders normalized Beamforge FloorExtraction JSON across 13 distinct architectural archetypes
 /// and varied wall thicknesses, poché gray levels, scales, and pixel noise with exact ground truth
 /// (100% Beamforge-owned, commercial-safe, zero external libs, zero NC dataset shipping).
 /// </summary>
@@ -45,14 +45,43 @@ public static class SyntheticPlanBenchmark
         "garage-porch-house",
         "commercial-frame-grid",
         "duplex-stepped-townhouse",
-        "twin-wing-pavilion"
+        "twin-wing-pavilion",
+        "t-shape-offices",
+        "warehouse-wide-bay",
+        "dense-column-grid-hall",
+        "h-shape-wing-building",
+        "narrow-highrise"
     ];
+
+    /// <summary>Maps each synthetic archetype to its isolated project domain.</summary>
+    public static string DomainForArchetype(string archetype) => archetype switch
+    {
+        "rect-3room" or "l-shape-villa" or "u-shape-courtyard" or "corridor-apartment"
+            or "garage-porch-house" or "duplex-stepped-townhouse" or "twin-wing-pavilion"
+            => ProjectDomainClassifier.BuildingResidential,
+        "commercial-frame-grid" or "t-shape-offices" or "dense-column-grid-hall"
+            or "h-shape-wing-building" or "narrow-highrise"
+            => ProjectDomainClassifier.BuildingCommercial,
+        "warehouse-wide-bay" => ProjectDomainClassifier.IndustrialWarehouse,
+        _ => throw new ArgumentException($"Unknown synthetic archetype '{archetype}'.", nameof(archetype))
+    };
+
+    /// <summary>Resolves the domain of a procedural/fixture projectId.</summary>
+    public static string DomainForProjectId(string projectId)
+    {
+        foreach (var arch in DefaultArchetypes)
+        {
+            if (projectId.EndsWith("_" + arch, StringComparison.OrdinalIgnoreCase))
+                return DomainForArchetype(arch);
+        }
+        return ProjectDomainClassifier.BuildingResidential;
+    }
 
     /// <summary>Builds a canonical rectangular + T-partition reference plan with exact coordinates.</summary>
     public static FloorExtraction BuildCanonicalPlan(SyntheticStyleVariant v) =>
         BuildArchetypePlan("rect-3room", v);
 
-    /// <summary>Builds one of 8 distinct architectural floor-plan project archetypes with exact coordinates.</summary>
+    /// <summary>Builds one of 13 distinct architectural floor-plan project archetypes with exact coordinates.</summary>
     public static FloorExtraction BuildArchetypePlan(string archetype, SyntheticStyleVariant v)
     {
         double extT = v.ExteriorThicknessIn;
@@ -67,6 +96,11 @@ public static class SyntheticPlanBenchmark
             "commercial-frame-grid" => BuildCommercialFrameGrid(v, extT, intT),
             "duplex-stepped-townhouse" => BuildDuplexTownhouse(v, extT, intT),
             "twin-wing-pavilion" => BuildTwinWingPavilion(v, extT, intT),
+            "t-shape-offices" => BuildTShapeOffices(v, extT, intT),
+            "warehouse-wide-bay" => BuildWarehouseWideBay(v, extT, intT),
+            "dense-column-grid-hall" => BuildDenseColumnGridHall(v, extT, intT),
+            "h-shape-wing-building" => BuildHShapeWingBuilding(v, extT, intT),
+            "narrow-highrise" => BuildNarrowHighrise(v, extT, intT),
             _ => throw new ArgumentException($"Unknown synthetic archetype '{archetype}'.", nameof(archetype))
         };
     }
@@ -181,6 +215,15 @@ public static class SyntheticPlanBenchmark
     private static void AddSlab(FloorExtraction p, string id, string kind, params (double X, double Y)[] pts) =>
         p.Slabs.Add(new ExtractedSlab(id, "S1", kind, pts.Select(t => new Point2D(t.X, t.Y)).ToList(), 5.0, kind == "ground" ? 0.0 : -0.15, 1, "syn"));
 
+    // Four exterior walls of a rectangle from the origin (E/W/S/N order matches the other archetypes).
+    private static void AddRectEnvelope(FloorExtraction p, string prefix, double wFt, double dFt, double extT)
+    {
+        AddWall(p, $"{prefix}-WL-E01", true, 0, 0, wFt, 0, extT);
+        AddWall(p, $"{prefix}-WL-E02", true, wFt, 0, wFt, dFt, extT);
+        AddWall(p, $"{prefix}-WL-E03", true, wFt, dFt, 0, dFt, extT);
+        AddWall(p, $"{prefix}-WL-E04", true, 0, dFt, 0, 0, extT);
+    }
+
     private static FloorExtraction BuildRect3Room(SyntheticStyleVariant v, double e, double i)
     {
         var p = NewPlan("rect-3room", v, 30, 22);
@@ -203,6 +246,7 @@ public static class SyntheticPlanBenchmark
         AddBeam(p, "R-BM-02", 12, 0, 30, 0, "R-COL-05", "R-COL-02", e, 12);
         AddBeam(p, "R-BM-03", 12, 22, 30, 22, "R-COL-06", "R-COL-03", e, 12);
         AddSlab(p, "R-SLB-01", "ground", (0, 0), (30, 0), (30, 22), (0, 22));
+        AddSlab(p, "R-SLB-02", "patio", (24, 14), (30, 14), (30, 22), (24, 22));
 
         AddWin(p, "R-WN-01", "WIN1", "R-WL-E01", 6, 0, 48);
         AddWin(p, "R-WN-02", "WIN1", "R-WL-E01", 21, 0, 60);
@@ -324,6 +368,7 @@ public static class SyntheticPlanBenchmark
         AddBeam(p, "A-BM-01", 0, 10, 44, 10, "A-COL-04", "A-COL-05", e, 12);
         AddBeam(p, "A-BM-02", 0, 16, 44, 16, "A-COL-06", "A-COL-07", e, 12);
         AddSlab(p, "A-SLB-01", "ground", (0, 0), (44, 0), (44, 26), (0, 26));
+        AddSlab(p, "A-SLB-02", "deck", (30, 0), (44, 0), (44, 8), (30, 8));
 
         AddWin(p, "A-WN-01", "WIN1", "A-WL-E01", 11, 0, 48);
         AddWin(p, "A-WN-02", "WIN1", "A-WL-E01", 33, 0, 48);
@@ -435,6 +480,7 @@ public static class SyntheticPlanBenchmark
         AddBeam(p, "T-BM-01", 0, 14, 22, 14, "T-COL-03", "T-COL-04", e, 12);
         AddBeam(p, "T-BM-02", 0, 28, 22, 28, "T-COL-05", "T-COL-06", e, 12);
         AddSlab(p, "T-SLB-01", "ground", (0, 0), (22, 0), (22, 42), (0, 42));
+        AddSlab(p, "T-SLB-02", "porch", (0, 0), (10, 0), (10, 6), (0, 6));
 
         AddWin(p, "T-WN-01", "WIN1", "T-WL-E01", 11, 0, 54);
         AddWin(p, "T-WN-02", "WIN2", "T-WL-E02", 22, 21, 42);
@@ -491,6 +537,220 @@ public static class SyntheticPlanBenchmark
         AddDoor(p, "W-DR-01", "D1", "W-WL-E09", 23, 20, 36);
         AddDoor(p, "W-DR-02", "D2", "W-WL-I01", 16, 14, 32);
         AddDoor(p, "W-DR-03", "D2", "W-WL-I02", 30, 14, 32);
+        return p;
+    }
+
+    private static FloorExtraction BuildTShapeOffices(SyntheticStyleVariant v, double e, double i)
+    {
+        var p = NewPlan("t-shape-offices", v, 48, 36);
+        // Top bar: 0..48 x 24..36; stem: 16..32 x 0..24
+        AddWall(p, "O-WL-E01", true, 0, 24, 16, 24, e);
+        AddWall(p, "O-WL-E02", true, 16, 24, 16, 0, e);
+        AddWall(p, "O-WL-E03", true, 16, 0, 32, 0, e);
+        AddWall(p, "O-WL-E04", true, 32, 0, 32, 24, e);
+        AddWall(p, "O-WL-E05", true, 32, 24, 48, 24, e);
+        AddWall(p, "O-WL-E06", true, 48, 24, 48, 36, e);
+        AddWall(p, "O-WL-E07", true, 48, 36, 0, 36, e);
+        AddWall(p, "O-WL-E08", true, 0, 36, 0, 24, e);
+        AddWall(p, "O-WL-I01", false, 16, 24, 16, 36, i);
+        AddWall(p, "O-WL-I02", false, 32, 24, 32, 36, i);
+
+        AddCol(p, "O-COL-01", 0, 24, e);
+        AddCol(p, "O-COL-02", 0, 36, e);
+        AddCol(p, "O-COL-03", 16, 36, e);
+        AddCol(p, "O-COL-04", 32, 36, e);
+        AddCol(p, "O-COL-05", 48, 36, e);
+        AddCol(p, "O-COL-06", 48, 24, e);
+        AddCol(p, "O-COL-07", 16, 24, e);
+        AddCol(p, "O-COL-08", 32, 24, e);
+        AddCol(p, "O-COL-09", 16, 0, e);
+        AddCol(p, "O-COL-10", 32, 0, e);
+        AddCol(p, "O-COL-11", 24, 12, Math.Max(18, e), Math.Max(18, e), withFooting: true);
+
+        AddBeam(p, "O-BM-01", 0, 24, 16, 24, "O-COL-01", "O-COL-07", e, 12);
+        AddBeam(p, "O-BM-02", 16, 36, 48, 36, "O-COL-03", "O-COL-05", e, 14);
+        AddSlab(p, "O-SLB-01", "ground", (16, 0), (32, 0), (32, 24), (48, 24), (48, 36), (0, 36), (0, 24), (16, 24));
+
+        AddWin(p, "O-WN-01", "WIN1", "O-WL-E01", 8, 24, 54);
+        AddWin(p, "O-WN-02", "WIN1", "O-WL-E02", 16, 12, 54);
+        AddWin(p, "O-WN-03", "WIN1", "O-WL-E04", 32, 12, 54);
+        AddWin(p, "O-WN-04", "WIN1", "O-WL-E05", 40, 24, 54);
+        AddWin(p, "O-WN-05", "WIN2", "O-WL-E06", 48, 30, 42);
+        AddWin(p, "O-WN-06", "WIN1", "O-WL-E07", 8, 36, 54);
+        AddWin(p, "O-WN-07", "WIN1", "O-WL-E07", 24, 36, 60);
+        AddWin(p, "O-WN-08", "WIN1", "O-WL-E07", 40, 36, 54);
+        AddDoor(p, "O-DR-01", "D1", "O-WL-E03", 24, 0, 36);
+        AddDoor(p, "O-DR-02", "D2", "O-WL-I01", 16, 30, 32);
+        AddDoor(p, "O-DR-03", "D2", "O-WL-I02", 32, 30, 32);
+        return p;
+    }
+
+    private static FloorExtraction BuildWarehouseWideBay(SyntheticStyleVariant v, double e, double i)
+    {
+        var p = NewPlan("warehouse-wide-bay", v, 100, 50);
+        AddRectEnvelope(p, "WH", 100, 50, e);
+        AddWall(p, "WH-WL-I01", false, 0, 12, 100, 12, i);
+
+        AddCol(p, "WH-COL-01", 0, 0, e);
+        AddCol(p, "WH-COL-02", 100, 0, e);
+        AddCol(p, "WH-COL-03", 100, 50, e);
+        AddCol(p, "WH-COL-04", 0, 50, e);
+        AddCol(p, "WH-COL-05", 0, 12, e);
+        AddCol(p, "WH-COL-06", 100, 12, e);
+        AddCol(p, "WH-COL-07", 25, 20, 20, 20);
+        AddCol(p, "WH-COL-08", 75, 20, 20, 20);
+        AddCol(p, "WH-COL-09", 25, 35, 20, 20);
+        AddCol(p, "WH-COL-10", 75, 35, 20, 20);
+
+        AddBeam(p, "WH-BM-01", 0, 0, 100, 0, "WH-COL-01", "WH-COL-02", e, 18);
+        AddBeam(p, "WH-BM-02", 0, 50, 100, 50, "WH-COL-04", "WH-COL-03", e, 18);
+        AddSlab(p, "WH-SLB-01", "ground", (0, 0), (100, 0), (100, 50), (0, 50));
+
+        AddWin(p, "WH-WN-01", "WIN1", "WH-WL-E01", 12, 0, 54);
+        AddWin(p, "WH-WN-02", "WIN1", "WH-WL-E01", 37, 0, 54);
+        AddWin(p, "WH-WN-03", "WIN1", "WH-WL-E01", 63, 0, 54);
+        AddWin(p, "WH-WN-04", "WIN1", "WH-WL-E01", 88, 0, 54);
+        AddWin(p, "WH-WN-05", "WIN1", "WH-WL-E03", 20, 50, 60);
+        AddWin(p, "WH-WN-06", "WIN1", "WH-WL-E03", 50, 50, 60);
+        AddWin(p, "WH-WN-07", "WIN1", "WH-WL-E03", 80, 50, 60);
+        AddDoor(p, "WH-DR-01", "D1", "WH-WL-E01", 50, 0, 36);
+        AddDoor(p, "WH-DR-02", "D2", "WH-WL-I01", 25, 12, 36);
+        AddDoor(p, "WH-DR-03", "D2", "WH-WL-I01", 75, 12, 36);
+        return p;
+    }
+
+    private static FloorExtraction BuildDenseColumnGridHall(SyntheticStyleVariant v, double e, double i)
+    {
+        var p = NewPlan("dense-column-grid-hall", v, 80, 65);
+        AddRectEnvelope(p, "D", 80, 65, e);
+        AddWall(p, "D-WL-I01", false, 0, 8, 80, 8, i);
+
+        AddCol(p, "D-COL-C01", 0, 0, e);
+        AddCol(p, "D-COL-C02", 80, 0, e);
+        AddCol(p, "D-COL-C03", 80, 65, e);
+        AddCol(p, "D-COL-C04", 0, 65, e);
+        AddCol(p, "D-COL-W01", 0, 8, e);
+        AddCol(p, "D-COL-W02", 80, 8, e);
+
+        // 16 x 13 = 208 isolated interior piers (structural hall grid)
+        int ci = 1;
+        for (int ix = 0; ix < 16; ix++)
+        {
+            double x = Math.Round(5.0 + ix * (70.0 / 15.0), 3);
+            for (int iy = 0; iy < 13; iy++)
+            {
+                double y = Math.Round(13.0 + iy * (47.0 / 12.0), 3);
+                AddCol(p, $"D-COL-P{ci++:D3}", x, y, 18, 18);
+            }
+        }
+
+        AddBeam(p, "D-BM-01", 0, 0, 80, 0, "D-COL-C01", "D-COL-C02", e, 16);
+        AddBeam(p, "D-BM-02", 0, 65, 80, 65, "D-COL-C04", "D-COL-C03", e, 16);
+        AddSlab(p, "D-SLB-01", "ground", (0, 0), (80, 0), (80, 65), (0, 65));
+
+        AddWin(p, "D-WN-01", "WIN1", "D-WL-E01", 20, 0, 54);
+        AddWin(p, "D-WN-02", "WIN1", "D-WL-E01", 40, 0, 54);
+        AddWin(p, "D-WN-03", "WIN1", "D-WL-E01", 60, 0, 54);
+        AddWin(p, "D-WN-04", "WIN1", "D-WL-E03", 20, 65, 54);
+        AddWin(p, "D-WN-05", "WIN1", "D-WL-E03", 40, 65, 54);
+        AddWin(p, "D-WN-06", "WIN1", "D-WL-E03", 60, 65, 54);
+        AddWin(p, "D-WN-07", "WIN2", "D-WL-E02", 80, 32, 48);
+        AddWin(p, "D-WN-08", "WIN2", "D-WL-E04", 0, 32, 48);
+        AddDoor(p, "D-DR-01", "D1", "D-WL-E01", 10, 0, 36);
+        AddDoor(p, "D-DR-02", "D2", "D-WL-E03", 10, 65, 36);
+        return p;
+    }
+
+    private static FloorExtraction BuildHShapeWingBuilding(SyntheticStyleVariant v, double e, double i)
+    {
+        var p = NewPlan("h-shape-wing-building", v, 60, 40);
+        // West wing 0..20 x 0..40, center link 20..40 x 12..28, east wing 40..60 x 0..40
+        AddWall(p, "H-WL-E01", true, 0, 0, 20, 0, e);
+        AddWall(p, "H-WL-E02", true, 20, 0, 20, 12, e);
+        AddWall(p, "H-WL-E03", true, 20, 12, 40, 12, e);
+        AddWall(p, "H-WL-E04", true, 40, 12, 40, 0, e);
+        AddWall(p, "H-WL-E05", true, 40, 0, 60, 0, e);
+        AddWall(p, "H-WL-E06", true, 60, 0, 60, 40, e);
+        AddWall(p, "H-WL-E07", true, 60, 40, 40, 40, e);
+        AddWall(p, "H-WL-E08", true, 40, 40, 40, 28, e);
+        AddWall(p, "H-WL-E09", true, 40, 28, 20, 28, e);
+        AddWall(p, "H-WL-E10", true, 20, 28, 20, 40, e);
+        AddWall(p, "H-WL-E11", true, 20, 40, 0, 40, e);
+        AddWall(p, "H-WL-E12", true, 0, 40, 0, 0, e);
+        AddWall(p, "H-WL-I01", false, 0, 10, 20, 10, i);
+        AddWall(p, "H-WL-I02", false, 40, 30, 60, 30, i);
+
+        AddCol(p, "H-COL-01", 0, 0, e);
+        AddCol(p, "H-COL-02", 20, 0, e);
+        AddCol(p, "H-COL-03", 20, 12, e);
+        AddCol(p, "H-COL-04", 40, 12, e);
+        AddCol(p, "H-COL-05", 40, 0, e);
+        AddCol(p, "H-COL-06", 60, 0, e);
+        AddCol(p, "H-COL-07", 60, 40, e);
+        AddCol(p, "H-COL-08", 40, 40, e);
+        AddCol(p, "H-COL-09", 40, 28, e);
+        AddCol(p, "H-COL-10", 20, 28, e);
+        AddCol(p, "H-COL-11", 20, 40, e);
+        AddCol(p, "H-COL-12", 0, 40, e);
+        AddCol(p, "H-COL-13", 0, 10, e);
+        AddCol(p, "H-COL-14", 20, 10, e);
+        AddCol(p, "H-COL-15", 40, 30, e);
+        AddCol(p, "H-COL-16", 60, 30, e);
+        AddCol(p, "H-COL-17", 30, 20, 20, 20);
+
+        AddBeam(p, "H-BM-01", 0, 10, 20, 10, "H-COL-13", "H-COL-14", e, 12);
+        AddBeam(p, "H-BM-02", 40, 30, 60, 30, "H-COL-15", "H-COL-16", e, 12);
+        AddSlab(p, "H-SLB-01", "ground", (0, 0), (20, 0), (20, 12), (40, 12), (40, 0), (60, 0), (60, 40), (40, 40), (40, 28), (20, 28), (20, 40), (0, 40));
+
+        AddWin(p, "H-WN-01", "WIN1", "H-WL-E01", 8, 0, 54);
+        AddWin(p, "H-WN-02", "WIN1", "H-WL-E03", 30, 12, 60);
+        AddWin(p, "H-WN-03", "WIN1", "H-WL-E05", 52, 0, 54);
+        AddWin(p, "H-WN-04", "WIN1", "H-WL-E06", 60, 20, 48);
+        AddWin(p, "H-WN-05", "WIN1", "H-WL-E07", 50, 40, 54);
+        AddWin(p, "H-WN-06", "WIN1", "H-WL-E09", 30, 28, 60);
+        AddWin(p, "H-WN-07", "WIN1", "H-WL-E11", 8, 40, 54);
+        AddWin(p, "H-WN-08", "WIN2", "H-WL-E12", 0, 20, 42);
+        AddDoor(p, "H-DR-01", "D1", "H-WL-E01", 14, 0, 36);
+        AddDoor(p, "H-DR-02", "D2", "H-WL-I01", 10, 10, 32);
+        AddDoor(p, "H-DR-03", "D2", "H-WL-I02", 50, 30, 32);
+        return p;
+    }
+
+    private static FloorExtraction BuildNarrowHighrise(SyntheticStyleVariant v, double e, double i)
+    {
+        var p = NewPlan("narrow-highrise", v, 24, 60);
+        AddRectEnvelope(p, "N", 24, 60, e);
+        AddWall(p, "N-WL-I01", false, 0, 15, 24, 15, i);
+        AddWall(p, "N-WL-I02", false, 0, 30, 24, 30, i);
+        AddWall(p, "N-WL-I03", false, 0, 45, 24, 45, i);
+
+        AddCol(p, "N-COL-01", 0, 0, e);
+        AddCol(p, "N-COL-02", 24, 0, e);
+        AddCol(p, "N-COL-03", 24, 60, e);
+        AddCol(p, "N-COL-04", 0, 60, e);
+        AddCol(p, "N-COL-05", 0, 15, e);
+        AddCol(p, "N-COL-06", 24, 15, e);
+        AddCol(p, "N-COL-07", 0, 30, e);
+        AddCol(p, "N-COL-08", 24, 30, e);
+        AddCol(p, "N-COL-09", 0, 45, e);
+        AddCol(p, "N-COL-10", 24, 45, e);
+
+        AddBeam(p, "N-BM-01", 0, 15, 24, 15, "N-COL-05", "N-COL-06", e, 12);
+        AddBeam(p, "N-BM-02", 0, 30, 24, 30, "N-COL-07", "N-COL-08", e, 12);
+        AddSlab(p, "N-SLB-01", "ground", (0, 0), (24, 0), (24, 60), (0, 60));
+
+        AddWin(p, "N-WN-01", "WIN1", "N-WL-E04", 0, 7.5, 48);
+        AddWin(p, "N-WN-02", "WIN1", "N-WL-E04", 0, 22.5, 48);
+        AddWin(p, "N-WN-03", "WIN1", "N-WL-E04", 0, 37.5, 48);
+        AddWin(p, "N-WN-04", "WIN1", "N-WL-E04", 0, 52.5, 48);
+        AddWin(p, "N-WN-05", "WIN2", "N-WL-E02", 24, 7.5, 42);
+        AddWin(p, "N-WN-06", "WIN2", "N-WL-E02", 24, 22.5, 42);
+        AddWin(p, "N-WN-07", "WIN2", "N-WL-E02", 24, 37.5, 42);
+        AddWin(p, "N-WN-08", "WIN2", "N-WL-E02", 24, 52.5, 42);
+        AddDoor(p, "N-DR-01", "D1", "N-WL-E01", 12, 0, 36);
+        AddDoor(p, "N-DR-02", "D2", "N-WL-I01", 12, 15, 32);
+        AddDoor(p, "N-DR-03", "D2", "N-WL-I02", 12, 30, 32);
+        AddDoor(p, "N-DR-04", "D2", "N-WL-I03", 12, 45, 32);
         return p;
     }
 
