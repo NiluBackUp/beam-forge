@@ -2338,6 +2338,28 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
                 if state.get("projectId"): payload["projectId"] = state["projectId"]
                 res = _backend_request(env, "POST", "/api/autorun/pdf-auto-detect", payload, timeout_sec=240)
                 def _done():
+                    # Domain routing results are not normal auto-detect runs: show their QA note and status.
+                    if res.get("paused"):
+                        lbl_ar_source.Text = "Auto-Detect paused: {0}".format(res.get("domain") or "unknown_unsupported")
+                        _log("Auto-Detect paused for domain review.")
+                        _log("Domain: " + str(res.get("domain") or "unknown_unsupported"))
+                        if res.get("message"): _log("Message: " + str(res.get("message")))
+                        if res.get("qaReport"): _log("QA: " + str(res.get("qaReport")))
+                        if res.get("revisionCloudNote"): _log("Revision cloud note: " + str(res.get("revisionCloudNote")))
+                        _update_gates()
+                        return
+                    if res.get("domain") == "civil_site" or res.get("pipelineAction") == "phase2_site_environment_only":
+                        phase = res.get("phaseStatus") or "deferred-phase-2"
+                        lbl_ar_source.Text = "Auto-Detect: civil site ({0})".format(phase)
+                        _log("Domain: civil_site")
+                        if res.get("qaReport"): _log("QA: " + str(res.get("qaReport")))
+                        if res.get("revisionCloudNote"): _log("Revision cloud note: " + str(res.get("revisionCloudNote")))
+                        env_count = res.get("environmentPlannedCount")
+                        if env_count is not None:
+                            _log("Environment planned={0} verified={1} new={2}".format(
+                                env_count, res.get("environmentVerifiedCount") or 0, res.get("environmentNewCount") or 0))
+                        _update_gates()
+                        return
                     reg = res.get("register") or {}; snap = res.get("run") or {}
                     state["projectId"] = res.get("projectId") or state.get("projectId")
                     state["autoRunId"] = (snap.get("job") or {}).get("runId")
