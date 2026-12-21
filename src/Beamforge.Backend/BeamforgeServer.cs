@@ -134,6 +134,22 @@ public static class BeamforgeServer
         return candidates.FirstOrDefault(Directory.Exists) ?? Path.Combine(AppContext.BaseDirectory, "wwwroot");
     }
 
+    private static IResult DomainRefusalResponse(ProjectDomainResult check, int pagesIndexed, bool domainReused) =>
+        Results.UnprocessableEntity(new
+        {
+            ok = false,
+            unsupportedDomain = check.Domain,
+            signalCount = check.SignalCount,
+            matchedSignals = check.MatchedSignals,
+            message = check.Message,
+            qaReport = check.QaReport,
+            revisionCloudNote = check.RevisionCloudNote,
+            plannedElements = 0,
+            fakeWallsColumnsFootings = 0,
+            pagesIndexed,
+            domainReused
+        });
+
     public static void MapApiEndpoints(WebApplication app)
     {
         var api = app.MapGroup("/api");
@@ -254,6 +270,14 @@ public static class BeamforgeServer
             var floors = ctx.Repo.ListFloors(projectId);
             var effectiveParams = ctx.Parameters.ResolveForProject(ctx.Repo, proj);
             return Results.Ok(new { project = proj, floors, effectiveParameters = effectiveParams });
+        });
+
+        api.MapGet("/projects/{projectId}/domain", (string projectId, BeamforgeAppContext ctx) =>
+        {
+            var stored = ctx.Repo.GetProjectDomain(projectId);
+            return stored is null
+                ? Results.NotFound(new { error = "No stored domain profile for this project." })
+                : Results.Ok(stored);
         });
 
         api.MapGet("/projects/{projectId}/floors", (string projectId, BeamforgeAppContext ctx) =>
@@ -1861,8 +1885,8 @@ public static class BeamforgeServer
                 .Where(x => !string.IsNullOrWhiteSpace(x))
                 .ToList() ?? [];
             var fileName = body?["fileName"]?.GetValue<string>();
-            var check = MarineDomainGuard.Inspect(lines, fileName);
-            return check.IsMarineDomain ? Results.UnprocessableEntity(check) : Results.Ok(check);
+            var check = ProjectDomainClassifier.Analyze(lines, fileName);
+            return check.HttpStatus == 422 ? Results.UnprocessableEntity(check) : Results.Ok(check);
         });
 
         api.MapPost("/autorun/pdf-auto-detect", async (HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
@@ -1881,6 +1905,14 @@ public static class BeamforgeServer
             var project = !string.IsNullOrWhiteSpace(projectId) ? ctx.Repo.GetProject(projectId) : null;
             project ??= ctx.Repo.ListProjects().FirstOrDefault() ?? ctx.Repo.CreateProject(Path.GetFileNameWithoutExtension(pdfPath), 2024);
 
+            // Reuse the stored per-project domain profile when present (set refreshDomain=true to re-classify).
+            bool refreshDomain = body?["refreshDomain"] is JsonValue rdv0 && rdv0.TryGetValue<bool>(out var refreshDomainFlag) && refreshDomainFlag;
+            var storedDomain = refreshDomain ? null : ctx.Repo.GetProjectDomain(project.Id);
+            if (storedDomain is not null && storedDomain.HttpStatus == 422)
+            {
+                return DomainRefusalResponse(storedDomain.ToResult(), pagesIndexed: 0, domainReused: true);
+            }
+
             var runId = $"ar_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid():N}"[..24];
             var learnedLabels = ctx.Learning.ListSelectorLabels(500)
                 .Where(l => string.Equals(Convert.ToString(l.GetValueOrDefault("field")), "sheet_role", StringComparison.OrdinalIgnoreCase))
@@ -1893,27 +1925,126 @@ public static class BeamforgeServer
                 batchOcrScriptPath: batchOcrScript, runOfflineOcr: true,
                 learnedRoleLookup: key => learnedLabels.TryGetValue(key, out var lr) ? lr : null);
 
-            // Domain Guard: fail cleanly on marine/vessel GA PDFs before creating any floors/walls/columns/footings
+            // Domain Guard: fail cleanly on marine/vessel GA PDFs before creating any floors/walls/columns/footings.
+            // The verdict is stored per projectId in SQLite once, before extraction, then reused on later runs.
             var ocrLinesForDomain = reg.Items
                 .SelectMany(i => new[] { i.FileName, i.ExtractedTextSnippet, i.SuggestedFloorName })
                 .Where(s => !string.IsNullOrWhiteSpace(s))
                 .Select(s => s!)
                 .ToList();
-            var domainCheck = MarineDomainGuard.Inspect(ocrLinesForDomain, Path.GetFileName(pdfPath));
-            if (domainCheck.IsMarineDomain)
+            ProjectDomainResult domainCheck;
+            bool domainReused = storedDomain is not null;
+            if (storedDomain is not null)
             {
-                return Results.UnprocessableEntity(new
+                domainCheck = storedDomain.ToResult();
+            }
+            else
+            {
+                domainCheck = ProjectDomainClassifier.Analyze(ocrLinesForDomain, Path.GetFileName(pdfPath));
+                ctx.Repo.SaveProjectDomain(project.Id, domainCheck);
+            }
+            if (domainCheck.HttpStatus == 422)
+            {
+                return DomainRefusalResponse(domainCheck, reg.Items.Count, domainReused);
+            }
+
+            // Civil site/civil domain: Phase 2 Site & Environment only. Never build walls, columns, or footings.
+            if (domainCheck.Domain == ProjectDomainClassifier.CivilSite)
+            {
+                var siteSetup = ctx.SixAgentStore.GetDocumentationSetup(project.Id);
+                bool phase2Flag = body?["phase2"] is JsonValue p2vSite && p2vSite.TryGetValue<bool>(out var p2Site) && p2Site;
+                bool phase2Unlocked = phase2Flag || ctx.Env.Phase2Enabled || siteSetup.Phase2Enabled;
+                if (phase2Unlocked && !siteSetup.Phase2Enabled)
                 {
-                    ok = false,
-                    unsupportedDomain = domainCheck.Domain,
-                    signalCount = domainCheck.SignalCount,
-                    matchedSignals = domainCheck.MatchedSignals,
-                    message = domainCheck.Message,
-                    qaReport = domainCheck.Message,
-                    revisionCloudNote = domainCheck.RevisionCloudNote,
+                    siteSetup.Phase2Enabled = true;
+                    siteSetup.UserConfirmed = true;
+                    siteSetup = ctx.SixAgentStore.SaveDocumentationSetup(project.Id, siteSetup);
+                }
+                var sitePlan = SiteEnvironmentSynthesizer.SynthesizeFromPdfEvidence(
+                    project.Id, ocrLinesForDomain, 0, 0, 40, 30,
+                    groundElevFt: 0.0, upperElevFt: 9.8425, roofElevFt: 19.685,
+                    trueNorthDeg: null, includeContextEntourage: true);
+                bool envBridgeOk = false;
+                string? envBridgeErr = phase2Unlocked ? null : "Site & Environment layer is Phase 2 only; unlock Phase 2 (phase2=true or /environment/run unlockPhase2) before running.";
+                JsonNode? envParsed = null;
+                if (phase2Unlocked)
+                {
+                    var sitePayload = new
+                    {
+                        projectId = project.Id,
+                        plannedCount = sitePlan.PlannedCount,
+                        propAnchorXFt = -24.0,
+                        propAnchorYFt = -24.0,
+                        topoPointsFt = sitePlan.TopoPointsFt.Select(p => new { xFt = p.XFt, yFt = p.YFt, zFt = p.ZFt }).ToList(),
+                        propertyBearings = sitePlan.PropertyBearings,
+                        elements = sitePlan.Elements,
+                        qaIssues = sitePlan.QaIssues,
+                    };
+                    var (eOk, eJson, eErr) = await ctx.Bridge.RunEnvironmentAsync(sitePayload, ct);
+                    envBridgeOk = eOk;
+                    envBridgeErr = eOk ? null : (eErr ?? "Environment run failed.");
+                    if (eOk)
+                    {
+                        try { envParsed = JsonNode.Parse(eJson); } catch { }
+                    }
+                }
+                return Results.Ok(new
+                {
+                    ok = true,
+                    projectId = project.Id,
+                    projectName = project.Name,
+                    domain = domainCheck.Domain,
+                    domainReused,
+                    pipelineAction = domainCheck.Settings.PipelineAction,
+                    structureBuilt = false,
                     plannedElements = 0,
                     fakeWallsColumnsFootings = 0,
-                    pagesIndexed = reg.Items.Count
+                    structurePlannedCount = 0,
+                    structureVerifiedCount = 0,
+                    floors = Array.Empty<object>(),
+                    phaseStatus = !phase2Unlocked ? "deferred-phase-2" : (envBridgeOk ? "phase-2-active" : "phase-2-site-environment-bridge-failed"),
+                    phase2Enabled = siteSetup.Phase2Enabled,
+                    detectedUnitSystem = reg.DetectedUnitSystem,
+                    register = reg,
+                    environmentPlannedCount = sitePlan.PlannedCount,
+                    environmentVerifiedCount = envParsed?["environmentVerifiedCount"]?.GetValue<int>() ?? 0,
+                    environmentNewCount = envParsed?["environmentNewCount"]?.GetValue<int>() ?? 0,
+                    environmentSkippedCount = envParsed?["environmentSkippedCount"]?.GetValue<int>() ?? 0,
+                    skippedWeakInputCount = sitePlan.SkippedWeakInputCount,
+                    plantingScheduleCount = sitePlan.PlantingSchedule.Count,
+                    propertyBearingCount = sitePlan.PropertyBearings.Count,
+                    summaryNotes = sitePlan.SummaryNotes,
+                    qaIssues = sitePlan.QaIssues,
+                    environmentBridgeOk = envBridgeOk,
+                    environmentBridgeError = envBridgeErr,
+                    qaReport = domainCheck.QaReport,
+                    revisionCloudNote = domainCheck.RevisionCloudNote
+                });
+            }
+
+            // Unknown / unsupported domain: pause for review with a QA note. Never guess scale/origin or build structure.
+            if (domainCheck.Domain == ProjectDomainClassifier.UnknownUnsupported)
+            {
+                return Results.Ok(new
+                {
+                    ok = false,
+                    paused = true,
+                    projectId = project.Id,
+                    projectName = project.Name,
+                    domain = domainCheck.Domain,
+                    domainReused,
+                    pipelineAction = domainCheck.Settings.PipelineAction,
+                    structureBuilt = false,
+                    plannedElements = 0,
+                    fakeWallsColumnsFootings = 0,
+                    structurePlannedCount = 0,
+                    structureVerifiedCount = 0,
+                    floors = Array.Empty<object>(),
+                    detectedUnitSystem = reg.DetectedUnitSystem,
+                    register = reg,
+                    message = domainCheck.Message,
+                    qaReport = domainCheck.QaReport,
+                    revisionCloudNote = domainCheck.RevisionCloudNote
                 });
             }
 
