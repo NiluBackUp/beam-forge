@@ -1,0 +1,236 @@
+{
+  "schemaVersion": "1.0.0",
+  "note": "Rules-only per-project domain classification matrix. ZERO coordinates, ZERO client/project data, ZERO raw private PDF text. Signal patterns and settings only.",
+  "classifier": "src/Beamforge.Core/Geometry/ProjectDomainClassifier.cs",
+  "marineGuard": "src/Beamforge.Core/Geometry/MarineDomainGuard.cs",
+  "thresholds": {
+    "domainSignals": 2,
+    "marineSignals": 3,
+    "emptyOcr": "unknown_unsupported"
+  },
+  "tieBreakOrder": [
+    "marine_vessel_ga",
+    "industrial_warehouse",
+    "building_commercial",
+    "building_residential",
+    "civil_site"
+  ],
+  "domains": [
+    {
+      "key": "building_residential",
+      "displayName": "Building — Residential",
+      "signalGroups": [
+        { "key": "LEVEL_OR_FLOOR", "pattern": "Level 1-3 | First/Second/Ground/Upper Floor" },
+        { "key": "BEDROOM", "pattern": "Bedroom | Bed Room | Master Bed | Ensuite" },
+        { "key": "KITCHEN", "pattern": "Kitchen" },
+        { "key": "BATH", "pattern": "Bath(room) | Living Room | Dining Room | Laundry" },
+        { "key": "FOUNDATION", "pattern": "Foundation | Footing" },
+        { "key": "HOUSE_TYPE", "pattern": "Residence | Dwelling | Villa | Townhouse | Apartment | Bungalow" }
+      ],
+      "pipelineAction": "build_phase1_then_phase2",
+      "httpStatus": 200,
+      "settings": {
+        "allowedToBuildStructure": true,
+        "footingsOnlyAtGround": true,
+        "minBayFt": 10.0,
+        "framingProfile": "residential_wood_or_rc_uniform",
+        "maxColumnsPerFloor": 120,
+        "batchTransactionSize": 100,
+        "allowCurtainWallPanels": false,
+        "allowFurnitureRules": true,
+        "detectStairVoids": true,
+        "isolatedPadFootings": false,
+        "requiresPhase2Unlock": false,
+        "requiresQaReview": false
+      },
+      "trainingArchetypes": [
+        "rect-3room", "l-shape-villa", "u-shape-courtyard", "corridor-apartment",
+        "garage-porch-house", "duplex-stepped-townhouse", "twin-wing-pavilion"
+      ],
+      "citations": [
+        "ACI 318-19 Table 9.3.1.1 (minimum beam depth l/16, l/18.5, l/21, l/8 cantilever)",
+        "ACI 318-19 Table 24.2.2 (floor live-load deflection limit l/360)"
+      ]
+    },
+    {
+      "key": "building_commercial",
+      "displayName": "Building — Commercial",
+      "signalGroups": [
+        { "key": "CORE", "pattern": "Core | Core Wall | Elevator | Podium" },
+        { "key": "LOBBY", "pattern": "Lobby | Lift Lobby | Reception" },
+        { "key": "CORRIDOR", "pattern": "Corridor" },
+        { "key": "MEP_SHAFT", "pattern": "MEP Shaft" },
+        { "key": "FIRE_EXIT", "pattern": "Fire Exit | Fire Stair" },
+        { "key": "CURTAIN_WALL", "pattern": "Curtain Wall | Store Front" },
+        { "key": "GRID_LABEL", "pattern": "Grid A..ZZ" },
+        { "key": "OFFICE", "pattern": "Office | Open Office | Meeting Room | Conference | Workstation" },
+        { "key": "PARKING", "pattern": "Parking" }
+      ],
+      "pipelineAction": "build_large_project_mode",
+      "httpStatus": 200,
+      "settings": {
+        "allowedToBuildStructure": true,
+        "footingsOnlyAtGround": true,
+        "minBayFt": 20.0,
+        "framingProfile": "commercial_rc_or_steel_frame",
+        "maxColumnsPerFloor": 400,
+        "batchTransactionSize": 250,
+        "allowCurtainWallPanels": true,
+        "allowFurnitureRules": true,
+        "detectStairVoids": true,
+        "isolatedPadFootings": false,
+        "requiresPhase2Unlock": false,
+        "requiresQaReview": false
+      },
+      "trainingArchetypes": [
+        "commercial-frame-grid", "t-shape-offices", "dense-column-grid-hall",
+        "h-shape-wing-building", "narrow-highrise"
+      ],
+      "citations": [
+        "Autodesk Revit 2024 API: ParameterFilterElement, RevisionCloud.Create, Toposolid",
+        "ACI 318-19 Table 9.3.1.1 / Table 24.2.2"
+      ]
+    },
+    {
+      "key": "industrial_warehouse",
+      "displayName": "Industrial — Warehouse / Portal Frame",
+      "signalGroups": [
+        { "key": "CLEAR_SPAN", "pattern": "Clear Span" },
+        { "key": "PORTAL_FRAME", "pattern": "Portal Frame | Steel Portal" },
+        { "key": "STEEL_TRUSS", "pattern": "Steel Truss" },
+        { "key": "LOADING_DOCK", "pattern": "Loading Dock" },
+        { "key": "GRADE_SLAB", "pattern": "Grade Slab" },
+        { "key": "WAREHOUSE", "pattern": "Warehouse | Distribution Center | Logistics" },
+        { "key": "INDUSTRIAL", "pattern": "Industrial | Factory | Manufacturing" },
+        { "key": "CRANE", "pattern": "Overhead Crane | Truck Apron | Wide Bay" },
+        { "key": "RACKING", "pattern": "Racking | Mezzanine" }
+      ],
+      "pipelineAction": "plan_and_validate_steel_profile",
+      "httpStatus": 200,
+      "settings": {
+        "allowedToBuildStructure": true,
+        "footingsOnlyAtGround": true,
+        "minBayFt": 25.0,
+        "framingProfile": "steel_portal_frame_clear_span",
+        "maxColumnsPerFloor": 300,
+        "batchTransactionSize": 150,
+        "allowCurtainWallPanels": false,
+        "allowFurnitureRules": false,
+        "detectStairVoids": false,
+        "isolatedPadFootings": true,
+        "requiresPhase2Unlock": false,
+        "requiresQaReview": false
+      },
+      "trainingArchetypes": ["warehouse-wide-bay"],
+      "citations": [
+        "ACI 318-19 Table 9.3.1.1 / Table 24.2.2 (RC assumptions only where concrete framing applies)",
+        "buildingSMART IFC schema (open licence) for steel framing exchange concepts"
+      ]
+    },
+    {
+      "key": "marine_vessel_ga",
+      "displayName": "Marine — Vessel General Arrangement (unsupported)",
+      "signalGroups": [
+        { "key": "MARINE_GUARD", "pattern": ">= 3 of: LOA, LBP, ABL, BHD/WTD, FR frame spacing, FZ1-FZ5, Tank Top/Inner Bottom, Main Deck, Inboard/Outboard Profile, NSMV" }
+      ],
+      "pipelineAction": "refuse_http_422",
+      "httpStatus": 422,
+      "fakeWallsColumnsFootings": 0,
+      "qaOutputs": ["QA report", "red revision cloud note"],
+      "settings": {
+        "allowedToBuildStructure": false,
+        "footingsOnlyAtGround": false,
+        "minBayFt": 0.0,
+        "framingProfile": "none",
+        "maxColumnsPerFloor": 0,
+        "batchTransactionSize": 0,
+        "allowCurtainWallPanels": false,
+        "allowFurnitureRules": false,
+        "detectStairVoids": false,
+        "isolatedPadFootings": false,
+        "requiresPhase2Unlock": false,
+        "requiresQaReview": true
+      },
+      "trainingArchetypes": [],
+      "citations": [
+        "docs/guides/marine-ga-domain-patterns.json (internal rules-only guide, zero coords)"
+      ]
+    },
+    {
+      "key": "civil_site",
+      "displayName": "Civil — Site / Topography (Phase 2 environment only)",
+      "signalGroups": [
+        { "key": "TOPOGRAPHY", "pattern": "Topograph*" },
+        { "key": "CONTOUR", "pattern": "Contour" },
+        { "key": "PROPERTY_LINE", "pattern": "Property Line" },
+        { "key": "BEARING", "pattern": "Bearing" },
+        { "key": "PLANTING_SCHEDULE", "pattern": "Planting Schedule | Tree Schedule | Paving Schedule" },
+        { "key": "DRAINAGE", "pattern": "Drainage | Storm Water" },
+        { "key": "SITE_PLAN", "pattern": "Site Plan" },
+        { "key": "GRADING", "pattern": "Grading | Existing Grade | Finished Grade" },
+        { "key": "SETBACK", "pattern": "Setback | Easement" },
+        { "key": "SURVEY", "pattern": "Topo Survey | Spot Level | Boundary Line" }
+      ],
+      "pipelineAction": "phase2_site_environment_only",
+      "httpStatus": 200,
+      "settings": {
+        "allowedToBuildStructure": false,
+        "footingsOnlyAtGround": false,
+        "minBayFt": 0.0,
+        "framingProfile": "none",
+        "maxColumnsPerFloor": 0,
+        "batchTransactionSize": 0,
+        "allowCurtainWallPanels": false,
+        "allowFurnitureRules": false,
+        "detectStairVoids": false,
+        "isolatedPadFootings": false,
+        "requiresPhase2Unlock": true,
+        "requiresQaReview": true
+      },
+      "trainingArchetypes": [],
+      "citations": [
+        "Autodesk Revit 2024 API: Toposolid replaces TopographySurface; BasePoint read-only"
+      ]
+    },
+    {
+      "key": "unknown_unsupported",
+      "displayName": "Unknown / Unsupported (needs review)",
+      "signalGroups": [
+        { "key": "EMPTY_OR_AMBIGUOUS", "pattern": "0 OCR characters, or fewer than 2 domain signals matched" }
+      ],
+      "pipelineAction": "pause_for_review",
+      "httpStatus": 200,
+      "settings": {
+        "allowedToBuildStructure": false,
+        "footingsOnlyAtGround": false,
+        "minBayFt": 0.0,
+        "framingProfile": "none",
+        "maxColumnsPerFloor": 0,
+        "batchTransactionSize": 0,
+        "allowCurtainWallPanels": false,
+        "allowFurnitureRules": false,
+        "detectStairVoids": false,
+        "isolatedPadFootings": false,
+        "requiresPhase2Unlock": true,
+        "requiresQaReview": true
+      },
+      "trainingArchetypes": [],
+      "citations": []
+    }
+  ],
+  "researchCitations": [
+    {
+      "title": "Text-to-Layout: structured schemas and deterministic wall-seeking furniture placement (arXiv:2509.00543)",
+      "licence": "CC BY 4.0",
+      "use": "Deterministic layout rules and metrics only; never LLM-generated Revit code."
+    },
+    {
+      "title": "Autodesk Revit 2024 API documentation",
+      "use": "Toposolid, RevisionCloud.Create (unissued revision), ParameterFilterElement, BasePoint."
+    },
+    {
+      "title": "ACI 318-19",
+      "use": "Beam minimum depth (Table 9.3.1.1) and floor live-load deflection (Table 24.2.2) as documented assumptions."
+    }
+  ]
+}

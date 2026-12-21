@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Beamforge.Core.Geometry;
 using Beamforge.Core.Models;
 
 namespace Beamforge.Core.Storage;
@@ -40,6 +41,85 @@ public sealed class BeamforgeRepository(SqliteDb db)
             "UPDATE projects SET parameters_json = @json, updated_at = datetime('now') WHERE id = @id;",
             ("json", parametersJson),
             ("id", projectId));
+    }
+
+    // --- Migration 0007: Per-project domain classification profile ---
+
+    public void SaveProjectDomain(string projectId, ProjectDomainResult result)
+    {
+        db.ExecuteNonQuery(
+            """
+            INSERT INTO project_domains
+                (project_id, domain, display_name, http_status, is_supported_building_domain, is_marine_domain,
+                 signal_count, matched_signals_json, message, qa_report, revision_cloud_note, settings_json, classified_at, updated_at)
+            VALUES
+                (@pid, @domain, @display, @status, @supported, @marine,
+                 @signals, @matched, @msg, @qa, @cloud, @settings, datetime('now'), datetime('now'))
+            ON CONFLICT(project_id) DO UPDATE SET
+                domain = excluded.domain,
+                display_name = excluded.display_name,
+                http_status = excluded.http_status,
+                is_supported_building_domain = excluded.is_supported_building_domain,
+                is_marine_domain = excluded.is_marine_domain,
+                signal_count = excluded.signal_count,
+                matched_signals_json = excluded.matched_signals_json,
+                message = excluded.message,
+                qa_report = excluded.qa_report,
+                revision_cloud_note = excluded.revision_cloud_note,
+                settings_json = excluded.settings_json,
+                classified_at = excluded.classified_at,
+                updated_at = datetime('now');
+            """,
+            ("pid", projectId),
+            ("domain", result.Domain),
+            ("display", result.DisplayName),
+            ("status", result.HttpStatus),
+            ("supported", result.IsSupportedBuildingDomain ? 1 : 0),
+            ("marine", result.IsMarineDomain ? 1 : 0),
+            ("signals", result.SignalCount),
+            ("matched", JsonSerializer.Serialize(result.MatchedSignals ?? [], JsonDefaults.Options)),
+            ("msg", result.Message),
+            ("qa", result.QaReport),
+            ("cloud", result.RevisionCloudNote),
+            ("settings", JsonSerializer.Serialize(result.Settings, JsonDefaults.Options)));
+    }
+
+    public ProjectDomainRecord? GetProjectDomain(string projectId)
+    {
+        var rows = db.Query("SELECT * FROM project_domains WHERE project_id = @pid;", ("pid", projectId));
+        if (rows.Count == 0) return null;
+        var r = rows[0];
+        var domain = Convert.ToString(r["domain"]) ?? ProjectDomainClassifier.UnknownUnsupported;
+        List<string> signals;
+        try
+        {
+            signals = JsonSerializer.Deserialize<List<string>>(Convert.ToString(r["matched_signals_json"]) ?? "[]", JsonDefaults.Options) ?? [];
+        }
+        catch { signals = []; }
+        DomainSettings settings;
+        try
+        {
+            settings = JsonSerializer.Deserialize<DomainSettings>(Convert.ToString(r["settings_json"]) ?? "{}", JsonDefaults.Options)
+                ?? ProjectDomainClassifier.GetSettings(domain);
+        }
+        catch { settings = ProjectDomainClassifier.GetSettings(domain); }
+        return new ProjectDomainRecord
+        {
+            ProjectId = Convert.ToString(r["project_id"]) ?? "",
+            Domain = domain,
+            DisplayName = Convert.ToString(r["display_name"]) ?? "",
+            HttpStatus = Convert.ToInt32(r["http_status"]),
+            IsSupportedBuildingDomain = Convert.ToInt32(r["is_supported_building_domain"]) != 0,
+            IsMarineDomain = Convert.ToInt32(r["is_marine_domain"]) != 0,
+            SignalCount = Convert.ToInt32(r["signal_count"]),
+            MatchedSignals = signals,
+            Message = Convert.ToString(r["message"]) ?? "",
+            QaReport = Convert.ToString(r["qa_report"]) ?? "",
+            RevisionCloudNote = Convert.ToString(r["revision_cloud_note"]) ?? "",
+            Settings = settings,
+            ClassifiedAt = Convert.ToString(r["classified_at"]) ?? "",
+            UpdatedAt = Convert.ToString(r["updated_at"]) ?? ""
+        };
     }
 
     public FloorRecord CreateFloor(string projectId, string name, double levelElevationFt, double floorHeightFt = 10.0, double? ceilingHeightFt = 9.0, int sortOrder = 0)
