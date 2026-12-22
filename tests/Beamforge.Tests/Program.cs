@@ -1602,9 +1602,10 @@ static async Task TestStructureV2AndResumeCacheAsync(string root)
     var dynJson = DynamoGraphGenerator.GenerateFloorGraphJson(job);
     Assert(job.Elements[0].BfCode == "W1" && job.Elements[1].BfCode == "W1B", "Second distinct exterior thickness must allocate W1B, never share W1");
     Assert(job.Elements[2].BfCode == "W2" && job.Elements[3].BfCode == "C1" && job.Elements[4].BfCode == "WIN1", "Structure codes must map W2, C1, WIN1");
-    Assert(job.TransactionOrder[0] == "detail_lines" && job.TransactionOrder[1] == "exterior_shell" && job.TransactionOrder[2] == "verify_gate",
-        "Dynamo transaction order must start detail_lines -> exterior_shell -> verify_gate");
-    Assert(dynJson.Contains("detail_lines") && dynJson.Contains("verify_gate") && !dynJson.Contains("\\u0022"), "Generated .dyn must include grouped order without \\u0022 escapes");
+    Assert(job.TransactionOrder[0] == "foundation" && job.TransactionOrder[1] == "columns" && job.TransactionOrder[2] == "beams" && job.TransactionOrder[3] == "walls",
+        "Dynamo transaction order must match builder.py group keys: foundation -> columns -> beams -> walls");
+    Assert(job.TransactionOrder.Contains("openings") && job.TransactionOrder.Contains("stairs"), "Dynamo transaction order must include openings and stairs");
+    Assert(dynJson.Contains("foundation") && dynJson.Contains("columns") && dynJson.Contains("walls") && !dynJson.Contains("\\u0022"), "Generated .dyn must include grouped order without \\u0022 escapes");
 
     // 3. Prove VerifyModelAsync runs BEFORE extraction AND resume reuses cached Pass 1 + invalidates on hash mismatch
     var tmp = Path.Combine(Path.GetTempPath(), $"bf_c4_{Guid.NewGuid():N}");
@@ -1906,7 +1907,7 @@ static int RunSyntheticBenchmarkCli(bool multiProject = false)
 
 static int RunTrainCorpusCli(string root)
 {
-    var (examples, projCount) = LocalDecisionTrainer.BuildMultiProjectCorpus(root, proceduralProjectCount: 60, seed: 2026);
+    var (examples, projCount) = LocalDecisionTrainer.BuildMultiProjectCorpus(root, proceduralProjectCount: 160, seed: 2026);
     var jsonlPath = Path.Combine(root, "model-training", "exports", "multi-project-decisions.jsonl");
     var modelPath = Path.Combine(root, "model-training", "weights", "local-decision-model.json");
     LocalDecisionTrainer.ExportCorpusJsonl(examples, jsonlPath);
