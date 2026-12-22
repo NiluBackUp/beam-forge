@@ -105,6 +105,13 @@ public sealed class ProviderUsageTracker
     private readonly string _filePath;
     private readonly object _lock = new();
     private Dictionary<string, ProviderUsageEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ThrottleState> _throttle = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed class ThrottleState
+    {
+        public int InFlight;
+        public List<DateTimeOffset> Starts { get; } = [];
+    }
 
     public ProviderUsageTracker(string dataDir)
     {
@@ -121,6 +128,55 @@ public sealed class ProviderUsageTracker
         if (dailyLimit <= 0) return false;
         if (dailyLimit == int.MaxValue) return true;
         return GetUsedToday(provider) < dailyLimit;
+    }
+
+    /// <summary>
+    /// Atomically reserves one request slot for a provider: enforces the daily UTC budget
+    /// (counting in-flight calls so parallel teams cannot overshoot) and a rolling 60-second
+    /// request-per-minute cap. Call <see cref="Record"/> after the call completes.
+    /// </summary>
+    public bool TryReserve(string provider, int dailyLimit, int perMinuteLimit, out string reason)
+    {
+        reason = "";
+        lock (_lock)
+        {
+            var today = TodayUtc();
+            if (!_entries.TryGetValue(provider, out var e) || e.DateUtc != today)
+            {
+                e = new ProviderUsageEntry { Provider = provider, DateUtc = today };
+                _entries[provider] = e;
+            }
+            if (!_throttle.TryGetValue(provider, out var st))
+            {
+                st = new ThrottleState();
+                _throttle[provider] = st;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var cutoff = now.AddSeconds(-60);
+            st.Starts.RemoveAll(t => t < cutoff);
+
+            if (dailyLimit <= 0)
+            {
+                reason = "Daily budget is 0 (provider disabled).";
+                return false;
+            }
+            if (dailyLimit != int.MaxValue && e.Requests + st.InFlight >= dailyLimit)
+            {
+                reason = $"Daily budget reached ({dailyLimit}/day).";
+                return false;
+            }
+            if (perMinuteLimit > 0 && perMinuteLimit != int.MaxValue && st.Starts.Count >= perMinuteLimit)
+            {
+                var waitSec = Math.Max(1, (int)Math.Ceiling((st.Starts[0].AddSeconds(60) - now).TotalSeconds));
+                reason = $"Rate limit reached ({perMinuteLimit}/min); retry in {waitSec}s.";
+                return false;
+            }
+
+            st.Starts.Add(now);
+            st.InFlight++;
+            return true;
+        }
     }
 
     public int GetUsedToday(string provider)
@@ -151,6 +207,8 @@ public sealed class ProviderUsageTracker
                 e = new ProviderUsageEntry { Provider = provider, DateUtc = today };
                 _entries[provider] = e;
             }
+            if (_throttle.TryGetValue(provider, out var st) && st.InFlight > 0)
+                st.InFlight--;
             e.Requests++;
             if (ok) e.Successes++;
             else e.Errors++;
@@ -214,7 +272,7 @@ public sealed class OpenRouterCataloguePicker
     private readonly IReadOnlyList<string> _fallbacks;
     private string? _cachedModel;
     private DateTimeOffset _expiresUtc = DateTimeOffset.MinValue;
-    private readonly Dictionary<string, DateTimeOffset> _failedCooldown = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _failedCooldown = new(StringComparer.OrdinalIgnoreCase);
 
     public OpenRouterCataloguePicker(EnvConfig env, HttpClient? httpClient = null)
     {
@@ -381,6 +439,7 @@ public sealed class AiOrchestratorTeam
     private readonly ClassifyFn? _customClassifier;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _semaphores = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _sessionDisabled = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _cooldownUntil = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _cacheDir;
     private readonly OpenRouterCataloguePicker _openRouterPicker;
 
@@ -888,19 +947,31 @@ public sealed class AiOrchestratorTeam
                 continue;
             }
 
-            var caps = ProviderCapabilityRegistry.Get(candidate, _env);
-            if (!_usage.HasBudget(candidate, caps.ApproxDailyRequests))
+            if (_cooldownUntil.TryGetValue(candidate, out var cooldownUntil) && DateTimeOffset.UtcNow < cooldownUntil)
             {
+                var remainSec = Math.Max(1, (int)Math.Ceiling((cooldownUntil - DateTimeOffset.UtcNow).TotalSeconds));
                 lock (slotEvents)
-                    slotEvents.Add(new(DateTimeOffset.UtcNow, primaryName, candidate, "skipped-budget",
-                        $"Daily budget reached ({caps.ApproxDailyRequests}/day).", 0));
-                if (!subs.TryDequeue(out var nextAfterBudget)) return null;
-                candidate = nextAfterBudget;
+                    slotEvents.Add(new(DateTimeOffset.UtcNow, primaryName, candidate, "skipped-cooldown",
+                        $"Cooling down after HTTP 429 for {remainSec}s.", 0));
+                if (!subs.TryDequeue(out var nextAfterCooldown)) return null;
+                candidate = nextAfterCooldown;
                 continue;
             }
 
+            var caps = ProviderCapabilityRegistry.Get(candidate, _env);
             var sem = _semaphores.GetOrAdd(candidate, _ => new SemaphoreSlim(Math.Max(1, caps.MaxConcurrent)));
             await sem.WaitAsync(ct);
+            if (!_usage.TryReserve(candidate, caps.ApproxDailyRequests, _env.GetPerMinuteRate(candidate), out var reserveReason))
+            {
+                sem.Release();
+                var status = reserveReason.Contains("budget", StringComparison.OrdinalIgnoreCase)
+                    ? "skipped-budget" : "skipped-throttle";
+                lock (slotEvents)
+                    slotEvents.Add(new(DateTimeOffset.UtcNow, primaryName, candidate, status, reserveReason, 0));
+                if (!subs.TryDequeue(out var nextAfterReserve)) return null;
+                candidate = nextAfterReserve;
+                continue;
+            }
             var sw = System.Diagnostics.Stopwatch.StartNew();
             int? callDeadlineSec = candidate.Equals(primaryName, StringComparison.OrdinalIgnoreCase)
                 ? deadlineOverrideSec
@@ -947,6 +1018,8 @@ public sealed class AiOrchestratorTeam
                                       msg.Contains("not configured", StringComparison.OrdinalIgnoreCase);
                 bool isTimeout = msg.Contains("timeout", StringComparison.OrdinalIgnoreCase) || msg.Contains("canceled", StringComparison.OrdinalIgnoreCase);
                 _usage.Record(candidate, ok: false, sw.ElapsedMilliseconds, is429, isSchemaVoid, isTimeout, msg, isSessionFatal);
+                if (is429)
+                    _cooldownUntil[candidate] = DateTimeOffset.UtcNow.AddSeconds(_env.Get429CooldownSeconds);
                 if (isSessionFatal)
                     _sessionDisabled[candidate] = HttpGeminiClient.Truncate(msg, 180);
 

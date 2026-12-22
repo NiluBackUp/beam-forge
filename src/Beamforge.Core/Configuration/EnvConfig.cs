@@ -214,6 +214,26 @@ public sealed class EnvConfig
         _ => 20
     };
 
+    /// <summary>Per-provider rolling 60-second request cap. 0 means unlimited.</summary>
+    public int GetPerMinuteRate(string providerName)
+    {
+        var name = (providerName ?? "").Trim().ToLowerInvariant();
+        int fallback = name switch
+        {
+            "gemini" => 10,
+            "zai" => 10,
+            "groq" => 10,
+            "openrouter" => 20,
+            "cloudflare" => 30,
+            "sambanova" => 20,
+            "ollama" or "lmstudio" => 0,
+            _ => 10
+        };
+        return Math.Max(0, GetInt("AI_RPM_" + name.ToUpperInvariant(), fallback));
+    }
+
+    public int Get429CooldownSeconds => Math.Clamp(GetInt("AI_429_COOLDOWN_SECONDS", 60), 5, 600);
+
     public int GetMaxConcurrent(string providerName) => (providerName ?? "").Trim().ToLowerInvariant() switch
     {
         "gemini" => GeminiMaxConcurrent,
