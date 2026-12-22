@@ -120,8 +120,17 @@ public static class LocalDecisionTrainer
         ["column_has_footing"] = ["widthIn", "areaSqIn", "isExteriorPerimeter", "connectedWallCount", "connectedBeamCount", "isUpperFloor"],
         ["opening_clashes_column"] = ["widthFt", "nearestColDistFt", "clearanceFt", "hostWallLengthFt", "isDoor"],
         ["keep_slab"] = ["areaSqFt", "isOutdoorKind", "hasAccessDoor", "thicknessIn"],
-        ["needs_overhead_beam"] = ["spanFt", "connectsTwoColumns", "isPerimeter", "wallThicknessIn"]
+        ["needs_overhead_beam"] = ["spanFt", "connectsTwoColumns", "isPerimeter", "wallThicknessIn"],
+        // Constructability / clash corpus (synthetic Beamforge projects only; no external dataset rows).
+        ["window_sill_valid"] = ["sillIn", "heightIn", "lintelIn", "floorHeightFt", "isExterior"],
+        ["opening_host_wall_valid"] = ["hostExists", "hostWallLengthFt", "openingWidthFt", "edgeClearanceFt", "openingHeightFt"],
+        ["opening_fits_host_wall"] = ["openingWidthFt", "openingHeightFt", "sillFt", "hostWallHeightFt", "hostWallLengthFt"],
+        ["mep_clearance_ok"] = ["ductWidthFt", "ductHeightFt", "clearanceToColumnFt", "clearanceToBeamFt", "clearanceToWallFt"]
     };
+
+    public const double MinWindowSillIn = 36.0;
+    public const double MinOpeningEdgeClearanceFt = 0.25;
+    public const double MinMepClearanceFt = 0.5;
 
     public static double Sigmoid(double z)
     {
@@ -299,6 +308,113 @@ public static class LocalDecisionTrainer
             [2.0 + rng.NextDouble() * 3.0, 0.0, 0.0, 4.5 + rng.NextDouble() * 3.0],
             0, source + ":neg", domain));
 
+        // 6. Constructability / clash corpus: window sill, host wall, opening fit, MEP clearance.
+        // All labels are computed from explicit Beamforge rules on Beamforge-owned synthetic geometry.
+        foreach (var op in plan.Openings)
+        {
+            bool hostExists = wallsById.TryGetValue(op.HostWallBfId, out var hostWall);
+            double hostLen = hostWall is null ? 0.0 : Dist(hostWall.StartFt, hostWall.EndFt);
+            double hostHeightFt = hostWall?.HeightFt ?? 10.0;
+            double wFt = op.WidthIn / 12.0;
+            double hFt = op.HeightIn / 12.0;
+            double sillFt = op.SillIn / 12.0;
+            double edgeClearanceFt = -1.0;
+            if (hostWall is not null)
+            {
+                double vx = hostWall.EndFt.X - hostWall.StartFt.X, vy = hostWall.EndFt.Y - hostWall.StartFt.Y;
+                double l2 = vx * vx + vy * vy;
+                double t = l2 < 1e-9 ? 0.0 : Math.Clamp(((op.CenterFt.X - hostWall.StartFt.X) * vx + (op.CenterFt.Y - hostWall.StartFt.Y) * vy) / l2, 0.0, 1.0);
+                double along = t * hostLen;
+                edgeClearanceFt = Math.Min(along, hostLen - along) - wFt * 0.5;
+            }
+            bool isExterior = hostWall is not null && string.Equals(hostWall.Kind, "external", StringComparison.OrdinalIgnoreCase);
+
+            if (string.Equals(op.Kind, "window", StringComparison.OrdinalIgnoreCase))
+            {
+                bool sillValid = op.SillIn >= MinWindowSillIn &&
+                                 op.SillIn + op.HeightIn <= op.LintelIn + 0.5 &&
+                                 op.LintelIn <= hostHeightFt * 12.0 + 0.5;
+                list.Add(new DecisionTrainingExample(
+                    "window_sill_valid", projId, op.BfId,
+                    [op.SillIn, op.HeightIn, op.LintelIn, hostHeightFt, isExterior ? 1.0 : 0.0],
+                    sillValid ? 1 : 0, source + ":constructability", domain));
+            }
+
+            bool hostValid = hostExists && wFt > 0 && edgeClearanceFt >= MinOpeningEdgeClearanceFt;
+            list.Add(new DecisionTrainingExample(
+                "opening_host_wall_valid", projId, op.BfId,
+                [hostExists ? 1.0 : 0.0, hostLen, wFt, edgeClearanceFt, hFt],
+                hostValid ? 1 : 0, source + ":constructability", domain));
+
+            bool fits = hostExists && wFt > 0 && hFt > 0 && sillFt >= 0 &&
+                        wFt <= hostLen + 0.01 && sillFt + hFt <= hostHeightFt + 0.01;
+            list.Add(new DecisionTrainingExample(
+                "opening_fits_host_wall", projId, op.BfId,
+                [wFt, hFt, sillFt, hostHeightFt, hostLen],
+                fits ? 1 : 0, source + ":constructability", domain));
+        }
+
+        // Paired constructability negatives so every project teaches the rule boundary.
+        double lowSill = 10.0 + rng.NextDouble() * 20.0;
+        list.Add(new DecisionTrainingExample(
+            "window_sill_valid", projId, $"{projId}-NEG-LOWSILL",
+            [lowSill, 48.0, lowSill + 48.0, 10.0, 1.0],
+            0, source + ":constructability", domain));
+        double badLintel = 70.0 + rng.NextDouble() * 15.0;
+        list.Add(new DecisionTrainingExample(
+            "window_sill_valid", projId, $"{projId}-NEG-HEAD",
+            [48.0, 48.0, badLintel, 10.0, 1.0],
+            0, source + ":constructability", domain));
+        list.Add(new DecisionTrainingExample(
+            "opening_host_wall_valid", projId, $"{projId}-NEG-ORPHAN",
+            [0.0, 12.0, 3.0, -1.0, 4.0],
+            0, source + ":constructability", domain));
+        list.Add(new DecisionTrainingExample(
+            "opening_host_wall_valid", projId, $"{projId}-NEG-EDGE",
+            [1.0, 10.0 + rng.NextDouble() * 4.0, 4.0, 0.05 + rng.NextDouble() * 0.1, 4.0],
+            0, source + ":constructability", domain));
+        list.Add(new DecisionTrainingExample(
+            "opening_fits_host_wall", projId, $"{projId}-NEG-WIDE",
+            [14.0 + rng.NextDouble() * 4.0, 4.0, 4.0, 10.0, 12.0],
+            0, source + ":constructability", domain));
+        list.Add(new DecisionTrainingExample(
+            "opening_fits_host_wall", projId, $"{projId}-NEG-TALL",
+            [3.0, 6.5 + rng.NextDouble() * 1.5, 4.0, 8.0 + rng.NextDouble() * 1.0, 12.0],
+            0, source + ":constructability", domain));
+
+        // MEP clearance corpus. Real plans in this repo carry no MEP runs (the MEP agent never invents
+        // elements), so these are rule-generated constructability examples under the same projectId.
+        for (int k = 0; k < 4; k++)
+        {
+            double ductW = Math.Round(0.8 + rng.NextDouble() * 1.8, 2);
+            double ductH = Math.Round(0.6 + rng.NextDouble() * 1.4, 2);
+            bool valid = k < 2;
+            double colClear, beamClear, wallClear;
+            if (valid)
+            {
+                colClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 2.5, 2);
+                beamClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 2.0, 2);
+                wallClear = Math.Round(MinMepClearanceFt + 0.1 + rng.NextDouble() * 1.5, 2);
+            }
+            else if (k == 2)
+            {
+                colClear = Math.Round(-0.4 + rng.NextDouble() * 0.75, 2); // -0.40..0.35 ft column clash
+                beamClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.5, 2);
+                wallClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.0, 2);
+            }
+            else
+            {
+                colClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.5, 2);
+                beamClear = Math.Round(-0.2 + rng.NextDouble() * 0.65, 2); // -0.20..0.45 ft beam clash
+                wallClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.0, 2);
+            }
+            bool mepOk = colClear >= MinMepClearanceFt && beamClear >= MinMepClearanceFt && wallClear >= MinMepClearanceFt;
+            list.Add(new DecisionTrainingExample(
+                "mep_clearance_ok", projId, $"{projId}-MEP-{k + 1}",
+                [ductW, ductH, colClear, beamClear, wallClear],
+                mepOk ? 1 : 0, source + ":mep-clearance", domain));
+        }
+
         return list;
     }
 
@@ -347,13 +463,13 @@ public static class LocalDecisionTrainer
             : new Dictionary<string, TrainedBinaryTaskModel>(StringComparer.OrdinalIgnoreCase);
 
         return new LocalDecisionModelArtifact(
-            "1.1.0",
+            "1.2.0",
             DateTimeOffset.UtcNow.ToString("o"),
             allProjects.Count,
             examples.Count,
             allProjects.Count - valProjCount,
             valProjCount,
-            "100% Beamforge-owned synthetic procedural projects + read-only repo fixtures, split strictly by projectId and isolated per domain. Zero NC datasets.",
+            "100% Beamforge-owned synthetic procedural projects + read-only repo fixtures, split strictly by projectId and isolated per domain. Constructability/MEP examples are rule-generated under the same projectId. Zero external dataset rows: CubiCasa5K (CC BY-NC 4.0) and ResPlan (CC BY 4.0 data / MIT code) were licence-audited only, no code or data copied; unlicensed repos are reference only.",
             legacyTasks,
             domains);
     }

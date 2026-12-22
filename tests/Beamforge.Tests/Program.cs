@@ -2134,7 +2134,9 @@ static Task TestMultiProjectTrainingAndEvalAsync(string root)
     Assert(examples.Count >= 1200, $"Expected >=1200 multi-project training examples, got {examples.Count}");
 
     var artifact = LocalDecisionTrainer.TrainAndEvaluate(examples);
-    Assert(artifact.Tasks.Count == 5, $"Expected 5 trained binary decision tasks, got {artifact.Tasks.Count}");
+    Assert(artifact.Tasks.Count == 9, $"Expected 9 trained binary decision tasks (5 core + 4 constructability), got {artifact.Tasks.Count}");
+    foreach (var requiredTask in new[] { "window_sill_valid", "opening_host_wall_valid", "opening_fits_host_wall", "mep_clearance_ok" })
+        Assert(artifact.Tasks.ContainsKey(requiredTask), $"Missing constructability task '{requiredTask}'");
     foreach (var (task, m) in artifact.Tasks)
     {
         Assert(m.ValidationMetrics.Count >= 8, $"Task '{task}' validation set too small: {m.ValidationMetrics.Count}");
@@ -2165,6 +2167,27 @@ static Task TestMultiProjectTrainingAndEvalAsync(string root)
         var (l2Ftg, l2Conf, _) = loaded.Predict("column_has_footing", [15.0, 225.0, 1.0, 2.0, 2.0, 1.0], domain: resDomain);
         Assert(l1Ftg == "yes" && l1Conf >= 0.85, $"Expected L1 column footing=yes, got {l1Ftg} ({l1Conf:0.00})");
         Assert(l2Ftg == "no" && l2Conf >= 0.85, $"Expected L2 column footing=no, got {l2Ftg} ({l2Conf:0.00})");
+
+        // Constructability/corpus checks: window sill, host wall, opening fit, MEP clearance.
+        var (sillOk, sillOkConf, _) = loaded.Predict("window_sill_valid", [48.0, 48.0, 96.0, 10.0, 1.0], domain: resDomain);
+        var (sillLow, sillLowConf, _) = loaded.Predict("window_sill_valid", [18.0, 48.0, 66.0, 10.0, 1.0], domain: resDomain);
+        Assert(sillOk == "yes" && sillOkConf >= 0.75, $"Expected valid window sill=yes, got {sillOk} ({sillOkConf:0.00})");
+        Assert(sillLow == "no" && sillLowConf >= 0.70, $"Expected low window sill=no, got {sillLow} ({sillLowConf:0.00})");
+
+        var (hostOk, hostOkConf, _) = loaded.Predict("opening_host_wall_valid", [1.0, 20.0, 3.0, 8.5, 4.0], domain: resDomain);
+        var (hostBad, hostBadConf, _) = loaded.Predict("opening_host_wall_valid", [0.0, 12.0, 3.0, -1.0, 4.0], domain: resDomain);
+        Assert(hostOk == "yes" && hostOkConf >= 0.75, $"Expected valid host wall=yes, got {hostOk} ({hostOkConf:0.00})");
+        Assert(hostBad == "no" && hostBadConf >= 0.75, $"Expected missing host wall=no, got {hostBad} ({hostBadConf:0.00})");
+
+        var (fitOk, fitOkConf, _) = loaded.Predict("opening_fits_host_wall", [3.0, 4.0, 4.0, 10.0, 12.0], domain: resDomain);
+        var (fitBad, fitBadConf, _) = loaded.Predict("opening_fits_host_wall", [3.0, 7.0, 4.0, 8.0, 12.0], domain: resDomain);
+        Assert(fitOk == "yes" && fitOkConf >= 0.75, $"Expected opening fit=yes, got {fitOk} ({fitOkConf:0.00})");
+        Assert(fitBad == "no" && fitBadConf >= 0.75, $"Expected opening too tall=no, got {fitBad} ({fitBadConf:0.00})");
+
+        var (mepOk, mepOkConf, _) = loaded.Predict("mep_clearance_ok", [1.5, 1.0, 1.5, 2.0, 1.0], domain: resDomain);
+        var (mepClash, mepClashConf, _) = loaded.Predict("mep_clearance_ok", [1.5, 1.0, -0.25, 2.0, 1.0], domain: resDomain);
+        Assert(mepOk == "yes" && mepOkConf >= 0.75, $"Expected MEP clearance=yes, got {mepOk} ({mepOkConf:0.00})");
+        Assert(mepClash == "no" && mepClashConf >= 0.75, $"Expected MEP column clash=no, got {mepClash} ({mepClashConf:0.00})");
     }
     finally
     {

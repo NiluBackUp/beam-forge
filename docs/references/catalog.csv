@@ -1,22 +1,24 @@
 name,url,type,licence,commercial_safe,beamforge_use,priority
-CubiCasa5K,https://github.com/CubiCasa/CubiCasa5k,dataset,CC BY-NC-SA 4.0,no,wall/opening segmentation benchmark,1
+CubiCasa5K,https://github.com/CubiCasa/CubiCasa5k,dataset,CC BY-NC 4.0 (audited 2026-12-23; LICENSE text),no,reference only; no data or code copied,1
 FloorPlanCAD,https://floorplancad.github.io/,dataset,CC BY-NC 4.0 annotations,no,symbol spotting door/window classes,1
 ArchCAD-400K,https://arxiv.org/html/2503.22346v1,dataset,CC BY-NC 4.0 gated,no,structural categories columns beams,1
 CVC-FP,https://dag.cvc.uab.es/dataset/cvc-fp-database-for-structural-floor-plan-analysis/,dataset,CC BY-NC 4.0,no,style robustness test,2
 RPLAN,http://staff.ustc.edu.cn/~fuxm/projects/DeepLayout/index.html,dataset,request only,no,layout reasoning,3
-ResPlan,https://ar5iv.labs.arxiv.org/html/2508.14006,dataset,check repo,check,vector-graph room connectivity,2
+ResPlan,https://github.com/m-agour/ResPlan,dataset,Data CC BY 4.0 / Code MIT (audited 2026-12-23),yes with attribution,reference only (synthetic data kept); no rows copied,2
 Swiss Dwellings,https://doi.org/10.5281/zenodo.7788422,dataset,CC BY 4.0,yes,geometry pretraining,1
 MSD Modified Swiss Dwellings,https://arxiv.org/abs/2407.10121,dataset,CC BY-SA 4.0,share-alike,load-bearing walls columns,1
 Construction drawing catalogue,https://github.com/AimadLakSD/construction-drawing-datasets,catalogue,see repo,links only,109 sources licences traps,1
-OpenBIM-FloorPlan-AI,https://github.com/Chunling1/OpenBIM-FloorPlan-AI,project,MIT,yes,segmentation mask to IFC annotation loop,1
-BimDown,https://github.com/JouleDown/BimDown,project,MIT,yes,agent-editable BIM format normalized JSON,1
-HarnessBIM,https://github.com/ReverseZoom2151/harnessbim,project,Apache-2.0,yes,text to IFC verification reward,2
-archlux,https://github.com/joeylukoji/archlux,project,Apache-2.0,yes,floor plan repair rules,2
-pyRevit,https://github.com/pyrevitlabs/pyRevit,project,GPL-3.0,yes with GPL duties,Revit shell extension patterns,1
-DynamoRevit,https://github.com/DynamoDS/DynamoRevit,project,Apache,yes,dyn generation reference,2
-RevitSdkSamples,https://github.com/jeremytammik/RevitSdkSamples,project,check repo,check,Revit API create patterns,1
+OpenBIM-FloorPlan-AI,https://github.com/Chunling1/OpenBIM-FloorPlan-AI,project,MIT (commit 9ce84a3b7a4c),yes,rules only; segmentation mask to IFC annotation loop,1
+BimDown,https://github.com/JouleDown/BimDown,project,MIT (commit bffa5e1dda6e),yes,rules only; agent-editable BIM format normalized JSON,1
+HarnessBIM,https://github.com/ReverseZoom2151/harnessbim,project,Apache-2.0 (commit 3035021938cb),yes,rules only; text to IFC verification reward,2
+archlux,https://github.com/joeylukoji/archlux,project,Apache-2.0 (commit 9583051e8b07),yes,rules only; floor plan repair rules,2
+pyRevit,https://github.com/pyrevitlabs/pyRevit,project,GPL-3.0 (commit 58abfc96ad9b),separate component GPL duties only,separate installed shell; no Beamforge source copy,1
+DynamoRevit,https://github.com/DynamoDS/DynamoRevit,project,Apache-2.0 (commit f42290102d6f),yes,API pattern reference only,2
+RevitSdkSamples,https://github.com/jeremytammik/RevitSdkSamples,project,MIT (commit 4ca6a3d6f0ae),yes,API rules only; no code copied,1
 Awesome-AECO,https://github.com/awesome-aeco/Awesome-AECO,catalogue,check repo,links only,AECO discovery index,2
-Open BIM Suite,https://github.com/OpenAEC-Foundation/open-bim-suite,project,LGPL-3.0,yes with LGPL duties,IFC viewing export MCP,3
+floorplan2ifc,https://github.com/pj1840/floorplan2ifc,project,no licence (audited 2026-12-23),no,reference only; no code or data copied,3
+floorplan2bim,https://github.com/jjjzhu-5847/floorplan2bim,project,no licence (audited 2026-12-23),no,reference only; no code or data copied,3
+Open BIM Suite,https://github.com/OpenAEC-Foundation/open-bim-suite,project,LGPL-3.0 (commit 35a98d296e67),LGPL duties if linked,reference only; no copy or link,3
 ZoidbergAI.Addin,https://github.com/EverseDevelopment/ZoidbergAI.Addin,project,MIT,yes,in-Revit prompt shell pattern only,3
 Gemini Flash free tier,https://ai.google.dev/gemini-api/docs,model,free tier terms,conditional,default semantic classifier,1
 Groq free tier,https://console.groq.com,model,free tier terms,conditional,second opinion Qwen vision,1

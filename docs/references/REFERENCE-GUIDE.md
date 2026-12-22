@@ -1,10 +1,12 @@
 # Beamforge Reference Guide: Models, Drawings, Datasets, Similar Projects
 
-Built 2026-12-20 for Ikio / Beamforge. Free-only rule: no paid APIs, no paid datasets.
-Licence rule: most labelled floor-plan datasets are NON-COMMERCIAL (CC BY-NC).
-Use them for research, benchmarking and local training only. Never ship their data,
-never train a commercial model on them without legal review, never redistribute.
-Beamforge's own approved extractions are the only training data it fully owns.
+Built 2026-12-20 for Ikio / Beamforge. Updated 2026-12-23 after the source licence audit
+(`licence-audit-2026-12-23.md`, `licence-audit.csv`). Free-only rule: no paid APIs, no paid datasets.
+Licence rule: MIT/Apache-2.0/BSD/CC BY 4.0 sources may be used with attribution;
+GPL/AGPL/LGPL, non-commercial, research-only and unlicensed sources are reference only.
+Never copy code or data from reference-only sources. Never train on CC BY-NC data.
+Beamforge keeps 100% synthetic Beamforge-owned projects and read-only repo fixtures
+for decision-model training; no external dataset rows are downloaded, held, or cached.
 
 ## How Beamforge should use references (locked architecture)
 
@@ -25,7 +27,7 @@ Beamforge's own approved extractions are the only training data it fully owns.
 | ArchCAD-400K | 413,062 chunks / 5,538 drawings | 27 categories incl columns, beams, doors, windows, axis lines | CC BY-NC 4.0, gated HF | Largest CAD set. Structural categories match Beamforge codes. |
 | CVC-FP | 123 scanned plans | SVG polygons walls/rooms/windows/doors + relations | CC BY-NC 4.0 | Small, 4 drawing styles. Good style-robustness test. |
 | RPLAN | ~80,000 plans | Room layouts, raster+vector | On request, no redistribution | Layout reasoning only. Do not ship derived data. |
-| ResPlan | 17,000 plans | Vector-graph walls/doors/windows/balconies, room connectivity | Check paper/repo | Vector format extrudes to 3D. Room graph training. |
+| ResPlan | 17,000 plans | Vector-graph walls/doors/windows/balconies, room connectivity | Data CC BY 4.0, code MIT (audited 2026-12-23) | Commercial-safe with attribution, but not used; Beamforge keeps synthetic-only training data. No rows copied. |
 | Swiss Dwellings | 45,000 apartments | Geometry + sun/view/noise per room | CC BY 4.0 | Commercial-safe. Layout/geometry pretraining. |
 | MSD (Modified Swiss Dwellings) | subset | Load-bearing walls + columns annotated | CC BY-SA 4.0 | Column/wall structural labels. Directly relevant. |
 | AECV-Bench | 131 drawings | Counts + OCR/QA answers, no positions | None stated | VLM counting benchmark only. |

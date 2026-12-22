@@ -797,6 +797,31 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
 - **Test status for the build-order fix:** full loop in repo build returned 62 passed, 1 failed; the only failure is test 07 (installer refuses while Revit is open), which is the expected guard. The changed Dynamo order test passed.
 - **Open gap (honest):** the build-order code fix is in the repo and tested in the repo build; the installed backend DLL still has the old order because the repair install was not rerun after the fix (Revit 2024 is open with the live model). Run `scripts/train-and-verify-loop.ps1 -Repair` after closing Revit to apply it to `/api/floors/{id}/build`.
 
+## 66. Licence Audit, Constructability Corpus & No-Regression Benchmark (2026-12-23)
+- **Licence audit first (GitHub API, licence endpoint, latest commit hash, 2026-12-23):**
+  - Written to `docs/references/licence-audit-2026-12-23.md` and `docs/references/licence-audit.csv`; raw API evidence in `verify-domain-20261222/licence_audit_json/`.
+  - CubiCasa5K: LICENSE text is CC BY-NC 4.0 (GitHub API "Other"), commit `c34440266665` -> reference only, no data/code/training.
+  - ResPlan: LICENSE splits Data CC BY 4.0 and Code MIT, commit `e2b78fe069ae` -> commercial-safe with attribution, but not used; synthetic-only data kept, no rows copied.
+  - MIT/Apache-2.0 checked: OpenBIM-FloorPlan-AI `9ce84a3b7a4c`, BimDown `bffa5e1dda6e`, harnessbim `3035021938cb`, archlux `9583051e8b07`, DynamoRevit `f42290102d6f`, RevitSdkSamples `4ca6a3d6f0ae`, ZoidbergAI.Addin `275148bf4a1e` -> rules/reference only; no code copied.
+  - GPL/LGPL: pyRevit GPL-3.0 `58abfc96ad9b` (separate installed shell, no Beamforge source copy), open-bim-suite LGPL-3.0 `35a98d296e67` (reference only).
+  - No licence (all rights reserved by default): floorplan2ifc `71592528e7be`, floorplan2bim `34302b54032c`; catalogue-index repo construction-drawing-datasets `7a334510590b` has "Other"/unclear -> reference only.
+  - Dataset rows excluded from training: CubiCasa5K, FloorPlanCAD, ArchCAD-400K, CVC-FP (non-commercial), RPLAN (request only), Swiss Dwellings / MSD (not fetched; not used).
+- **Constructability corpus added (synthetic Beamforge projects only, same projectId + domain, training-not-cache):**
+  1. `window_sill_valid` — features sillIn, heightIn, lintelIn, floorHeightFt, isExterior; rule sill >= 36 in, sill+height <= lintel+0.5, lintel <= wall height.
+  2. `opening_host_wall_valid` — hostExists, hostWallLengthFt, openingWidthFt, edgeClearanceFt, openingHeightFt; rule host exists and edge clearance >= 0.25 ft.
+  3. `opening_fits_host_wall` — openingWidthFt, openingHeightFt, sillFt, hostWallHeightFt, hostWallLengthFt; rule opening fits wall length and height.
+  4. `mep_clearance_ok` — ductWidthFt, ductHeightFt, clearances to column/beam/wall; rule all clearances >= 0.5 ft. MEP runs are rule-generated because repo plans have no MEP input and the MEP agent never invents elements.
+  - Added paired negative examples per project for each rule boundary; model schema bumped to 1.2.0.
+- **Before/after benchmark:**
+  - Corpus: 163 projects (130 train / 33 val, same projectId split and 3 domain buckets), examples `12104 -> 17610` (+5506), tasks `5 -> 9`.
+  - Core 5 tasks validation accuracy unchanged at `1.000` (only tiny Brier shifts: column_has_footing 0.0010->0.0011, opening_clashes_column 0.0084->0.0087).
+  - New tasks validation accuracy: window_sill_valid `1.000`, opening_host_wall_valid `1.000` (commercial 0.980), opening_fits_host_wall `1.000`, mep_clearance_ok `0.972` (commercial 0.958). Overall `1.000 / 1.000 / 1.000 / 0.972`.
+  - Synthetic geometry benchmark before and after: `52/52` passed, `0` failed. CV proof still passes.
+  - House live rebuild after training changes: Ground Floor `58/62`, `disconnected=0`, `newElements=0`; Level 2 `64/73`, `disconnected=0`, `newElements=0` (evidence `house_after_gf_20261223.json`, `house_after_l2_20261223.json`).
+  - Full tests: `62 passed, 1 failed`; only Test 07 installer guard failed because Revit 2024 is open (expected). Previous build-order test now passes.
+- **Docs updated:** `docs/references/licence-audit-2026-12-23.md`, `docs/references/licence-audit.csv`, `docs/references/catalog.csv` (ResPlan, no-licence repos, commit hashes), `docs/references/REFERENCE-GUIDE.md`, `model-training/README.md` (removed NC dataset download suggestions; explicit licence rule).
+- **Commit:** local commit made; **no push** (held for human review of screenshots and logs).
+
 
 
 

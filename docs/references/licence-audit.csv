@@ -1,0 +1,22 @@
+source,url,type,licence,spdx_or_status,commercial_use,commit_hash,beamforge_use,training_data_used
+CubiCasa/CubiCasa5k,https://github.com/CubiCasa/CubiCasa5k,dataset+code,CC BY-NC 4.0,NOASSERTION (LICENSE text: CC BY-NC 4.0),no,c34440266665,reference only,no
+m-agour/ResPlan,https://github.com/m-agour/ResPlan,dataset+code,Data CC BY 4.0 / Code MIT,NOASSERTION (LICENSE split),yes with attribution,e2b78fe069ae,reference only (synthetic kept),no
+Chunling1/OpenBIM-FloorPlan-AI,https://github.com/Chunling1/OpenBIM-FloorPlan-AI,code,MIT,MIT,yes with notice,9ce84a3b7a4c,rules only,no
+JouleDown/BimDown,https://github.com/JouleDown/BimDown,code,MIT,MIT,yes with notice,bffa5e1dda6e,rules only,no
+pj1840/floorplan2ifc,https://github.com/pj1840/floorplan2ifc,code,none,NONE (licence API 404),no,71592528e7be,reference only,no
+jjjzhu-5847/floorplan2bim,https://github.com/jjjzhu-5847/floorplan2bim,code,none,NONE (licence API 404),no,34302b54032c,reference only,no
+ReverseZoom2151/harnessbim,https://github.com/ReverseZoom2151/harnessbim,code,Apache-2.0,Apache-2.0,yes with notice,3035021938cb,rules only,no
+joeylukoji/archlux,https://github.com/joeylukoji/archlux,code,Apache-2.0,Apache-2.0,yes with notice,9583051e8b07,rules only,no
+DynamoDS/DynamoRevit,https://github.com/DynamoDS/DynamoRevit,code,Apache-2.0,Apache-2.0,yes with notice,f42290102d6f,reference only,no
+pyrevitlabs/pyRevit,https://github.com/pyrevitlabs/pyRevit,code,GPL-3.0,GPL-3.0,separate component GPL duties,58abfc96ad9b,separate installed shell; no Beamforge copy,no
+OpenAEC-Foundation/open-bim-suite,https://github.com/OpenAEC-Foundation/open-bim-suite,code,LGPL-3.0,NOASSERTION (LICENSE: LGPL-3.0),LGPL duties if linked,35a98d296e67,reference only,no
+EverseDevelopment/ZoidbergAI.Addin,https://github.com/EverseDevelopment/ZoidbergAI.Addin,code,MIT,MIT,yes with notice,275148bf4a1e,reference only,no
+jeremytammik/RevitSdkSamples,https://github.com/jeremytammik/RevitSdkSamples,code,MIT,MIT,yes with notice,4ca6a3d6f0ae,API rules only,no
+AimadLakSD/construction-drawing-datasets,https://github.com/AimadLakSD/construction-drawing-datasets,catalogue,no SPDX,NOASSERTION (Other),unclear,7a334510590b,catalogue/index only,no
+FloorPlanCAD,https://floorplancad.github.io/,dataset,CC BY-NC 4.0,non-commercial,no,n/a not fetched,reference only,no
+ArchCAD-400K,https://arxiv.org/html/2503.22346v1,dataset,CC BY-NC 4.0,non-commercial gated,no,n/a not fetched,reference only,no
+CVC-FP,https://dag.cvc.uab.es/dataset/cvc-fp-database-for-structural-floor-plan-analysis/,dataset,CC BY-NC 4.0,non-commercial,no,n/a not fetched,reference only,no
+RPLAN,http://staff.ustc.edu.cn/~fuxm/projects/DeepLayout/index.html,dataset,request only,no redistribution,no,n/a not fetched,reference only,no
+Swiss Dwellings,https://doi.org/10.5281/zenodo.7788422,dataset,CC BY 4.0,CC BY 4.0,yes with attribution,n/a not fetched,not used,no
+MSD Modified Swiss Dwellings,https://arxiv.org/abs/2407.10121,dataset,CC BY-SA 4.0,share-alike,share-alike,n/a not fetched,not used,no
+Beamforge synthetic corpus,local generator,dataset,Beamforge-owned,MIT project licence,yes,source base c25e6addc85650aa654ccc4978fd4bf53979c40a,training data,yes
