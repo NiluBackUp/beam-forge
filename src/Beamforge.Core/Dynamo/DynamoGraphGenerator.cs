@@ -29,17 +29,23 @@ public static class DynamoGraphGenerator
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    // Must match builder.py GROUP_CATEGORY_MAP keys exactly; stale shell-only names
+    // (exterior_shell/interior_partitions/detail_lines/verify_gate) were ignored by the
+    // bridge builder and silently skipped all columns and walls.
     public static readonly string[] LockedStructureTransactionOrder =
     [
-        "detail_lines",
-        "exterior_shell",
-        "verify_gate",
-        "interior_partitions",
-        "beams",
-        "slabs",
         "foundation",
+        "columns",
+        "beams",
+        "walls",
+        "slabs",
+        "openings",
         "stairs",
-        "openings"
+        "roofs",
+        "railings",
+        "ceilings",
+        "rooms",
+        "furniture"
     ];
 
     public static BridgeJob AssignDistinctWallTypeCodes(BridgeJob job)
