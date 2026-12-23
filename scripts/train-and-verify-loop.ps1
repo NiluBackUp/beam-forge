@@ -72,27 +72,30 @@ try {
         & (Join-Path $Root "scripts\build-release.ps1")
         if ($LASTEXITCODE -ne 0) { throw "build-release.ps1 failed with exit code $LASTEXITCODE" }
 
-        Write-Host "[Repair 2/4] Stopping old Beamforge.Backend & running silent repair..."
-        Get-Process -Name "Beamforge.Backend" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 600
+        Write-Host "[Repair 2/4] Stopping old Beamforge processes & running silent repair..."
+        Get-Process -Name "Beamforge.Backend","Beamforge" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 800
 
         $setupExe = Join-Path $Root "dist\beamforge-win-x64\BeamforgeSetup.exe"
         $proc = Start-Process -FilePath $setupExe -ArgumentList "--repair","--silent" -Wait -PassThru -NoNewWindow
         if ($proc.ExitCode -ne 0) { throw "BeamforgeSetup.exe --repair --silent failed with exit code $($proc.ExitCode)" }
 
-        Write-Host "[Repair 3/4] Verifying SHA-256 parity..."
+        Write-Host "[Repair 3/4] Verifying SHA-256 & timestamp parity across DLLs and pyRevit extension..."
         $inst = Join-Path $env:LOCALAPPDATA "Programs\Beamforge"
         $pairs = @(
-            @("revit\Beamforge.extension\lib\beamforge\builder.py", "revit\Beamforge.extension\lib\beamforge\builder.py"),
-            @("revit\Beamforge.extension\lib\beamforge\panel_ui.py", "revit\Beamforge.extension\lib\beamforge\panel_ui.py"),
-            @("revit\Beamforge.extension\lib\beamforge\vg_sync.py", "revit\Beamforge.extension\lib\beamforge\vg_sync.py"),
-            @("revit\Beamforge.extension\lib\beamforge\external_event.py", "revit\Beamforge.extension\lib\beamforge\external_event.py"),
-            @("revit\Beamforge.extension\startup.py", "revit\Beamforge.extension\startup.py"),
+            @("dist\beamforge-win-x64\app\Beamforge.Core.dll", "Beamforge.Core.dll"),
+            @("dist\beamforge-win-x64\app\Beamforge.Backend.dll", "Beamforge.Backend.dll"),
+            @("dist\beamforge-win-x64\app\Beamforge.dll", "Beamforge.dll"),
             @("docs\guides\guide.md", "docs\guides\guide.md"),
             @("config\phase-rules.json", "config\phase-rules.json"),
-            @("dist\beamforge-win-x64\app\Beamforge.Core.dll", "Beamforge.Core.dll"),
-            @("dist\beamforge-win-x64\app\Beamforge.Backend.dll", "Beamforge.Backend.dll")
+            @("config\public-apis.json", "config\public-apis.json")
         )
+        # Include every .py file in revit\Beamforge.extension so no new module (e.g. wizard_ui.py) is ever skipped.
+        $extRoot = Join-Path $Root "revit\Beamforge.extension"
+        Get-ChildItem -Path $extRoot -Recurse -Filter "*.py" -File | ForEach-Object {
+            $rel = $_.FullName.Substring($Root.Length + 1)
+            $pairs += ,@($rel, $rel)
+        }
         $allOk = $true
         foreach ($pair in $pairs) {
             $src = Join-Path $Root $pair[0]
@@ -100,15 +103,19 @@ try {
             if ((Test-Path $src) -and (Test-Path $dst)) {
                 $h1 = (Get-FileHash $src -Algorithm SHA256).Hash.Substring(0, 12)
                 $h2 = (Get-FileHash $dst -Algorithm SHA256).Hash.Substring(0, 12)
-                $ok = ($h1 -eq $h2)
+                $t1 = (Get-Item $src).LastWriteTimeUtc
+                $t2 = (Get-Item $dst).LastWriteTimeUtc
+                $hashOk = ($h1 -eq $h2)
+                $timeOk = ($t2.AddSeconds(2) -ge $t1)
+                $ok = ($hashOk -and $timeOk)
                 if (-not $ok) { $allOk = $false }
-                Write-Host ("PARITY {0} ok={1} hash={2}" -f $pair[1], $ok, $h2)
+                Write-Host ("PARITY {0} ok={1} hash={2} srcUtc={3} dstUtc={4}" -f $pair[1], $ok, $h2, $t1.ToString("yyyy-MM-ddTHH:mm:ssZ"), $t2.ToString("yyyy-MM-ddTHH:mm:ssZ"))
             } else {
                 $allOk = $false
-                Write-Host ("PARITY {0} MISSING" -f $pair[1])
+                Write-Host ("PARITY {0} MISSING (srcExists={1} dstExists={2})" -f $pair[1], (Test-Path $src), (Test-Path $dst))
             }
         }
-        if (-not $allOk) { throw "SHA-256 parity check failed after repair install." }
+        if (-not $allOk) { throw "SHA-256 / timestamp parity check failed after repair install." }
         Write-Host "ALL_PARITY_OK=True"
 
         Write-Host "[Repair 4/4] Starting Beamforge.Backend.exe & checking health..."

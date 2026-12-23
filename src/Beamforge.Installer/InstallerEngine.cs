@@ -116,27 +116,36 @@ public sealed class InstallerEngine
         var extTarget = Path.Combine(opts.InstallDir, "revit", "Beamforge.extension");
         CopyDirectoryIfPresent(Path.Combine(opts.SourceRoot, "revit", "Beamforge.extension"), extTarget);
 
-        // Copy compiled executables from packaged app root or dev build output
+        // Copy compiled executables from packaged app root or dev build output.
+        // Never overwrite Release binaries with stale Debug binaries!
+        string? resolvedBackendBin = null;
+        string? resolvedDesktopBin = null;
         if (File.Exists(Path.Combine(opts.SourceRoot, "Beamforge.exe")))
         {
             CopyDirectoryIfPresent(opts.SourceRoot, opts.InstallDir);
+            resolvedBackendBin = opts.SourceRoot;
+            resolvedDesktopBin = opts.SourceRoot;
         }
         else
         {
-            foreach (var projSub in new[]
-            {
-                Path.Combine("src", "Beamforge.Backend", "bin", "Release", "net8.0"),
-                Path.Combine("src", "Beamforge.Backend", "bin", "Debug", "net8.0"),
-                Path.Combine("src", "Beamforge.Desktop", "bin", "Release", "net8.0-windows"),
-                Path.Combine("src", "Beamforge.Desktop", "bin", "Debug", "net8.0-windows")
-            })
-            {
-                var srcBin = Path.Combine(opts.SourceRoot, projSub);
-                if (Directory.Exists(srcBin))
-                {
-                    CopyDirectoryIfPresent(srcBin, opts.InstallDir);
-                }
-            }
+            var backendRel = Path.Combine(opts.SourceRoot, "src", "Beamforge.Backend", "bin", "Release", "net8.0");
+            var backendDbg = Path.Combine(opts.SourceRoot, "src", "Beamforge.Backend", "bin", "Debug", "net8.0");
+            resolvedBackendBin = Directory.Exists(backendRel) ? backendRel : (Directory.Exists(backendDbg) ? backendDbg : null);
+            if (resolvedBackendBin is not null)
+                CopyDirectoryIfPresent(resolvedBackendBin, opts.InstallDir);
+
+            var desktopRel = Path.Combine(opts.SourceRoot, "src", "Beamforge.Desktop", "bin", "Release", "net8.0-windows");
+            var desktopDbg = Path.Combine(opts.SourceRoot, "src", "Beamforge.Desktop", "bin", "Debug", "net8.0-windows");
+            resolvedDesktopBin = Directory.Exists(desktopRel) ? desktopRel : (Directory.Exists(desktopDbg) ? desktopDbg : null);
+            if (resolvedDesktopBin is not null)
+                CopyDirectoryIfPresent(resolvedDesktopBin, opts.InstallDir);
+        }
+
+        // Verify installed DLLs and pyRevit extension match source SHA-256 & byte length (fail loudly on stale/partial copy).
+        var verifyFailures = VerifyInstalledPayloadMatchesSource(opts.SourceRoot, opts.InstallDir, resolvedBackendBin, resolvedDesktopBin, log);
+        if (verifyFailures.Count > 0)
+        {
+            return new InstallResult(false, "Install/repair payload verification failed: " + string.Join("; ", verifyFailures));
         }
 
         // 2. Write .env from .env.example (keep existing user secrets if already present!)
@@ -391,6 +400,84 @@ public sealed class InstallerEngine
 
     private static string FormatIniList(List<string> items) =>
         "[" + string.Join(", ", items.Select(i => $"\"{i}\"")) + "]";
+
+    private static List<string> VerifyInstalledPayloadMatchesSource(
+        string sourceRoot,
+        string installDir,
+        string? backendBinDir,
+        string? desktopBinDir,
+        Action<string> log)
+    {
+        var failures = new List<string>();
+        var criticalBins = new List<(string Label, string SrcDir, string FileName)>();
+        if (!string.IsNullOrWhiteSpace(backendBinDir))
+        {
+            criticalBins.Add(("Backend", backendBinDir, "Beamforge.Core.dll"));
+            criticalBins.Add(("Backend", backendBinDir, "Beamforge.Backend.dll"));
+        }
+        if (!string.IsNullOrWhiteSpace(desktopBinDir))
+        {
+            criticalBins.Add(("Desktop", desktopBinDir, "Beamforge.dll"));
+        }
+
+        foreach (var (label, srcDir, fileName) in criticalBins)
+        {
+            var src = Path.Combine(srcDir, fileName);
+            var dst = Path.Combine(installDir, fileName);
+            if (!File.Exists(src)) continue;
+            if (!File.Exists(dst))
+            {
+                failures.Add($"{fileName} missing in {installDir}");
+                continue;
+            }
+            var srcHash = ComputeFileSha256Short(src);
+            var dstHash = ComputeFileSha256Short(dst);
+            var srcTime = File.GetLastWriteTimeUtc(src);
+            var dstTime = File.GetLastWriteTimeUtc(dst);
+            if (!string.Equals(srcHash, dstHash, StringComparison.OrdinalIgnoreCase))
+            {
+                failures.Add($"{fileName} SHA-256 mismatch ({label} src={srcHash} {srcTime:O} vs inst={dstHash} {dstTime:O})");
+            }
+            else if (dstTime + TimeSpan.FromSeconds(2) < srcTime)
+            {
+                failures.Add($"{fileName} installed timestamp {dstTime:O} is older than source {srcTime:O}");
+            }
+            else
+            {
+                log($"Verified {fileName} sha256={dstHash} utc={dstTime:yyyy-MM-ddTHH:mm:ssZ}");
+            }
+        }
+
+        var extSrc = Path.Combine(sourceRoot, "revit", "Beamforge.extension");
+        var extDst = Path.Combine(installDir, "revit", "Beamforge.extension");
+        if (Directory.Exists(extSrc))
+        {
+            foreach (var srcFile in Directory.GetFiles(extSrc, "*.py", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(extSrc, srcFile);
+                var dstFile = Path.Combine(extDst, rel);
+                if (!File.Exists(dstFile))
+                {
+                    failures.Add($"extension file missing: {rel}");
+                    continue;
+                }
+                var sh = ComputeFileSha256Short(srcFile);
+                var dh = ComputeFileSha256Short(dstFile);
+                if (!string.Equals(sh, dh, StringComparison.OrdinalIgnoreCase))
+                {
+                    failures.Add($"extension SHA-256 mismatch: {rel} (src={sh} vs inst={dh})");
+                }
+            }
+        }
+        return failures;
+    }
+
+    private static string ComputeFileSha256Short(string path)
+    {
+        using var fs = File.OpenRead(path);
+        var hash = SHA256.HashData(fs);
+        return Convert.ToHexString(hash).Substring(0, 12);
+    }
 
     private static void CopyFileIfPresent(string src, string dst)
     {

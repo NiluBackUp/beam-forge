@@ -92,4 +92,19 @@ if (-not [string]::IsNullOrWhiteSpace($certPath) -and (Test-Path $certPath)) {
     }
 }
 
+# Verify packaged Release output contains critical DLLs and pyRevit wizard files
+foreach ($req in @(
+    "app\Beamforge.Core.dll",
+    "app\Beamforge.Backend.dll",
+    "app\Beamforge.dll",
+    "app\revit\Beamforge.extension\startup.py",
+    "app\revit\Beamforge.extension\lib\beamforge\panel_ui.py",
+    "app\revit\Beamforge.extension\lib\beamforge\wizard_ui.py"
+)) {
+    $reqPath = Join-Path $OutputDir $req
+    if (-not (Test-Path $reqPath)) {
+        throw "Release output missing required file: $reqPath"
+    }
+}
+
 Write-Host "Release output ready at $OutputDir"
