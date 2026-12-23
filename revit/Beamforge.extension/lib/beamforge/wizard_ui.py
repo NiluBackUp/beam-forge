@@ -261,7 +261,7 @@ def build_wizard(ctx):
     hint5 = _lbl("Build one floor at a time in a fixed order: footings, columns, walls, slabs, openings. Read back every BF_ID and require zero disconnected elements.",
                  fg=_hex_brush(_HEX_MUTED)); hint5.TextWrapping = TextWrapping.Wrap; hint5.Margin = Thickness(0, 2, 0, 8)
     sp_build.Children.Add(hint5)
-    gb_b, sp_b = _group("5 — Serial build (structure first) and BF_ID read-back")
+    gb_b, sp_b = _group("5 — Serial build (structure first) and BF__ID read-back")
     row_b = WrapPanel(); sp_b.Children.Add(row_b)
     btn_b_build = _big("Build Serially — Structure First", "Plan agents if needed, approve all, and run the serial single-threaded Revit build.")
     btn_b_auto = _big("Auto-Run All Floors", "Use the existing Auto-Run flow with one plan preview confirmation.")
