@@ -296,8 +296,8 @@ public static class ArchitecturePhase2Synthesizer
                 Category = "roof",
                 FamilyName = "Basic Roof",
                 TypeName = "R1-6IN",
-                GeometryJson = JsonSerializer.Serialize(new { polygonFt = roofPoly, slopePct = 2.0, slopeEdgeIndex = 0, levelOffsetFt = -0.25, atTopLevel = true, phase = 2 }),
-                ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 2.0, slopeEdgeIndex = 0, levelOffsetFt = -0.25, overhangFt = 0.0, flushWallHalfFt = Math.Round(wallHalfFt, 3), phase = 2 }),
+                GeometryJson = JsonSerializer.Serialize(new { polygonFt = roofPoly, slopePct = 0.0, slopeEdgeIndex = 0, levelOffsetFt = -0.45, atTopLevel = true, phase = 2 }),
+                ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 0.0, slopeEdgeIndex = 0, levelOffsetFt = -0.45, overhangFt = 0.0, flushWallHalfFt = Math.Round(wallHalfFt, 3), phase = 2 }),
                 Status = "planned"
             });
         }
@@ -348,8 +348,8 @@ public static class ArchitecturePhase2Synthesizer
                     Category = "roof",
                     FamilyName = "Basic Roof",
                     TypeName = "R1-6IN",
-                    GeometryJson = JsonSerializer.Serialize(new { polygonFt = wingRoof, slopePct = 2.0, slopeEdgeIndex = wc.SlopeEdgeIdx, levelOffsetFt = -0.25, atTopLevel = true, phase = 2 }),
-                    ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 2.0, slopeEdgeIndex = wc.SlopeEdgeIdx, levelOffsetFt = -0.25, overhangFt = 0.0, flushWallHalfFt = Math.Round(wallHalfFt, 3), tuckFt, phase = 2 }),
+                    GeometryJson = JsonSerializer.Serialize(new { polygonFt = wingRoof, slopePct = 0.0, slopeEdgeIndex = wc.SlopeEdgeIdx, levelOffsetFt = -0.45, atTopLevel = true, phase = 2 }),
+                    ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 0.0, slopeEdgeIndex = wc.SlopeEdgeIdx, levelOffsetFt = -0.45, overhangFt = 0.0, flushWallHalfFt = Math.Round(wallHalfFt, 3), tuckFt, phase = 2 }),
                     Status = "planned"
                 });
             }

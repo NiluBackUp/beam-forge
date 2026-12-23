@@ -664,8 +664,9 @@ def dedupe_overlapping_openings(openings, min_gap_ft=0.15, sliced_walls=None):
 def dedupe_overlapping_walls(walls, offset_tol_ft=0.25, min_overlap_ft=1.0):
     """Remove redundant collinear overlapping wall segments to eliminate Revit 'Highlighted walls overlap' errors.
 
-    Keeps exterior (W1) and longer walls when two parallel walls occupy the same centerline band, and returns a
-    remap dict {dropped_wall_id: kept_wall_id} so hosted openings seamlessly re-host onto the surviving wall.
+    Keeps exterior (W1) and longer walls when two parallel walls occupy the same centerline band, MERGES the
+    non-overlapping span of the dropped segment into the surviving wall (so corners never open holes!), and
+    returns a remap dict {dropped_wall_id: kept_wall_id} so hosted openings re-host onto the surviving wall.
     Returns (kept_walls, dropped_count, wall_remap).
     """
     ordered = sorted(
@@ -691,8 +692,8 @@ def dedupe_overlapping_walls(walls, offset_tol_ft=0.25, min_overlap_ft=1.0):
         is_h = abs(dx) >= abs(dy)
         a0, a1 = (min(p1[0], p2[0]), max(p1[0], p2[0])) if is_h else (min(p1[1], p2[1]), max(p1[1], p2[1]))
         off = 0.5 * (p1[1] + p2[1]) if is_h else 0.5 * (p1[0] + p2[0])
-        matched_kept = None
-        for k in kept:
+        matched_idx = None
+        for idx_k, k in enumerate(kept):
             kp1, kp2 = _seg_pts(k.get("geometry") or {})
             kdx, kdy = kp2[0] - kp1[0], kp2[1] - kp1[1]
             kis_h = abs(kdx) >= abs(kdy)
@@ -704,15 +705,86 @@ def dedupe_overlapping_walls(walls, offset_tol_ft=0.25, min_overlap_ft=1.0):
             ka0, ka1 = (min(kp1[0], kp2[0]), max(kp1[0], kp2[0])) if kis_h else (min(kp1[1], kp2[1]), max(kp1[1], kp2[1]))
             ov = min(a1, ka1) - max(a0, ka0)
             if ov > min_overlap_ft:
-                matched_kept = k
+                matched_idx = idx_k
                 break
-        if matched_kept is not None:
+        if matched_idx is not None:
+            # Union span onto surviving wall so removing E07 never leaves a 3.17 ft hole beside E08!
+            k = kept[matched_idx]
+            kg = dict(k.get("geometry") or {})
+            kp1, kp2 = _seg_pts(kg)
+            ka0, ka1 = (min(kp1[0], kp2[0]), max(kp1[0], kp2[0])) if is_h else (min(kp1[1], kp2[1]), max(kp1[1], kp2[1]))
+            new_a0, new_a1 = min(a0, ka0), max(a1, ka1)
+            if is_h:
+                cy = 0.5 * (kp1[1] + kp2[1])
+                kg["startFt"] = {"x": round(new_a0, 4), "y": round(cy, 4)}
+                kg["endFt"] = {"x": round(new_a1, 4), "y": round(cy, 4)}
+            else:
+                cx = 0.5 * (kp1[0] + kp2[0])
+                kg["startFt"] = {"x": round(cx, 4), "y": round(new_a0, 4)}
+                kg["endFt"] = {"x": round(cx, 4), "y": round(new_a1, 4)}
+            kept[matched_idx] = dict(k, geometry=kg)
             dropped += 1
-            if w.get("id") and matched_kept.get("id"):
-                wall_remap[w.get("id")] = matched_kept.get("id")
+            if w.get("id") and k.get("id"):
+                wall_remap[w.get("id")] = k.get("id")
         else:
             kept.append(w)
     return kept, dropped, wall_remap
+
+
+def close_exterior_wall_corners(walls, snap_tol_ft=0.90):
+    """Snap exterior W1 endpoints to meet perpendicular exterior W1 walls so corners have zero vertical slit."""
+    ext_indices = [
+        i for i, w in enumerate(walls or [])
+        if ((w.get("geometry") or {}).get("kind") or "").lower() == "external"
+    ]
+    if len(ext_indices) < 2:
+        return list(walls or [])
+    out = [dict(w, geometry=dict(w.get("geometry") or {})) for w in walls]
+    for i in ext_indices:
+        gi = out[i]["geometry"]
+        p1, p2 = _seg_pts(gi)
+        is_h = abs(p2[0] - p1[0]) >= abs(p2[1] - p1[1])
+        pts = [[p1[0], p1[1]], [p2[0], p2[1]]]
+        changed = False
+        for end_idx in (0, 1):
+            ex, ey = pts[end_idx][0], pts[end_idx][1]
+            best_d = snap_tol_ft
+            best_val = None
+            for j in ext_indices:
+                if j == i:
+                    continue
+                jp1, jp2 = _seg_pts(out[j]["geometry"])
+                j_is_h = abs(jp2[0] - jp1[0]) >= abs(jp2[1] - jp1[1])
+                if j_is_h == is_h:
+                    continue
+                if is_h:
+                    # perpendicular wall is vertical at x=jx
+                    jx = 0.5 * (jp1[0] + jp2[0])
+                    jy0, jy1 = min(jp1[1], jp2[1]), max(jp1[1], jp2[1])
+                    if (jy0 - snap_tol_ft) <= ey <= (jy1 + snap_tol_ft):
+                        d = abs(ex - jx)
+                        if 0.01 < d <= best_d:
+                            best_d = d
+                            best_val = jx
+                else:
+                    # perpendicular wall is horizontal at y=jy
+                    jy = 0.5 * (jp1[1] + jp2[1])
+                    jx0, jx1 = min(jp1[0], jp2[0]), max(jp1[0], jp2[0])
+                    if (jx0 - snap_tol_ft) <= ex <= (jx1 + snap_tol_ft):
+                        d = abs(ey - jy)
+                        if 0.01 < d <= best_d:
+                            best_d = d
+                            best_val = jy
+            if best_val is not None:
+                if is_h:
+                    pts[end_idx][0] = round(best_val, 4)
+                else:
+                    pts[end_idx][1] = round(best_val, 4)
+                changed = True
+        if changed:
+            gi["startFt"] = {"x": pts[0][0], "y": pts[0][1]}
+            gi["endFt"] = {"x": pts[1][0], "y": pts[1][1]}
+    return out
 
 
 def rehost_and_reposition_openings(openings, sliced_walls, margin_ft=0.90):
@@ -2161,6 +2233,7 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
         all_ftgs = ftgs + synth_ftgs
 
     walls, walls_overlap_dropped, wall_remap = dedupe_overlapping_walls(walls)
+    walls = close_exterior_wall_corners(walls, snap_tol_ft=0.90)
     if wall_remap:
         remapped_ops = []
         for _op in ops:
@@ -3573,10 +3646,11 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         )
         if is_ext:
             gctx["extWallsFlipped"] = int(gctx.get("extWallsFlipped", 0)) + (1 if flipped_w else 0)
-        # Rule 5b: Attach ALL wall tops (both W1 exterior & W2 interior) flush to bottom of overhead beams beneath slab
+        # Rule 5b: Attach exterior W1 wall tops flush to top_level (zero white gap under flat roof/slab!);
+        # keep interior W2 partition tops tucked neatly beneath overhead beam soffits.
         top_level = gctx.get("topLevel")
         if top_level is not None and (gctx.get("beams") or []):
-            top_off_ft = compute_interior_wall_top_offset_ft(
+            top_off_ft = 0.0 if is_ext else compute_interior_wall_top_offset_ft(
                 el, gctx.get("beams") or [], slab_thickness_in=gctx.get("slabThicknessIn", 5.0))
             if float(top_level.Elevation) + float(top_off_ft) > float(level.Elevation) + float(base_off) + 0.5:
                 try:
@@ -3636,14 +3710,17 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
             return None
         inst = doc.Create.NewFamilyInstance(pt, sym, host, level, StructuralType.NonStructural)
         sill_val = parms.get("sillIn")
+        if cat == "window" and sill_val is None:
+            sill_val = 36.0
         if sill_val is not None and (cat == "window" or float(sill_val) > 0.0):
             sill_ft = max(0.0, float(sill_val) / 12.0)
-            # Clamp sill height so window head never exceeds host wall top (prevents "Can't cut instance of WIN1")
+            # Clamp sill height so window head stays strictly below beam soffit (zero concrete band across glass!)
             try:
                 hp = host.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)
                 host_ht_ft = float(hp.AsDouble()) if (hp is not None and hp.HasValue) else float(floor_ht)
                 if cat == "window" and host_ht_ft > 1.0:
-                    max_sill_ft = max(0.5, host_ht_ft - win_ht_ft - 0.25)
+                    clear_ht_ft = min(host_ht_ft, float(floor_ht) - 1.15) if float(floor_ht) > 5.0 else host_ht_ft
+                    max_sill_ft = max(0.5, clear_ht_ft - win_ht_ft - 0.15)
                     if sill_ft > max_sill_ft:
                         sill_ft = max_sill_ft
             except Exception:
@@ -3915,7 +3992,10 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         roof_el = None
         try:
             roof_el = doc.Create.NewFootPrintRoof(ca, roof_lvl, rt, mc_ref)
-            slope_val = float(parms.get("slopePct") or 2.0) / 100.0
+            _raw_slope = geom.get("slopePct")
+            if _raw_slope is None:
+                _raw_slope = parms.get("slopePct")
+            slope_val = (float(_raw_slope) / 100.0) if _raw_slope is not None else 0.0
             if roof_el is not None and mc_ref.Value is not None:
                 # Set slope cleanly via indexed property (DefinesSlope[mc], SlopeAngle[mc]) + ROOF_SLOPE parameter.
                 # Respect explicit slopeEdgeIndex from ArchitecturePhase2Synthesizer so L-wing roofs drain outward
@@ -3943,7 +4023,7 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
                         pass
             if roof_el is not None:
                 try:
-                    lvl_off_ft = float(geom.get("levelOffsetFt", parms.get("levelOffsetFt", -0.25)))
+                    lvl_off_ft = float(geom.get("levelOffsetFt", parms.get("levelOffsetFt", -0.45)))
                     p_roff = roof_el.get_Parameter(BuiltInParameter.ROOF_LEVEL_OFFSET_PARAM)
                     if p_roff is not None and not p_roff.IsReadOnly:
                         p_roff.Set(lvl_off_ft)

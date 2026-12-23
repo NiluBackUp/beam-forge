@@ -390,11 +390,32 @@ def run_documentation(doc, env, payload):
                 if v is None or _el_id_int(v.Id) in existing_vps:
                     continue
                 try:
-                    # A view can live on only one sheet; duplicate it if it is already placed elsewhere (e.g. template sheet).
-                    if not Viewport.CanAddViewToSheet(doc, sh.Id, v.Id):
+                    # A view can live on only one sheet; duplicate it if already placed elsewhere (or for A-101 so we can crop tightly).
+                    need_dup = (not Viewport.CanAddViewToSheet(doc, sh.Id, v.Id)) or (snum == "A-101")
+                    if need_dup:
                         try:
                             dup_id = v.Duplicate(ViewDuplicateOption.Duplicate)
-                            v = doc.GetElement(dup_id)
+                            v_dup = doc.GetElement(dup_id)
+                            if v_dup is not None:
+                                v = v_dup
+                                if snum == "A-101":
+                                    # Detach template Scope Box and crop tightly around the built model so A-101 is never blank/off-sheet
+                                    try:
+                                        p_sb = v.get_Parameter(BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP)
+                                        if p_sb is not None and not p_sb.IsReadOnly:
+                                            p_sb.Set(ElementId.InvalidElementId)
+                                    except Exception:
+                                        pass
+                                    try:
+                                        cb = v.CropBox
+                                        cb.Min = XYZ(bbx[0] - 8.0, bbx[1] - 8.0, cb.Min.Z)
+                                        cb.Max = XYZ(bbx[3] + 8.0, bbx[4] + 8.0, cb.Max.Z)
+                                        v.CropBox = cb
+                                        v.CropBoxActive = True
+                                        v.CropBoxVisible = False
+                                        v.Scale = 96
+                                    except Exception:
+                                        pass
                         except Exception:
                             pass
                     if v is not None and Viewport.CanAddViewToSheet(doc, sh.Id, v.Id):

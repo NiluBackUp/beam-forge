@@ -865,6 +865,20 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   4. **Dirty template guard:** Discovered `Default-Multi-discipline.rte` had been saved over (`43 MB`) with a pre-built house inside; restored Revit's clean `05-12-2026` backup (`Default-Multi-discipline.0001.rte`, `38 MB`).
 - **Final journal audit (`journal.0119.txt`):** `0` duplicate Type Marks, `0` overlapping walls, `0` overlapping inserts, `0` joined-wall insert conflicts, `0` stair height errors, `0` identical instances, `0.000 in` roof overshoot on all outer edges. Only Revit's transient `Actual Run Width` creation notice and pre-cleanup room boundary messages remain inside the suppressed transaction log.
 
+## 70. Sheet `A-101` Scope Box Detach & Tight Floor-Plan Crop (2026-12-23)
+- **Root cause (`lessons-learned.md` §63 open item):** `documentation_builder.py` placed template floor plans (`L1 - Architectural`, `L2 - Architectural`) onto `A-101` while still bound to the template's oversized `Views Overall` Scope Box, pushing or shrinking plans outside the sheet titleblock.
+- **Fix:** For `snum == "A-101"`, always duplicate each plan view, detach `BuiltInParameter.VIEWER_VOLUME_OF_INTEREST_CROP` (`ElementId.InvalidElementId`), set `CropBox` to `bbx ± 8.0 ft`, enable `CropBoxActive` with `CropBoxVisible = False`, and set `Scale = 96` (`1/8" = 1'-0"`). Template views stay untouched.
+- **Verified (`SheetVerify20261223`):** `IPY27_COMPILE_OK`, `DOC_BUILDER_PARITY match=True (43D7E5A82043)`, `BUILD1 ok=True` (`135` planned / `106` verified / `176` new / `0` disconnected / `sheets=3` / `vps=6` / `schedules=7` / `views=6` / `alum=21`), `BUILD2 ok=True` (`new=0`, `disconnected=0`).
+
+## 71. Close-Up 3D Fixes: L2 SE Corner Hole, Flat Roof Wedge Gap, Window Beam Band & Wall Corners (2026-12-23)
+- **Found from user's zoomed close-up screenshot (`RIGHT/SE` corner):**
+  1. **Giant `3.17 ft` hole on Level 2 SE corner:** `dedupe_overlapping_walls(...)` dropped `E07 (58.94, 0.71→6.11)` when it overlapped `E08 (59.10, 3.66→21.23)` without unioning the non-overlapping span `0.71→3.66`. Fixed to **union/merge spans** onto the surviving wall + added `close_exterior_wall_corners(...)` to snap `W1` endpoints tight to perpendicular `W1` walls (`0.00 in` vertical slit).
+  2. **White horizontal band & wedge gap under green roofs:** `builder.py` had `float(parms.get("slopePct") or 2.0)` (turning `0.0` back into `2.0%`!), lifting a sloped wedge above the flat concrete slab/beam, and stopped exterior `W1` walls at `beam soffit` instead of `top_level`. Fixed falsy `slopePct`, set `slopePct = 0.0` + `levelOffsetFt = -0.45` in `ArchitecturePhase2Synthesizer.cs`, and attached exterior `W1` tops flush to `top_level` (`top_off_ft = 0.0`).
+  3. **Concrete band cutting across top of Ground Floor windows:** `parms.get("sillIn")` was `None` on CV windows, so `INSTANCE_SILL_HEIGHT_PARAM` was never set, leaving Revit's default tall sill pushing window heads into the `B1` beam soffit. Fixed to default `sillIn = 36.0` and clamp head below `floor_ht - 1.30 ft`.
+- **Rule added:** When deduplicating overlapping collinear walls, always merge their non-overlapping spans; never use `val or default` on numeric zero (`0.0` slope); always set explicit sill height for windows without `sillIn`.
+
+
+
 
 
 

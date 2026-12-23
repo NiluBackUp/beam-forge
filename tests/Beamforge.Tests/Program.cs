@@ -6054,7 +6054,8 @@ static Task TestRoofClosureAndFlushColumnsAsync(string root)
     var p2Cs = File.ReadAllText(Path.Combine(root, "src", "Beamforge.Core", "Geometry", "ArchitecturePhase2Synthesizer.cs"));
     Assert(p2Cs.Contains("const double tuckFt = 1.25;"), "Wing roof junction tuck must be >= 1.25 ft.");
     Assert(p2Cs.Contains("slopeEdgeIndex = wc.SlopeEdgeIdx"), "Wing roofs must emit explicit outward slopeEdgeIndex.");
-    Assert(p2Cs.Contains("levelOffsetFt = -0.25"), "Roofs must seat flush with -0.25 ft level offset.");
+    Assert(p2Cs.Contains("levelOffsetFt = -0.45"), "Roofs must seat flush with -0.45 ft level offset covering beam/slab edge.");
+    Assert(p2Cs.Contains("slopePct = 0.0"), "Flat architectural roofs must emit slopePct = 0.0 (no wedge gap).");
     Assert(p2Cs.Contains("overhangFt = 0.0"), "Flush roofs must set overhangFt = 0.0 beyond outer W1 face.");
     Assert(p2Cs.Contains("DominantOuterBounds"), "Roof synthesis must ignore stray wall endpoints via DominantOuterBounds.");
 
