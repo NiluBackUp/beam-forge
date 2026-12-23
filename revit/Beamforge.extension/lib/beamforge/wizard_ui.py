@@ -423,6 +423,11 @@ def build_wizard(ctx):
                 txt_o_ox.Text = str(c.get("originXPx", ""))
                 txt_o_oy.Text = str(c.get("originYPx", ""))
                 txt_o_ppf.Text = str(c.get("pixelsPerFoot", ""))
+                try:
+                    lbl_o_status.Text = "Scale calibrated: {0:g} px/ft at origin ({1:g}, {2:g}).".format(
+                        float(c.get("pixelsPerFoot")), float(c.get("originXPx")), float(c.get("originYPx")))
+                except Exception:
+                    pass
             refresh_reg_ui(); update_gates(); _redraw_overlay()
             _render_issues(val_issue_list, wiz.get("issues") or [], lbl_v_status)
             _render_issues(qa_issue_list, wiz.get("issues") or [], lbl_q_status)
@@ -539,6 +544,11 @@ def build_wizard(ctx):
                 txt_o_ox.Text = str(c.get("originXPx", ""))
                 txt_o_oy.Text = str(c.get("originYPx", ""))
                 txt_o_ppf.Text = str(c.get("pixelsPerFoot", ""))
+                try:
+                    lbl_o_status.Text = "Scale calibrated: {0:g} px/ft at origin ({1:g}, {2:g}).".format(
+                        float(c.get("pixelsPerFoot")), float(c.get("originXPx")), float(c.get("originYPx")))
+                except Exception:
+                    pass
             else:
                 try:
                     ac = backend(env, "POST", "/api/floors/{0}/auto-calibrate".format(flr_id), {"ocrHint": ""}, timeout_sec=30)
@@ -548,6 +558,11 @@ def build_wizard(ctx):
                              "imageWPx": state.get("imageWPx") or 709, "imageHPx": state.get("imageHPx") or 1050}
                         state["calibration"] = c
                         txt_o_ox.Text = str(c["originXPx"]); txt_o_oy.Text = str(c["originYPx"]); txt_o_ppf.Text = str(c["pixelsPerFoot"])
+                        try:
+                            lbl_o_status.Text = "Scale calibrated: {0:g} px/ft at origin ({1:g}, {2:g}).".format(
+                                float(c["pixelsPerFoot"]), float(c["originXPx"]), float(c["originYPx"]))
+                        except Exception:
+                            pass
                 except Exception:
                     pass
             try:

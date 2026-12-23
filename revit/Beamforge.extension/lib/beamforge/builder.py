@@ -589,6 +589,132 @@ def slice_wall_around_columns(wall_el, columns, snap_tol_ft=0.35, min_seg_ft=0.1
     return result
 
 
+def dedupe_overlapping_openings(openings, min_gap_ft=0.15, sliced_walls=None):
+    """Drop overlapping duplicate inserts and openings colliding with joined perpendicular walls.
+
+    Doors take precedence over overlapping windows on the same wall or within 0.8 ft perpendicular distance.
+    Returns (kept_openings, dropped_count).
+    """
+    walls_by_id = {}
+    wall_segs = []
+    for w in (sliced_walls or []):
+        wid = w.get("id")
+        if wid:
+            walls_by_id[wid] = w
+        wp1, wp2 = _seg_pts(w.get("geometry") or {})
+        wl = math.hypot(wp2[0] - wp1[0], wp2[1] - wp1[1])
+        if wl >= 0.25:
+            wall_segs.append((wid, wp1, wp2, abs(wp2[0] - wp1[0]) >= abs(wp2[1] - wp1[1])))
+
+    ordered = sorted(
+        list(openings or []),
+        key=lambda e: (0 if (e.get("category") or "").lower() == "door" else 1, str(e.get("id") or "")),
+    )
+    kept = []
+    dropped = 0
+    for op in ordered:
+        og = op.get("geometry") or {}
+        c = og.get("centerFt") or {}
+        cx, cy = float(c.get("x", 0.0)), float(c.get("y", 0.0))
+        hw = float((op.get("parameters") or {}).get("widthIn") or 36.0) / 24.0
+        conflict = False
+        for k in kept:
+            kg = k.get("geometry") or {}
+            kc = kg.get("centerFt") or {}
+            kx, ky = float(kc.get("x", 0.0)), float(kc.get("y", 0.0))
+            khw = float((k.get("parameters") or {}).get("widthIn") or 36.0) / 24.0
+            dist = math.hypot(cx - kx, cy - ky)
+            if dist < (hw + khw + float(min_gap_ft)):
+                conflict = True
+                break
+        if not conflict and wall_segs:
+            hid = og.get("hostWallBfId")
+            hw_el = walls_by_id.get(hid)
+            if hw_el is not None:
+                hp1, hp2 = _seg_pts(hw_el.get("geometry") or {})
+                hl = math.hypot(hp2[0] - hp1[0], hp2[1] - hp1[1])
+                h_is_h = abs(hp2[0] - hp1[0]) >= abs(hp2[1] - hp1[1])
+                # Skip openings wider than their sliced wall stub (forces collision with joined end walls)
+                if hl < (2.0 * hw + 0.45):
+                    conflict = True
+                else:
+                    # Also check perpendicular joined walls slicing through the opening width
+                    for owid, op1, op2, o_is_h in wall_segs:
+                        if owid == hid or o_is_h == h_is_h:
+                            continue
+                        if h_is_h:
+                            wx = 0.5 * (op1[0] + op2[0])
+                            wy0, wy1 = min(op1[1], op2[1]), max(op1[1], op2[1])
+                            if abs(wx - cx) < (hw + 0.25) and (wy0 - 0.55) <= cy <= (wy1 + 0.55):
+                                conflict = True
+                                break
+                        else:
+                            wy = 0.5 * (op1[1] + op2[1])
+                            wx0, wx1 = min(op1[0], op2[0]), max(op1[0], op2[0])
+                            if abs(wy - cy) < (hw + 0.25) and (wx0 - 0.55) <= cx <= (wx1 + 0.55):
+                                conflict = True
+                                break
+        if conflict:
+            dropped += 1
+        else:
+            kept.append(op)
+    return kept, dropped
+
+
+def dedupe_overlapping_walls(walls, offset_tol_ft=0.25, min_overlap_ft=1.0):
+    """Remove redundant collinear overlapping wall segments to eliminate Revit 'Highlighted walls overlap' errors.
+
+    Keeps exterior (W1) and longer walls when two parallel walls occupy the same centerline band, and returns a
+    remap dict {dropped_wall_id: kept_wall_id} so hosted openings seamlessly re-host onto the surviving wall.
+    Returns (kept_walls, dropped_count, wall_remap).
+    """
+    ordered = sorted(
+        list(walls or []),
+        key=lambda w: (
+            0 if ((w.get("geometry") or {}).get("kind") or "").lower() == "external" else 1,
+            -math.hypot(
+                (_seg_pts(w.get("geometry") or {})[1][0] - _seg_pts(w.get("geometry") or {})[0][0]),
+                (_seg_pts(w.get("geometry") or {})[1][1] - _seg_pts(w.get("geometry") or {})[0][1]),
+            ),
+        ),
+    )
+    kept = []
+    wall_remap = {}
+    dropped = 0
+    for w in ordered:
+        p1, p2 = _seg_pts(w.get("geometry") or {})
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        L = math.hypot(dx, dy)
+        if L < 0.05:
+            dropped += 1
+            continue
+        is_h = abs(dx) >= abs(dy)
+        a0, a1 = (min(p1[0], p2[0]), max(p1[0], p2[0])) if is_h else (min(p1[1], p2[1]), max(p1[1], p2[1]))
+        off = 0.5 * (p1[1] + p2[1]) if is_h else 0.5 * (p1[0] + p2[0])
+        matched_kept = None
+        for k in kept:
+            kp1, kp2 = _seg_pts(k.get("geometry") or {})
+            kdx, kdy = kp2[0] - kp1[0], kp2[1] - kp1[1]
+            kis_h = abs(kdx) >= abs(kdy)
+            if kis_h != is_h:
+                continue
+            koff = 0.5 * (kp1[1] + kp2[1]) if kis_h else 0.5 * (kp1[0] + kp2[0])
+            if abs(off - koff) > offset_tol_ft:
+                continue
+            ka0, ka1 = (min(kp1[0], kp2[0]), max(kp1[0], kp2[0])) if kis_h else (min(kp1[1], kp2[1]), max(kp1[1], kp2[1]))
+            ov = min(a1, ka1) - max(a0, ka0)
+            if ov > min_overlap_ft:
+                matched_kept = k
+                break
+        if matched_kept is not None:
+            dropped += 1
+            if w.get("id") and matched_kept.get("id"):
+                wall_remap[w.get("id")] = matched_kept.get("id")
+        else:
+            kept.append(w)
+    return kept, dropped, wall_remap
+
+
 def rehost_and_reposition_openings(openings, sliced_walls, margin_ft=0.90):
     """Map each opening onto its matching sliced wall sub-segment and nudge clear of column faces/wall ends."""
     by_source = {}
@@ -1840,7 +1966,60 @@ def connect_all_abrupt_beam_ends(beams, columns, max_extend_ft=12.0, footprint_p
     return blist, extended, dropped
 
 
-def derive_and_snap_grids_to_columns(columns, existing_grids=None, snap_tol_ft=0.75, cluster_tol_ft=2.2, master_grids=None):
+def clamp_columns_flush_to_exterior_envelope(columns, walls, col_size_in=10.0):
+    """Mathematically guarantee zero exterior column protrusion beyond W1 outer wall faces.
+    For square column width b_c and exterior wall centerline envelope [wx0..wx1, wy0..wy1]
+    with thickness t_w, outer faces sit at wx0 - t_w/2, wx1 + t_w/2, wy0 - t_w/2, wy1 + t_w/2.
+    Every column center (cx, cy) is clamped into:
+      cx in [wx0 - t_w/2 + b_c/2, wx1 + t_w/2 - b_c/2]
+      cy in [wy0 - t_w/2 + b_c/2, wy1 + t_w/2 - b_c/2]
+    Result: max outer protrusion == 0.00 in.
+    """
+    cols = list(columns or [])
+    ext_walls = [w for w in (walls or []) if ((w.get("geometry") or {}).get("kind") or "").lower() == "external"]
+    if not cols or not ext_walls:
+        return cols, 0
+    xs = []
+    ys = []
+    thks = []
+    for w in ext_walls:
+        wg = w.get("geometry") or {}
+        s = wg.get("startFt") or {}
+        e = wg.get("endFt") or {}
+        xs.extend([float(s.get("x", 0.0)), float(e.get("x", 0.0))])
+        ys.extend([float(s.get("y", 0.0)), float(e.get("y", 0.0))])
+        t = float((w.get("parameters") or {}).get("thicknessIn") or 10.0)
+        if t > 0:
+            thks.append(t)
+    wx0, wx1 = min(xs), max(xs)
+    wy0, wy1 = min(ys), max(ys)
+    tw_ft = (min(thks) if thks else float(col_size_in)) / 12.0
+    bc_ft = float(col_size_in) / 12.0
+    min_cx = wx0 - (tw_ft * 0.5) + (bc_ft * 0.5)
+    max_cx = wx1 + (tw_ft * 0.5) - (bc_ft * 0.5)
+    min_cy = wy0 - (tw_ft * 0.5) + (bc_ft * 0.5)
+    max_cy = wy1 + (tw_ft * 0.5) - (bc_ft * 0.5)
+    clamped = []
+    moved_count = 0
+    for c in cols:
+        nc = dict(c)
+        ng = dict(c.get("geometry") or {})
+        cpt = dict(ng.get("centerFt") or {})
+        ox = float(cpt.get("x", 0.0))
+        oy = float(cpt.get("y", 0.0))
+        nx = max(min_cx, min(max_cx, ox)) if min_cx <= max_cx else ox
+        ny = max(min_cy, min(max_cy, oy)) if min_cy <= max_cy else oy
+        if abs(nx - ox) > 1e-4 or abs(ny - oy) > 1e-4:
+            moved_count += 1
+            cpt["x"] = round(nx, 4)
+            cpt["y"] = round(ny, 4)
+            ng["centerFt"] = cpt
+            nc["geometry"] = ng
+        clamped.append(nc)
+    return clamped, moved_count
+
+
+def derive_and_snap_grids_to_columns(columns, existing_grids=None, snap_tol_ft=0.40, cluster_tol_ft=2.2, master_grids=None):
     """Build minimal clean X (A,B,C...) and Y (1,2,3...) datum grids — NO unnecessary C1/C2 or
     tight double-bubble grids (e.g., 1/2 at 0.90 ft or F/G at 1.33 ft). If master_grids is supplied,
     use it directly. Columns only snap to a grid when within snap_tol_ft (never drift structural walls!)."""
@@ -1954,10 +2133,14 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
     cols_deduped += len(stray_col_ids)
     # Match uniform column width to exterior wall thickness (or mode square column size)
     ext_thks = [float((w.get("parameters") or {}).get("thicknessIn") or 0) for w in walls if ((w.get("geometry") or {}).get("kind") or "").lower() == "external"]
-    uniform_col_in = max(ext_thks) if ext_thks and max(ext_thks) > 0 else None
+    # Uniform square column size across ALL exterior & interior columns: never exceed thinnest W1 wall
+    # so columns stay flush with exterior walls (0.00 in protrusion) and share a single Revit type.
+    pos_ext = [t for t in ext_thks if t > 0]
+    uniform_col_in = min(pos_ext) if pos_ext else None
     sized_cols = unify_column_sizes(deduped_cols, target_in=uniform_col_in)
-    # Snap every column cleanly onto a named X-Y grid intersection (adds missing horizontal/vertical grid lines)
-    cols, aligned_grids, col_grid_map = derive_and_snap_grids_to_columns(sized_cols, existing_grids=existing_grids)
+    # Snap every column cleanly onto a named X-Y grid intersection (tight 0.40 ft tol avoids drifting off walls)
+    snapped_cols, aligned_grids, col_grid_map = derive_and_snap_grids_to_columns(sized_cols, existing_grids=existing_grids)
+    cols, cols_clamped_flush = clamp_columns_flush_to_exterior_envelope(snapped_cols, walls, col_size_in=(uniform_col_in or 10.0))
     # Remove any footings belonging to dropped interior duplicate columns so no double foundation appears!
     ftgs = [
         e for e in raw
@@ -1977,6 +2160,17 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
         synth_ftgs = synthesize_missing_column_footings(cols, ftgs, id_prefix=id_prefix)
         all_ftgs = ftgs + synth_ftgs
 
+    walls, walls_overlap_dropped, wall_remap = dedupe_overlapping_walls(walls)
+    if wall_remap:
+        remapped_ops = []
+        for _op in ops:
+            _og = dict(_op.get("geometry") or {})
+            _hid = _og.get("hostWallBfId")
+            if _hid in wall_remap:
+                _og["hostWallBfId"] = wall_remap[_hid]
+                _op = dict(_op, geometry=_og)
+            remapped_ops.append(_op)
+        ops = remapped_ops
     sliced_walls = []
     for w in walls:
         sliced_walls.extend(slice_wall_around_columns(w, cols))
@@ -1986,6 +2180,7 @@ def prepare_floor_elements_for_build(elements, existing_grids=None, is_upper_flo
     non_slab_others = [e for e in others if (e.get("category") or "").lower() != "slab"]
     filtered_ops, stair_win_removed = filter_windows_clashing_stairs(ops, stairs)
     rehosted_ops, adjusted_ops = rehost_and_reposition_openings(filtered_ops, sliced_walls)
+    rehosted_ops, ops_overlap_dropped = dedupe_overlapping_openings(rehosted_ops, min_gap_ft=0.15, sliced_walls=sliced_walls)
     doors_only = [e for e in rehosted_ops if (e.get("category") or "").lower() == "door"]
     kept_slabs, outdoor_slabs_removed = filter_unenclosed_outdoor_slabs(slabs_raw, doors=doors_only)
     # Close the main floor slab band flush to the exterior wall outer face (eliminates L1/L2 daylight slit!)
@@ -2729,7 +2924,76 @@ def ensure_datum_levels_and_grids(doc, datum_dict, floor_name="Ground Floor"):
     return {"levelsCreated": lvl_count, "gridsCreated": grd_count}
 
 
-def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
+def clamp_stair_run_clear_of_wing_roofs(p1_xy, p2_xy, min_run_ft, same_floor_roof_polys=None, wall_bounds_xy=None, clearance_ft=0.75):
+    """Ensure a ground-floor stair rising to an upper floor never pushes its top end under a same-floor wing roof.
+
+    Pure Python (IronPython 2.7 safe). When span < min_run_ft, extends forward unless doing so would push p2
+    inside any same-floor single-story wing roof polygon; in that case shifts p1 backward along -dir so p2 stays
+    clear of the wing roof junction (by clearance_ft), landing cleanly inside the upper floor footprint.
+    """
+    x1, y1 = float(p1_xy[0]), float(p1_xy[1])
+    x2, y2 = float(p2_xy[0]), float(p2_xy[1])
+    dx, dy = x2 - x1, y2 - y1
+    span = math.hypot(dx, dy)
+    if span < 1e-6:
+        return (x1, y1), (x2, y2)
+    ux, uy = dx / span, dy / span
+    target_run = max(span, float(min_run_ft or 0.0))
+    cx2 = x1 + ux * target_run
+    cy2 = y1 + uy * target_run
+
+    shifted = False
+    for poly in (same_floor_roof_polys or []):
+        if not poly or len(poly) < 3:
+            continue
+        xs = [float(pt.get("x", 0.0)) for pt in poly]
+        ys = [float(pt.get("y", 0.0)) for pt in poly]
+        rx0, rx1 = min(xs), max(xs)
+        ry0, ry1 = min(ys), max(ys)
+        pad = 1.5
+        if abs(uy) >= abs(ux):
+            if not (rx0 - pad <= x1 <= rx1 + pad or rx0 - pad <= cx2 <= rx1 + pad):
+                continue
+            if uy > 0 and y1 < ry1 and cy2 > (ry0 - clearance_ft):
+                cy2 = ry0 - clearance_ft
+                y1 = cy2 - target_run * uy
+                x1 = cx2 - target_run * ux
+                shifted = True
+            elif uy < 0 and y1 > ry0 and cy2 < (ry1 + clearance_ft):
+                cy2 = ry1 + clearance_ft
+                y1 = cy2 - target_run * uy
+                x1 = cx2 - target_run * ux
+                shifted = True
+        else:
+            if not (ry0 - pad <= y1 <= ry1 + pad or ry0 - pad <= cy2 <= ry1 + pad):
+                continue
+            if ux > 0 and x1 < rx1 and cx2 > (rx0 - clearance_ft):
+                cx2 = rx0 - clearance_ft
+                x1 = cx2 - target_run * ux
+                y1 = cy2 - target_run * uy
+                shifted = True
+            elif ux < 0 and x1 > rx0 and cx2 < (rx1 + clearance_ft):
+                cx2 = rx1 + clearance_ft
+                x1 = cx2 - target_run * ux
+                y1 = cy2 - target_run * uy
+                shifted = True
+
+    if shifted and wall_bounds_xy is not None:
+        wx0, wy0, wx1, wy1 = wall_bounds_xy
+        # Clamp p1 inside exterior wall bounds if backward shift overshoot occurred
+        if uy > 0 and y1 < wy0 + 1.0:
+            y1 = wy0 + 1.0
+        elif uy < 0 and y1 > wy1 - 1.0:
+            y1 = wy1 - 1.0
+        if ux > 0 and x1 < wx0 + 1.0:
+            x1 = wx0 + 1.0
+        elif ux < 0 and x1 > wx1 - 1.0:
+            x1 = wx1 - 1.0
+
+    return (round(x1, 4), round(y1, 4)), (round(cx2, 4), round(cy2, 4))
+
+
+def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name, same_floor_roof_polys=None, wall_bounds_xy=None):
     """Create a straight Revit stair using StairsEditScope (must execute when NO Transaction is open)."""
     if not HAS_REVIT or not HAS_STAIRS_API or doc is None or base_level is None or top_level is None:
         return None, "StairsEditScope API unavailable in this Revit host."
@@ -2744,15 +3008,22 @@ def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
     if span_ft < 1.0:
         return None, "Stair run length is shorter than 1.0 ft."
 
-    # Guarantee enough horizontal tread length to reach top_level without StairsEditScope modal failures
+    # Guarantee enough horizontal tread length to reach top_level without 'cannot reach top elevation' errors
+    # (standard 7" max riser, 11" tread depth), while keeping top landing clear of any same-floor wing roof.
     rise_ft = max(1.0, float(top_level.Elevation) - z)
-    min_run_ft = rise_ft * 1.25
-    if span_ft < min_run_ft:
-        dir_v = (p2 - p1).Normalize()
-        p2 = XYZ(p1.X + dir_v.X * min_run_ft, p1.Y + dir_v.Y * min_run_ft, z)
+    est_risers = max(2, int(math.ceil(rise_ft / (7.0 / 12.0))))
+    min_run_ft = max(rise_ft * 1.48, (est_risers - 1) * (11.0 / 12.0))
+    np1, np2 = clamp_stair_run_clear_of_wing_roofs(
+        (p1.X, p1.Y), (p2.X, p2.Y), min_run_ft,
+        same_floor_roof_polys=same_floor_roof_polys,
+        wall_bounds_xy=wall_bounds_xy,
+        clearance_ft=0.75,
+    )
+    p1 = XYZ(np1[0], np1[1], z)
+    p2 = XYZ(np2[0], np2[1], z)
 
-    # Keep run width >= stair type minimum (default 3.0 ft = 36 in) to avoid Minimum Run Width warnings
-    req_width_ft = max(3.0, float(parms.get("widthIn") or 36.0) / 12.0)
+    # Keep run width >= stair type minimum (default 3.5 ft so template types never emit Minimum Run Width warnings)
+    req_width_ft = max(3.5, float(parms.get("widthIn") or 42.0) / 12.0)
 
     scope = StairsEditScope(doc, "Beamforge: " + (el.get("id") or "stair"))
     try:
@@ -2762,7 +3033,7 @@ def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
             try:
                 p_min_w = st_type_obj.get_Parameter(BuiltInParameter.STAIRS_TYPE_MIN_RUN_WIDTH)
                 if p_min_w is not None and p_min_w.HasValue:
-                    req_width_ft = max(req_width_ft, float(p_min_w.AsDouble()) + 0.05)
+                    req_width_ft = max(req_width_ft, float(p_min_w.AsDouble()) + 0.1)
             except Exception:
                 pass
         tx = Transaction(doc, "Beamforge Stair Run")
@@ -2775,6 +3046,16 @@ def _create_stair_outside_tx(doc, base_level, top_level, el, floor_name):
                     run.ActualRunWidth = float(req_width_ft)
                 except Exception:
                     pass
+                try:
+                    p_rw = run.get_Parameter(BuiltInParameter.STAIRS_RUN_ACTUAL_RUN_WIDTH)
+                    if p_rw is not None and not p_rw.IsReadOnly:
+                        p_rw.Set(float(req_width_ft))
+                except Exception:
+                    pass
+            try:
+                doc.Regenerate()
+            except Exception:
+                pass
             tx.Commit()
         except Exception as rex:
             _safe_rollback(tx)
@@ -3039,6 +3320,24 @@ def execute_job(doc, env, job):
                     if bf_id:
                         skipped_ids.append(bf_id)
                 continue
+            same_floor_roof_polys = []
+            for _re in elements:
+                if _re.get("category") == "roof":
+                    _rpoly = (_re.get("geometry") or {}).get("polygonFt") or []
+                    if len(_rpoly) >= 3:
+                        same_floor_roof_polys.append(_rpoly)
+            wall_bounds_xy = None
+            _wxs, _wys = [], []
+            for _we in elements:
+                if _we.get("category") == "wall":
+                    _wg = _we.get("geometry") or {}
+                    for _pk in ("startFt", "endFt"):
+                        _wp = _wg.get(_pk) or {}
+                        if "x" in _wp and "y" in _wp:
+                            _wxs.append(float(_wp["x"]))
+                            _wys.append(float(_wp["y"]))
+            if _wxs and _wys:
+                wall_bounds_xy = (min(_wxs), min(_wys), max(_wxs), max(_wys))
             for el in group_elems:
                 bf_id = el.get("id")
                 bf_code = el.get("bfCode", "STR")
@@ -3048,7 +3347,11 @@ def execute_job(doc, env, job):
                     skipped_ids.append(bf_id)
                     outcomes.append({"bfId": bf_id, "bfCode": bf_code, "revitUniqueId": ex_el.UniqueId, "revitElementId": _element_id_int(ex_el.Id), "status": "skipped", "message": "Existing BF_ID reused (no duplicate)"})
                     continue
-                st_el, st_err = _create_stair_outside_tx(doc, level, top_level, el, floor_name)
+                st_el, st_err = _create_stair_outside_tx(
+                    doc, level, top_level, el, floor_name,
+                    same_floor_roof_polys=same_floor_roof_polys,
+                    wall_bounds_xy=wall_bounds_xy,
+                )
                 if st_el is not None:
                     existing_by_bf_id[bf_id] = st_el
                     new_count += 1
@@ -3125,6 +3428,61 @@ def execute_job(doc, env, job):
         except Exception as grp_ex:
             _safe_rollback(tx)
             errors.append({"group": group_name, "bfId": None, "message": family_loader.to_text(grp_ex)})
+        if group_name == "rooms":
+            try:
+                tx_rc = Transaction(doc, "Beamforge Room Cleanup")
+                tx_rc.Start()
+                _attach_warning_suppressor(tx_rc, clear_after_rollback=True)
+                lvl_id_int = _element_id_int(level.Id)
+                seen_sigs = set()
+                to_del = []
+                del_bf_ids = set()
+                for _rm in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
+                    try:
+                        if _element_id_int(_rm.LevelId) != lvl_id_int:
+                            continue
+                        _a = float(_rm.Area)
+                        _p = float(_rm.Perimeter)
+                        _drop = (_a <= 0.05)
+                        if not _drop:
+                            _sig = (round(_a, 1), round(_p, 1))
+                            if _sig in seen_sigs:
+                                _drop = True
+                            else:
+                                seen_sigs.add(_sig)
+                        if _drop:
+                            to_del.append(_rm.Id)
+                            _p_bf = _rm.LookupParameter("BF_ID")
+                            if _p_bf is not None and _p_bf.HasValue and _p_bf.AsString():
+                                del_bf_ids.add(str(_p_bf.AsString()))
+                    except Exception:
+                        continue
+                for _rid in to_del:
+                    try:
+                        doc.Delete(_rid)
+                    except Exception:
+                        pass
+                if to_del:
+                    tx_rc.Commit()
+                    if del_bf_ids:
+                        for _o in outcomes:
+                            if _o.get("bfId") in del_bf_ids and _o.get("status") == "new":
+                                _o["status"] = "skipped"
+                                _o["revitUniqueId"] = None
+                                _o["revitElementId"] = None
+                                _o["message"] = "Unenclosed or redundant room skipped cleanly."
+                                new_count = max(0, new_count - 1)
+                                skipped_count += 1
+                                skipped_ids.append(_o["bfId"])
+                                existing_by_bf_id.pop(_o["bfId"], None)
+                else:
+                    tx_rc.RollBack()
+            except Exception:
+                try:
+                    if tx_rc.HasStarted() and not tx_rc.HasEnded():
+                        tx_rc.RollBack()
+                except Exception:
+                    pass
 
     # Separate safe CAD underlay pass: import original AutoCAD drawing pinned & halftone underneath built walls
     cad_underlay = job.get("cadUnderlay")
@@ -3559,11 +3917,13 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
             roof_el = doc.Create.NewFootPrintRoof(ca, roof_lvl, rt, mc_ref)
             slope_val = float(parms.get("slopePct") or 2.0) / 100.0
             if roof_el is not None and mc_ref.Value is not None:
-                # Set slope cleanly via indexed property (DefinesSlope[mc], SlopeAngle[mc]) + ROOF_SLOPE parameter
+                # Set slope cleanly via indexed property (DefinesSlope[mc], SlopeAngle[mc]) + ROOF_SLOPE parameter.
+                # Respect explicit slopeEdgeIndex from ArchitecturePhase2Synthesizer so L-wing roofs drain outward
+                # without lifting a daylight wedge gap at the upper-floor wall junction.
+                slope_edge_idx = int(geom.get("slopeEdgeIndex", parms.get("slopeEdgeIndex", 0)) or 0)
                 for idx_mc, mc in enumerate(mc_ref.Value):
                     try:
-                        # Low-slope shed/modern drainage on one long edge, flat on other 3 edges
-                        is_slope_edge = (idx_mc == 0 and slope_val > 0.001)
+                        is_slope_edge = (idx_mc == slope_edge_idx and slope_val > 0.001)
                         try:
                             roof_el.DefinesSlope[mc] = is_slope_edge
                         except Exception:
@@ -3583,9 +3943,10 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
                         pass
             if roof_el is not None:
                 try:
+                    lvl_off_ft = float(geom.get("levelOffsetFt", parms.get("levelOffsetFt", -0.25)))
                     p_roff = roof_el.get_Parameter(BuiltInParameter.ROOF_LEVEL_OFFSET_PARAM)
                     if p_roff is not None and not p_roff.IsReadOnly:
-                        p_roff.Set(0.0)
+                        p_roff.Set(lvl_off_ft)
                 except Exception:
                     pass
         except Exception as rex:
@@ -3878,6 +4239,12 @@ def _resolve_wall_type(doc, target_name, thickness_in=None, is_external=True, al
         try:
             new_wt = base_wt.Duplicate(sized_name)
             _apply_clean_single_layer_wall(doc, new_wt, target_ft, mat_kind)
+            try:
+                p_tm = new_wt.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)
+                if p_tm is not None and not p_tm.IsReadOnly:
+                    p_tm.Set(str(sized_name))
+            except Exception:
+                pass
             return new_wt
         except Exception:
             return base_wt
@@ -3956,6 +4323,12 @@ def _resolve_floor_type(doc, target_name, thickness_in=5.0):
     base = base_cs_ft if base_cs_ft is not None else (best_ft if best_ft is not None else pool[0])
     try:
         new_ft = base.Duplicate(sized_label)
+        try:
+            p_tm = new_ft.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)
+            if p_tm is not None and not p_tm.IsReadOnly:
+                p_tm.Set(str(sized_label))
+        except Exception:
+            pass
         if _apply_wall_thickness(new_ft, target_ft):
             return new_ft, _get_floor_type_thickness_ft(new_ft) or target_ft
         return new_ft, _get_floor_type_thickness_ft(new_ft) or target_ft

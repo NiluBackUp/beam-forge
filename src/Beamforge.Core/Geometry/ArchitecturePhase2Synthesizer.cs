@@ -224,13 +224,62 @@ public static class ArchitecturePhase2Synthesizer
         }
 
         // 4. Phase 2 Roof & Guardrails
+        // Compute flush outer wall-face bounds from dominant perimeter W1 segments (never raw Min/Max over stray endpoints,
+        // and overhangFt = 0.0 beyond outer W1 wall face so roofs are never bigger than the building envelope).
+        double wallHalfFt = 5.0 / 12.0;
+        var extWallIds = extWalls.Select(w => w.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var posExtThks = new List<double>();
+        foreach (var be in baseElements)
+        {
+            if (!extWallIds.Contains(be.Id) || string.IsNullOrWhiteSpace(be.ParametersJson)) continue;
+            try
+            {
+                using var pdoc = JsonDocument.Parse(be.ParametersJson);
+                if (pdoc.RootElement.TryGetProperty("thicknessIn", out var tp) && tp.TryGetDouble(out var tv) && tv > 0.5)
+                    posExtThks.Add(tv);
+            }
+            catch { }
+        }
+        if (posExtThks.Count > 0) wallHalfFt = posExtThks.Min() / 24.0;
+        static (double X0, double Y0, double X1, double Y1) DominantOuterBounds(
+            IReadOnlyList<(double X1, double Y1, double X2, double Y2)> segs, double fallbackX0, double fallbackY0, double fallbackX1, double fallbackY1)
+        {
+            var hSegs = segs.Where(s => Math.Abs(s.X2 - s.X1) >= Math.Abs(s.Y2 - s.Y1) && Math.Abs(s.X2 - s.X1) >= 2.0).ToList();
+            var vSegs = segs.Where(s => Math.Abs(s.Y2 - s.Y1) > Math.Abs(s.X2 - s.X1) && Math.Abs(s.Y2 - s.Y1) >= 2.0).ToList();
+            double bx0 = fallbackX0, bx1 = fallbackX1, by0 = fallbackY0, by1 = fallbackY1;
+            if (hSegs.Count > 0)
+            {
+                double hMinY = hSegs.Min(s => 0.5 * (s.Y1 + s.Y2));
+                double hMaxY = hSegs.Max(s => 0.5 * (s.Y1 + s.Y2));
+                by0 = hSegs.Where(s => Math.Abs(0.5 * (s.Y1 + s.Y2) - hMinY) <= 0.75)
+                    .OrderByDescending(s => Math.Abs(s.X2 - s.X1)).Select(s => 0.5 * (s.Y1 + s.Y2)).First();
+                by1 = hSegs.Where(s => Math.Abs(0.5 * (s.Y1 + s.Y2) - hMaxY) <= 0.75)
+                    .OrderByDescending(s => Math.Abs(s.X2 - s.X1)).Select(s => 0.5 * (s.Y1 + s.Y2)).First();
+            }
+            if (vSegs.Count > 0)
+            {
+                double vMinX = vSegs.Min(s => 0.5 * (s.X1 + s.X2));
+                double vMaxX = vSegs.Max(s => 0.5 * (s.X1 + s.X2));
+                bx0 = vSegs.Where(s => Math.Abs(0.5 * (s.X1 + s.X2) - vMinX) <= 0.75)
+                    .OrderByDescending(s => Math.Abs(s.Y2 - s.Y1)).Select(s => 0.5 * (s.X1 + s.X2)).First();
+                bx1 = vSegs.Where(s => Math.Abs(0.5 * (s.X1 + s.X2) - vMaxX) <= 0.75)
+                    .OrderByDescending(s => Math.Abs(s.Y2 - s.Y1)).Select(s => 0.5 * (s.X1 + s.X2)).First();
+            }
+            return (bx0, by0, bx1, by1);
+        }
+
         var floorExtPts = extWalls.SelectMany(w => new[] { (w.X1, w.Y1), (w.X2, w.Y2) }).ToList();
+        var extSegs = extWalls.Select(w => (w.X1, w.Y1, w.X2, w.Y2)).ToList();
         if (isTopFloor && floorExtPts.Count >= 4)
         {
-            double ex0 = floorExtPts.Min(p => p.Item1) - 1.25;
-            double ey0 = floorExtPts.Min(p => p.Item2) - 1.25;
-            double ex1 = floorExtPts.Max(p => p.Item1) + 1.25;
-            double ey1 = floorExtPts.Max(p => p.Item2) + 1.25;
+            var (bx0, by0, bx1, by1) = DominantOuterBounds(
+                extSegs,
+                floorExtPts.Min(p => p.Item1), floorExtPts.Min(p => p.Item2),
+                floorExtPts.Max(p => p.Item1), floorExtPts.Max(p => p.Item2));
+            double ex0 = bx0 - wallHalfFt;
+            double ey0 = by0 - wallHalfFt;
+            double ex1 = bx1 + wallHalfFt;
+            double ey1 = by1 + wallHalfFt;
             var roofPoly = new[]
             {
                 new { x = Math.Round(ex0, 3), y = Math.Round(ey0, 3) },
@@ -247,32 +296,41 @@ public static class ArchitecturePhase2Synthesizer
                 Category = "roof",
                 FamilyName = "Basic Roof",
                 TypeName = "R1-6IN",
-                GeometryJson = JsonSerializer.Serialize(new { polygonFt = roofPoly, slopePct = 2.0, atTopLevel = true, phase = 2 }),
-                ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 2.0, overhangFt = 1.25, phase = 2 }),
+                GeometryJson = JsonSerializer.Serialize(new { polygonFt = roofPoly, slopePct = 2.0, slopeEdgeIndex = 0, levelOffsetFt = -0.25, atTopLevel = true, phase = 2 }),
+                ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 2.0, slopeEdgeIndex = 0, levelOffsetFt = -0.25, overhangFt = 0.0, flushWallHalfFt = Math.Round(wallHalfFt, 3), phase = 2 }),
                 Status = "planned"
             });
         }
         else if (!isUpper && upperFloorPolyFt is { Count: >= 3 } && floorExtPts.Count >= 4)
         {
-            // Exposed single-story L-wing roof over any lower wing extending >= 6 ft beyond upper floor polygon (N/S/E/W)
+            // Exposed single-story L-wing roof over any lower wing extending >= 6 ft beyond upper floor polygon (N/S/E/W).
+            // Tuck junction edge >= 1.25 ft (>= 1.5 * W1) inside upper floor envelope so horizontal gap == 0.00 in,
+            // keep outer 3 edges strictly flush to outer W1 wall face (+wallHalfFt, overhangFt = 0.0),
+            // and place slopeEdgeIndex on the OUTER drip edge so water drains away without lifting a gap at the wall.
             double ux0 = upperFloorPolyFt.Min(p => p.X), ux1 = upperFloorPolyFt.Max(p => p.X);
             double uy0 = upperFloorPolyFt.Min(p => p.Y), uy1 = upperFloorPolyFt.Max(p => p.Y);
-            var wingCandidates = new (string Tag, Func<(double X, double Y), bool> Pred, double? FixedX0, double? FixedY0, double? FixedX1, double? FixedY1)[]
+            const double tuckFt = 1.25;
+            var wingCandidates = new (string Tag, Func<(double X, double Y), bool> Pred, Func<(double X1, double Y1, double X2, double Y2), bool> SegPred, double? FixedX0, double? FixedY0, double? FixedX1, double? FixedY1, int SlopeEdgeIdx)[]
             {
-                ("N", p => p.Item2 > uy1 + 2.0, null, uy1 - 0.35, null, null),
-                ("S", p => p.Item2 < uy0 - 2.0, null, null, null, uy0 + 0.35),
-                ("E", p => p.Item1 > ux1 + 2.0, ux1 - 0.35, null, null, null),
-                ("W", p => p.Item1 < ux0 - 2.0, null, null, ux0 + 0.35, null),
+                ("N", p => p.Item2 > uy1 + 2.0, s => Math.Max(s.Y1, s.Y2) > uy1 + 2.0, null, uy1 - tuckFt, null, null, 2),
+                ("S", p => p.Item2 < uy0 - 2.0, s => Math.Min(s.Y1, s.Y2) < uy0 - 2.0, null, null, null, uy0 + tuckFt, 0),
+                ("E", p => p.Item1 > ux1 + 2.0, s => Math.Max(s.X1, s.X2) > ux1 + 2.0, ux1 - tuckFt, null, null, null, 1),
+                ("W", p => p.Item1 < ux0 - 2.0, s => Math.Min(s.X1, s.X2) < ux0 - 2.0, null, null, ux0 + tuckFt, null, 3),
             };
             int wingSeq = 1;
             foreach (var wc in wingCandidates)
             {
                 var wpts = floorExtPts.Where(wc.Pred).ToList();
                 if (wpts.Count < 2) continue;
-                double wx0 = wc.FixedX0 ?? (wpts.Min(p => p.Item1) - 1.0);
-                double wy0 = wc.FixedY0 ?? (wpts.Min(p => p.Item2) - 1.0);
-                double wx1 = wc.FixedX1 ?? (wpts.Max(p => p.Item1) + 1.0);
-                double wy1 = wc.FixedY1 ?? (wpts.Max(p => p.Item2) + 1.0);
+                var wsegs = extSegs.Where(wc.SegPred).ToList();
+                var (wbx0, wby0, wbx1, wby1) = DominantOuterBounds(
+                    wsegs,
+                    wpts.Min(p => p.Item1), wpts.Min(p => p.Item2),
+                    wpts.Max(p => p.Item1), wpts.Max(p => p.Item2));
+                double wx0 = wc.FixedX0 ?? (wbx0 - wallHalfFt);
+                double wy0 = wc.FixedY0 ?? (wby0 - wallHalfFt);
+                double wx1 = wc.FixedX1 ?? (wbx1 + wallHalfFt);
+                double wy1 = wc.FixedY1 ?? (wby1 + wallHalfFt);
                 if (wx1 - wx0 < 6.0 || wy1 - wy0 < 6.0) continue;
                 var wingRoof = new[]
                 {
@@ -290,8 +348,8 @@ public static class ArchitecturePhase2Synthesizer
                     Category = "roof",
                     FamilyName = "Basic Roof",
                     TypeName = "R1-6IN",
-                    GeometryJson = JsonSerializer.Serialize(new { polygonFt = wingRoof, slopePct = 2.0, atTopLevel = true, phase = 2 }),
-                    ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 2.0, overhangFt = 1.0, phase = 2 }),
+                    GeometryJson = JsonSerializer.Serialize(new { polygonFt = wingRoof, slopePct = 2.0, slopeEdgeIndex = wc.SlopeEdgeIdx, levelOffsetFt = -0.25, atTopLevel = true, phase = 2 }),
+                    ParametersJson = JsonSerializer.Serialize(new { thicknessIn = 6.0, slopePct = 2.0, slopeEdgeIndex = wc.SlopeEdgeIdx, levelOffsetFt = -0.25, overhangFt = 0.0, flushWallHalfFt = Math.Round(wallHalfFt, 3), tuckFt, phase = 2 }),
                     Status = "planned"
                 });
             }

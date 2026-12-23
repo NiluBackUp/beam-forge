@@ -63,3 +63,13 @@ Run after every phase before continuing:
 - Always use `clr.Reference[Family]()` for `LoadFamily`, `OfCategoryId(ElementId)` for `ElementId` category filters, and set `t.daemon = True` after creating `threading.Thread`.
 - Every long run must emit progress + heartbeats, support cancel, and end in `succeeded`, `failed-with-reason`, or `cancelled`.
 - When learning from errors, record the root cause and generalized rule in `lessons-learned.md` — never edit test fixtures to hide bugs.
+
+## Roof Closure & Column Flushness Invariants (Mathematical Rules)
+- **Uniform Column Size (Exterior & Interior):** Every structural column on a floor shares **one** square size $b_c = d_c = \min(t_{W1})$ (never mix `15×15` vs `10×10` or `9×12` vs `10×10`).
+- **Zero Exterior Column Protrusion:** After grid snapping (tight `snap_tol_ft = 0.40`), clamp every column center $(x_c, y_c)$ inside the outer `W1` wall face bounds:
+  $$x_c \in [x_{\min} - t_{W1}/2 + b_c/2,\; x_{\max} + t_{W1}/2 - b_c/2], \quad y_c \in [y_{\min} - t_{W1}/2 + b_c/2,\; y_{\max} + t_{W1}/2 - b_c/2]$$
+  Target protrusion $\delta = 0.00\text{ in}$.
+- **Zero Roof Spacing Gaps:**
+  - Lower exposed L-wing roofs tuck their wall-junction edge **`>= 1.25 ft`** (`>= 1.5 * t_W1`) inside the upper floor envelope (`uy1 - 1.25`, `uy0 + 1.25`, `ux1 - 1.25`, `ux0 + 1.25`).
+  - `slopeEdgeIndex` must point to the **outer drip edge** (`N:2, S:0, E:1, W:3`) so water drains away from the upper floor wall without lifting a wedge gap.
+  - Seat `ROOF_LEVEL_OFFSET_PARAM = -0.25 ft` (`-3 in`) flush on the structural slab/beam top beneath.

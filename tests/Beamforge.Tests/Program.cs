@@ -139,7 +139,8 @@ var tests = new List<(string Name, Func<Task> Body)>
         ("62. Domain Routing in pdf-auto-detect: civil_site -> Phase 2 Site Only, unknown_unsupported -> Pause + QA Note (0 Structure)", () => TestDomainRoutingInPdfAutoDetectAsync(rootDir)),
     ("63. End-to-End pdf-auto-detect Routing Through OCR Classifier: civil_site and unknown_unsupported Without Pre-Seeded Profile", () => TestPdfAutoDetectEndToEndNoPreseedAsync(rootDir)),
     ("64. Standalone Offline AI Block, Marine Pattern Hygiene & Constructability QA (Cloud + Section + Problem Text)", () => TestStandaloneMarineHygieneAndConstructabilityAsync(rootDir)),
-    ("65. Wizard UX (6 Steps, Badges, Calibration, Heatmap, Clickable Clouds, Counters), Licence Status & Winery Held Benchmark", () => TestWizardUxAndBenchmarksAsync(rootDir))
+    ("65. Wizard UX (6 Steps, Badges, Calibration, Heatmap, Clickable Clouds, Counters), Licence Status & Winery Held Benchmark", () => TestWizardUxAndBenchmarksAsync(rootDir)),
+    ("66. Roof Gap Closure (1.25 ft Tuck + Outward Slope) & Flush Uniform Columns (0.00 in Protrusion)", () => TestRoofClosureAndFlushColumnsAsync(rootDir))
 };
 
 int passed = 0, failed = 0;
@@ -6013,6 +6014,66 @@ static async Task TestWizardUxAndBenchmarksAsync(string root)
         await app.StopAsync();
         try { Directory.Delete(tmp, true); } catch { }
     }
+}
+
+static Task TestRoofClosureAndFlushColumnsAsync(string root)
+{
+    // 1. ConstructabilityChecker catches non-uniform column sizes and exterior protrusion
+    var walls = new List<ExtractedWall>
+    {
+        new("W-S", "W1", "external", new(0, 0), new(40, 0), 10.0, 10.0, true, "concrete", 1.0, "test"),
+        new("W-E", "W1", "external", new(40, 0), new(40, 30), 10.0, 10.0, true, "concrete", 1.0, "test"),
+        new("W-N", "W1", "external", new(40, 30), new(0, 30), 10.0, 10.0, true, "concrete", 1.0, "test"),
+        new("W-W", "W1", "external", new(0, 30), new(0, 0), 10.0, 10.0, true, "concrete", 1.0, "test"),
+    };
+    var badCols = new List<ExtractedColumn>
+    {
+        new("C-1", "C1", new(0.0, 0.0), 10.0, 10.0, 10.0, 1.0, "test"),      // flush OK
+        new("C-2", "C1", new(40.6, 0.0), 10.0, 10.0, 10.0, 1.0, "test"),     // protrudes 7.2 in East!
+        new("C-3", "C1", new(20.0, 15.0), 15.0, 15.0, 10.0, 1.0, "test"),    // non-uniform 15x15 vs 10x10!
+    };
+    var colIssues = ConstructabilityChecker.CheckColumnUniformityAndFlushness(badCols, walls);
+    Assert(colIssues.Any(i => i.Key.StartsWith("COL_PROTRUDES_EXT:C-2")), "Must flag protruding exterior column C-2.");
+    Assert(colIssues.Any(i => i.Key.StartsWith("COL_SIZE_NON_UNIFORM:C-3")), "Must flag non-uniform interior column C-3.");
+
+    var goodCols = new List<ExtractedColumn>
+    {
+        new("C-1", "C1", new(0.0, 0.0), 10.0, 10.0, 10.0, 1.0, "test"),
+        new("C-2", "C1", new(40.0, 0.0), 10.0, 10.0, 10.0, 1.0, "test"),
+        new("C-3", "C1", new(20.0, 15.0), 10.0, 10.0, 10.0, 1.0, "test"),
+    };
+    Assert(ConstructabilityChecker.CheckColumnUniformityAndFlushness(goodCols, walls).Count == 0,
+        "Uniform flush 10x10 columns must produce 0 issues.");
+
+    // 2. Python builder.py pure-function check: clamp_columns_flush_to_exterior_envelope & slopeEdgeIndex
+    var bPy = File.ReadAllText(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "builder.py"));
+    Assert(bPy.Contains("def clamp_columns_flush_to_exterior_envelope"), "builder.py must define clamp_columns_flush_to_exterior_envelope.");
+    Assert(bPy.Contains("slope_edge_idx = int(geom.get(\"slopeEdgeIndex\""), "builder.py must respect explicit outward slopeEdgeIndex.");
+
+    // 3. ArchitecturePhase2Synthesizer.cs roof wing tuck >= 1.25 ft, flush overhangFt = 0.0, DominantOuterBounds, outward slopeEdgeIndex
+    var p2Cs = File.ReadAllText(Path.Combine(root, "src", "Beamforge.Core", "Geometry", "ArchitecturePhase2Synthesizer.cs"));
+    Assert(p2Cs.Contains("const double tuckFt = 1.25;"), "Wing roof junction tuck must be >= 1.25 ft.");
+    Assert(p2Cs.Contains("slopeEdgeIndex = wc.SlopeEdgeIdx"), "Wing roofs must emit explicit outward slopeEdgeIndex.");
+    Assert(p2Cs.Contains("levelOffsetFt = -0.25"), "Roofs must seat flush with -0.25 ft level offset.");
+    Assert(p2Cs.Contains("overhangFt = 0.0"), "Flush roofs must set overhangFt = 0.0 beyond outer W1 face.");
+    Assert(p2Cs.Contains("DominantOuterBounds"), "Roof synthesis must ignore stray wall endpoints via DominantOuterBounds.");
+
+    // 4. ConstructabilityChecker.CheckRoofFlushness flags oversized roofs & passes flush roofs
+    var bigRoof = new List<Point2D> { new(-1.7, -0.76), new(41.5, -0.76), new(41.5, 31.8), new(-1.7, 31.8) };
+    var roofBad = ConstructabilityChecker.CheckRoofFlushness("R-BIG", bigRoof, walls);
+    Assert(roofBad.Any(i => i.Key == "ROOF_OVERSIZED:R-BIG"), "Must flag oversized roof R-BIG.");
+    var flushRoof = new List<Point2D> { new(-0.42, -0.42), new(40.42, -0.42), new(40.42, 30.42), new(-0.42, 30.42) };
+    Assert(ConstructabilityChecker.CheckRoofFlushness("R-FLUSH", flushRoof, walls).Count == 0,
+        "Flush roof matching outer W1 face must produce 0 issues.");
+
+    // 5. Overlap/TypeMark guards present in builder.py & family_loader.py
+    Assert(bPy.Contains("def dedupe_overlapping_openings"), "builder.py must dedupe overlapping inserts.");
+    Assert(bPy.Contains("def dedupe_overlapping_walls"), "builder.py must dedupe collinear overlapping walls.");
+    Assert(bPy.Contains("def clamp_stair_run_clear_of_wing_roofs"), "builder.py must clamp stairs clear of wing roofs.");
+    var flPy = File.ReadAllText(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "family_loader.py"));
+    Assert(flPy.Contains("ALL_MODEL_TYPE_MARK"), "family_loader.py must assign unique Type Mark to duplicated symbols.");
+
+    return Task.CompletedTask;
 }
 
 sealed class InlineMockHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler

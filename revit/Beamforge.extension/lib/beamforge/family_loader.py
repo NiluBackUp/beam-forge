@@ -497,6 +497,12 @@ def _duplicate_or_reuse_symbol(doc, symbols, target_type, cat, width_in, height_
         try:
             dup = base_sym.Duplicate(dup_name)
             _apply_dimensions(dup, cat, width_in=width_in, height_in=height_in, depth_in=depth_in)
+            try:
+                p_tm = dup.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)
+                if p_tm is not None and not p_tm.IsReadOnly:
+                    p_tm.Set(str(dup_name))
+            except Exception:
+                pass
             return _activate_symbol(doc, dup)
         except Exception as ex:
             if diag_out is not None:

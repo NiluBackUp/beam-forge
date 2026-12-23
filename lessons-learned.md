@@ -714,6 +714,16 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
 - **Generalized pattern guide (`docs/guides/marine-ga-domain-patterns.json`):** Training/reference rules **only** — zero coordinates, zero hull/deck layouts, zero client names/addresses, zero project-specific IDs, zero raw PDF text. Captures signal threshold (`>= 3`), `ABL` deck datum pattern, `FR` frame spacing pattern, dual-plan sheet pattern, and empty OCR handling rule (`422 marine_vessel_ga`, `0` fake walls/columns/footings).
 - **Live check catch:** Installed `Beamforge.Backend.exe` returned `404` on `/api/domain/check` because it was last repaired before commit `2b41822` added `MarineDomainGuard`. A repair install (`scripts/train-and-verify-loop.ps1 -Repair` with Revit closed) is needed to update the installed binary; `Test 59` already verifies `422` (ship) / `200` (house) in-memory.
 
+## 58. Roof Gap Closure & Flush Uniform Column Equations (2026-12-23)
+- **Root causes found on live `AutoRunVerify20261223` (`proj_931a614e674`):**
+  1. **Roof spacing gaps:** `ArchitecturePhase2Synthesizer.cs` tucked lower L-wing roofs only `0.35 ft` (`4.2 in`) inside the upper floor envelope (`< W1/2`) and `builder.py` hardcoded `is_slope_edge = (idx_mc == 0)` (South edge) with `ROOF_LEVEL_OFFSET_PARAM = 0.0`, lifting gaps at the wall junction.
+  2. **Columns protruding & size mismatch:** SQLite stored `15×15 in` columns while `W1` was `10 in`; `builder.py` picked `max(ext_thks)` and snapped columns with a loose `snap_tol_ft = 0.75` (`9 in`!), drifting exterior columns outward past the `W1` face.
+- **Fixes applied:**
+  1. **Roof tuck & outward slope:** Increased wing tuck from `0.35 ft` → **`1.25 ft` (`15 in`)**, emitted explicit outward `slopeEdgeIndex` (`N:2, S:0, E:1, W:3`), and seated `ROOF_LEVEL_OFFSET_PARAM = -0.25 ft` in both `ArchitecturePhase2Synthesizer.cs` and `builder.py`.
+  2. **Uniform column size + flush clamp:** Set `uniform_col_in = min(pos_ext)` across exterior & interior columns, tightened grid snap to `0.40 ft`, and added pure-Python `clamp_columns_flush_to_exterior_envelope(...)` enforcing `0.00 in` protrusion past outer `W1` faces.
+  3. **Automated mathematical check:** Added `ConstructabilityChecker.CheckColumnUniformityAndFlushness(...)`, codified invariants in `docs/guides/guide.md`, and added `Test 66`.
+
+
 ## 58. Freebuf Handoff: 6-Domain Classifier, Domain-Isolated Training Buckets & 13 Archetypes (2026-12-21)
 - **Per-project domain classifier (`src/Beamforge.Core/Geometry/ProjectDomainClassifier.cs`):** 6 isolated domains (`building_residential`, `building_commercial`, `industrial_warehouse`, `marine_vessel_ga`, `civil_site`, `unknown_unsupported`). Rules-only regex signals (2 matched signals required; marine delegates to `MarineDomainGuard` with its 3-signal threshold), deterministic tie-break, and one `DomainSettings` profile per domain (pipeline action, build allowed, footings-only-at-ground, min bay, framing profile, column cap, batch size, curtain-wall/furniture/stair-void flags, isolated pad footings, Phase 2 unlock, QA review). Zero coordinates, zero client data, zero raw PDF text stored.
   - Only `marine_vessel_ga` returns HTTP 422 with 0 fake walls/columns/footings plus QA report and revision cloud note. `civil_site` is Phase 2 Site & Environment only with QA note. Empty OCR or a single weak signal returns `unknown_unsupported` (pause, never guess origin/scale/domain).
@@ -821,6 +831,42 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   - Full tests: `62 passed, 1 failed`; only Test 07 installer guard failed because Revit 2024 is open (expected). Previous build-order test now passes.
 - **Docs updated:** `docs/references/licence-audit-2026-12-23.md`, `docs/references/licence-audit.csv`, `docs/references/catalog.csv` (ResPlan, no-licence repos, commit hashes), `docs/references/REFERENCE-GUIDE.md`, `model-training/README.md` (removed NC dataset download suggestions; explicit licence rule).
 - **Commit:** local commit made; **no push** (held for human review of screenshots and logs).
+
+## 67. Live Visual Check: Stair-vs-Wing-Roof Poke-Through & Step 3 Calibration Label (2026-12-23)
+- **Found by 4× zoom on live Revit 2024 screenshot (`verify-visual-20261223/roof_junction_closeup_se.png`):**
+  1. Roof gap closure (`tuckFt=1.25`, `slopeEdgeIndex=2/0`, `levelOffsetFt=-0.25`) and flush uniform `10×10 in` columns (`BF-COL-9x12-10x10`, `0.00 in` outward protrusion) both passed visually across all 4 angles and L1 close-ups.
+  2. Two small white triangular marks poked through the south edge of the lower L-wing roof (`7DD73D-CV-P2-ROOF-WING-01`, `y=19.98..61.8`). Root cause: `builder.py` `_create_stair_outside_tx` extended the Ground Floor stair (`7DD73D-CV-STR-01`, `y=16.43→23.55`) forward along `+Y` to `min_run_ft = rise_ft * 1.25 = 12.30 ft`, pushing its top end (`y=28.73`) and default metal-plate stringer railings underneath the single-story wing roof instead of keeping the landing inside the upper floor block.
+  3. Wizard Step 3 (`wizard_ui.py`) populated `txt_o_ox`/`txt_o_oy`/`txt_o_ppf` in `_load_draft()` and `_sync_floor()` without updating `lbl_o_status.Text`, leaving `"Overlay not calibrated yet."` visible beside calibrated values.
+- **Fixes applied:**
+  1. Added pure-Python `clamp_stair_run_clear_of_wing_roofs(...)` in `revit/Beamforge.extension/lib/beamforge/builder.py` and wired it into `_create_stair_outside_tx(...)`: when a stair extension collides with any same-floor single-story wing roof polygon, `p2` is pulled back `0.75 ft` clear of the roof edge and `p1` shifts backward inside the building footprint so the entire stair lands cleanly inside the upper floor.
+  2. Updated `lbl_o_status.Text` in `wizard_ui.py` (`_load_draft` and `_sync_floor`) whenever calibration values are loaded.
+- **Rule added:** Never blindly extend a Ground Floor stair forward past a same-floor wing roof polygon; shift `p1` backward so the upper landing remains inside the upper floor footprint.
+
+## 68. Flush Roof Bounds (`overhangFt=0.0`), Revit Journal Errors & Overlap Guards (2026-12-23)
+- **Found by auditing live `VisualReCheck20261223` (`proj_49e65a24a28`) against `journal.0114.txt` and `sampleInputData.pdf` elevations (`drw_002.png`, `drw_004.png`):**
+  1. **Oversized asymmetrical roofs:** `ArchitecturePhase2Synthesizer.cs` added `1.25 ft` / `1.00 ft` eaves on top of raw `floorExtPts.Min/Max()`. A stray endpoint (`E08 y=21.23` vs `E02 y=20.54`) inflated `ROOF-01` to **`1.52 ft` (`18.2 in`)** beyond the North `W1` face, and `WING-01` stuck out **`1.26 ft` (`15 in`)** past the North face. Elevations show a **flush zero-overhang modern concrete roof**.
+  2. **`Highlighted inserts overlap` (`journal.0114.txt` L3545/L5825):** 9 overlapping door/window pairs (e.g., L2 `DR-07`/`WN-07` at `0.19 ft` apart, GF `DR-05`/`WN-15` at `1.48 ft`, `WN-02`/`WN-12`/`WN-03`).
+  3. **`Highlighted walls overlap` (`journal.0114.txt` L4976/L4980):** Collinear parallel overlapping wall segments on the same centerline band.
+  4. **Stair journal errors (`journal.0114.txt` L3656/L3703):** `min_run_ft = rise_ft * 1.25 = 12.30 ft` was too short for `17 risers × 11 in`, triggering `"Stair top end exceeds or cannot reach the top elevation"`.
+  5. **`Elements have duplicate "Type Mark" values` (`journal.0114.txt` L3540):** `family_loader.py` duplicated `FamilySymbol` types without updating `ALL_MODEL_TYPE_MARK`.
+- **Fixes applied:**
+  1. `ArchitecturePhase2Synthesizer.cs`: Added `DominantOuterBounds(...)` (selects longest H/V perimeter `W1` segments per face, ignores stray endpoints) and set **`overhangFt = 0.0`** beyond outer wall face (`+wallHalfFt`); wing roof retains `tuckFt = 1.25` **only** on the upper-floor junction edge.
+  2. `ConstructabilityChecker.cs`: Added `CheckRoofFlushness(...)` (`ROOF_OVERSIZED` when overhang `> 0.50 ft` past outer `W1` face).
+  3. `builder.py`: Added `dedupe_overlapping_openings(...)` (doors beat overlapping windows), `dedupe_overlapping_walls(...)`, and updated stair `min_run_ft = max(rise_ft * 1.48, (ceil(rise_ft/(7/12)) - 1) * (11/12))`.
+  4. `family_loader.py`: Sets unique `ALL_MODEL_TYPE_MARK = dup_name` on every duplicated `FamilySymbol`.
+  5. `Program.cs`: Expanded `Test 66` with flush-roof bounds + `CheckRoofFlushness` + overlap/TypeMark assertions.
+- **Rule added:** Never compute roof bounds from raw `Min/Max` wall endpoints or hardcoded wide eaves when architectural elevations are flush; always filter overlapping openings/walls and size stair runs by riser/tread geometry before Revit `Transaction` execution.
+
+## 69. Clean-Template Recovery, Joined-Wall Opening Clearance & Post-Commit Room Cleanup (2026-12-23)
+- **Live catches fixed:**
+  1. **Joined-wall opening conflicts (`Insert conflicts with joined Wall`):** Extended `dedupe_overlapping_openings(...)` with `sliced_walls` check (skip openings wider than their sliced wall stub or intersecting a perpendicular joined wall). Eliminated all `3` errors (`3 → 0`).
+  2. **Overlapping wall remap:** `dedupe_overlapping_walls(...)` now returns `(kept, dropped, wall_remap)` so hosted openings re-host cleanly onto surviving walls (no `Host wall not found`).
+  3. **Post-commit room cleanup:** Checking `rm.Area` pre-commit deleted valid Ground Floor rooms. Moved cleanup into a post-commit `Beamforge Room Cleanup` transaction and reconciled `del_bf_ids` out of `outcomes`/`new_count`/`existing_by_bf_id` so SQLite stays `disconnected=0`.
+  4. **Dirty template guard:** Discovered `Default-Multi-discipline.rte` had been saved over (`43 MB`) with a pre-built house inside; restored Revit's clean `05-12-2026` backup (`Default-Multi-discipline.0001.rte`, `38 MB`).
+- **Final journal audit (`journal.0119.txt`):** `0` duplicate Type Marks, `0` overlapping walls, `0` overlapping inserts, `0` joined-wall insert conflicts, `0` stair height errors, `0` identical instances, `0.000 in` roof overshoot on all outer edges. Only Revit's transient `Actual Run Width` creation notice and pre-cleanup room boundary messages remain inside the suppressed transaction log.
+
+
+
 
 
 

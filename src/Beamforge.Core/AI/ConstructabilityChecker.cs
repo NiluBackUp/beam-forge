@@ -247,6 +247,116 @@ public static class ConstructabilityChecker
             checkedEquipment);
     }
 
+    /// <summary>
+    /// Mathematical invariant check for columns:
+    ///   1. Uniformity: every column (exterior &amp; interior) shares one square size b_c = d_c = min(W1_thickness).
+    ///   2. Flushness: for exterior envelope centerline [wx0..wx1, wy0..wy1] and wall thickness t_w,
+    ///      column center (cx, cy) satisfies:
+    ///        cx in [wx0 - t_w/2 + b_c/2, wx1 + t_w/2 - b_c/2]
+    ///        cy in [wy0 - t_w/2 + b_c/2, wy1 + t_w/2 - b_c/2]
+    ///      Any protrusion &gt; 0.05 ft (0.6 in) or size mismatch &gt; 0.1 in is flagged with a revision cloud note.
+    /// </summary>
+    public static List<ConstructabilityIssue> CheckColumnUniformityAndFlushness(
+        IReadOnlyList<ExtractedColumn> columns,
+        IReadOnlyList<ExtractedWall> walls,
+        double toleranceFt = 0.05)
+    {
+        var issues = new List<ConstructabilityIssue>();
+        if (columns.Count == 0) return issues;
+
+        var modeSize = columns
+            .GroupBy(c => Math.Round(c.WidthIn, 1))
+            .OrderByDescending(g => g.Count())
+            .First().Key;
+
+        var extWalls = walls.Where(w => string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase)).ToList();
+        double wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0, twFt = 10.0 / 12.0;
+        bool hasEnv = extWalls.Count >= 2;
+        if (hasEnv)
+        {
+            var xs = extWalls.SelectMany(w => new[] { w.StartFt.X, w.EndFt.X }).ToList();
+            var ys = extWalls.SelectMany(w => new[] { w.StartFt.Y, w.EndFt.Y }).ToList();
+            wx0 = xs.Min(); wx1 = xs.Max();
+            wy0 = ys.Min(); wy1 = ys.Max();
+            var posThks = extWalls.Select(w => w.ThicknessIn).Where(t => t > 0).ToList();
+            if (posThks.Count > 0) twFt = posThks.Min() / 12.0;
+        }
+
+        foreach (var c in columns)
+        {
+            if (Math.Abs(c.WidthIn - c.DepthIn) > 0.1 || Math.Abs(c.WidthIn - modeSize) > 0.1)
+            {
+                var msg = $"Column {c.BfId} size {c.WidthIn:0.#}x{c.DepthIn:0.#} in differs from uniform {modeSize:0.#}x{modeSize:0.#} in.";
+                issues.Add(new ConstructabilityIssue(
+                    $"COL_SIZE_NON_UNIFORM:{c.BfId}", "column", c.BfId, "error", msg, $"BF QA: {msg}",
+                    $"Section at {c.BfId}", c.CenterFt.X, c.CenterFt.Y, 2.0));
+            }
+            if (!hasEnv) continue;
+            double bcFt = c.WidthIn / 12.0;
+            double minCx = wx0 - twFt * 0.5 + bcFt * 0.5;
+            double maxCx = wx1 + twFt * 0.5 - bcFt * 0.5;
+            double minCy = wy0 - twFt * 0.5 + bcFt * 0.5;
+            double maxCy = wy1 + twFt * 0.5 - bcFt * 0.5;
+            double protrudeFt = new[]
+            {
+                minCx - c.CenterFt.X,
+                c.CenterFt.X - maxCx,
+                minCy - c.CenterFt.Y,
+                c.CenterFt.Y - maxCy,
+                0.0
+            }.Max();
+            if (protrudeFt > toleranceFt)
+            {
+                var msg = $"Column {c.BfId} protrudes {protrudeFt * 12.0:0.0} in past exterior W1 face (limit {toleranceFt * 12.0:0.0} in).";
+                issues.Add(new ConstructabilityIssue(
+                    $"COL_PROTRUDES_EXT:{c.BfId}", "column", c.BfId, "error", msg, $"BF QA: {msg}",
+                    $"Section at {c.BfId}", c.CenterFt.X, c.CenterFt.Y, 2.0));
+            }
+        }
+        return issues;
+    }
+
+    /// <summary>
+    /// Ensures a roof polygon never extends beyond outer W1 wall faces by more than maxOverhangFt
+    /// (preventing oversized bounding-box roofs caused by stray wall endpoints or hardcoded wide eaves).
+    /// </summary>
+    public static List<ConstructabilityIssue> CheckRoofFlushness(
+        string roofBfId,
+        IReadOnlyList<Point2D> roofPolyFt,
+        IReadOnlyList<ExtractedWall> walls,
+        double maxOverhangFt = 0.50)
+    {
+        var issues = new List<ConstructabilityIssue>();
+        if (roofPolyFt.Count < 3 || walls.Count == 0) return issues;
+        var ext = walls.Where(w => string.Equals(w.Kind, "external", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (ext.Count < 2) return issues;
+        double twFt = ext.Where(w => w.ThicknessIn > 0).Select(w => w.ThicknessIn).DefaultIfEmpty(10.0).Min() / 12.0;
+        double hSegMinY = ext.Where(w => Math.Abs(w.EndFt.X - w.StartFt.X) >= Math.Abs(w.EndFt.Y - w.StartFt.Y))
+            .Select(w => 0.5 * (w.StartFt.Y + w.EndFt.Y)).DefaultIfEmpty(ext.Min(w => Math.Min(w.StartFt.Y, w.EndFt.Y))).Min();
+        double hSegMaxY = ext.Where(w => Math.Abs(w.EndFt.X - w.StartFt.X) >= Math.Abs(w.EndFt.Y - w.StartFt.Y))
+            .Select(w => 0.5 * (w.StartFt.Y + w.EndFt.Y)).DefaultIfEmpty(ext.Max(w => Math.Max(w.StartFt.Y, w.EndFt.Y))).Max();
+        double vSegMinX = ext.Where(w => Math.Abs(w.EndFt.Y - w.StartFt.Y) > Math.Abs(w.EndFt.X - w.StartFt.X))
+            .Select(w => 0.5 * (w.StartFt.X + w.EndFt.X)).DefaultIfEmpty(ext.Min(w => Math.Min(w.StartFt.X, w.EndFt.X))).Min();
+        double vSegMaxX = ext.Where(w => Math.Abs(w.EndFt.Y - w.StartFt.Y) > Math.Abs(w.EndFt.X - w.StartFt.X))
+            .Select(w => 0.5 * (w.StartFt.X + w.EndFt.X)).DefaultIfEmpty(ext.Max(w => Math.Max(w.StartFt.X, w.EndFt.X))).Max();
+
+        double rx0 = roofPolyFt.Min(p => p.X), rx1 = roofPolyFt.Max(p => p.X);
+        double ry0 = roofPolyFt.Min(p => p.Y), ry1 = roofPolyFt.Max(p => p.Y);
+        double ohW = (vSegMinX - twFt * 0.5) - rx0;
+        double ohE = rx1 - (vSegMaxX + twFt * 0.5);
+        double ohS = (hSegMinY - twFt * 0.5) - ry0;
+        double ohN = ry1 - (hSegMaxY + twFt * 0.5);
+        double worst = new[] { ohW, ohE, ohS, ohN, 0.0 }.Max();
+        if (worst > maxOverhangFt)
+        {
+            var msg = $"Roof {roofBfId} overhangs exterior W1 face by {worst:0.00} ft (max flush tolerance {maxOverhangFt:0.00} ft; W={ohW:0.00} E={ohE:0.00} S={ohS:0.00} N={ohN:0.00}).";
+            issues.Add(new ConstructabilityIssue(
+                $"ROOF_OVERSIZED:{roofBfId}", "roof", roofBfId, "error", msg, $"BF QA: {msg}",
+                $"Section at {roofBfId}", 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1), 3.0));
+        }
+        return issues;
+    }
+
     private static double Distance(Point2D a, Point2D b) =>
         Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
 
