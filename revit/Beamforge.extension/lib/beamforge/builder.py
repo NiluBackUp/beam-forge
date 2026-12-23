@@ -661,6 +661,189 @@ def dedupe_overlapping_openings(openings, min_gap_ft=0.15, sliced_walls=None):
     return kept, dropped
 
 
+def align_upper_floor_to_lower_load_path(upper_elements, lower_cols, lower_ext_walls, col_size_in=10.0, id_prefix="", match_tol_ft=1.50, wall_snap_tol_ft=1.20):
+    """Enforce vertical load-path continuity between an upper floor and the floor directly below.
+
+    Pure Python (IronPython 2.7 safe):
+      1. Snap upper exterior W1 wall centerlines onto parallel lower exterior W1 centerlines within wall_snap_tol_ft
+         (eliminates horizontal facade step ledges like 5.4-6.8 in between Ground Floor and Level 2).
+      2. Snap existing upper columns within match_tol_ft of any lower column EXACTLY onto (lower.x, lower.y)
+         (0.00 in eccentricity between stacked columns).
+      3. Extend missing lower exterior (W1-touching) columns that lie on/near the upper floor exterior wall envelope
+         straight upward onto (lower.x, lower.y) (never leaves an unsupported corner like A-1 with zero column;
+         never copies columns sitting out on an open lower-only wing).
+    Returns (updated_elements, stats_dict).
+    """
+    if not lower_cols and not lower_ext_walls:
+        return list(upper_elements or []), {"snappedWalls": 0, "snappedCols": 0, "extendedCols": 0}
+
+    l_wsegs = []
+    for lw in (lower_ext_walls or []):
+        lg = lw.get("geometry") or {}
+        lp1, lp2 = _seg_pts(lg)
+        if math.hypot(lp2[0] - lp1[0], lp2[1] - lp1[1]) >= 1.0:
+            is_h = abs(lp2[0] - lp1[0]) >= abs(lp2[1] - lp1[1])
+            l_wsegs.append((is_h, lp1, lp2))
+
+    # 1. Snap upper W1 walls onto matching lower W1 centerlines
+    snapped_walls = 0
+    out = []
+    upper_ext_segs = []
+    for el in (upper_elements or []):
+        if (el.get("category") or "").lower() == "wall" and ((el.get("geometry") or {}).get("kind") or "").lower() == "external":
+            nel = dict(el)
+            ng = dict(el.get("geometry") or {})
+            p1, p2 = _seg_pts(ng)
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= 1.0:
+                is_h = abs(p2[0] - p1[0]) >= abs(p2[1] - p1[1])
+                off = 0.5 * (p1[1] + p2[1]) if is_h else 0.5 * (p1[0] + p2[0])
+                a0, a1 = (min(p1[0], p2[0]), max(p1[0], p2[0])) if is_h else (min(p1[1], p2[1]), max(p1[1], p2[1]))
+                best_d = wall_snap_tol_ft
+                best_off = None
+                for lis_h, lp1, lp2 in l_wsegs:
+                    if lis_h != is_h:
+                        continue
+                    la0, la1 = (min(lp1[0], lp2[0]), max(lp1[0], lp2[0])) if is_h else (min(lp1[1], lp2[1]), max(lp1[1], lp2[1]))
+                    ov = min(a1, la1) - max(a0, la0)
+                    if ov < 1.5:
+                        continue
+                    loff = 0.5 * (lp1[1] + lp2[1]) if is_h else 0.5 * (lp1[0] + lp2[0])
+                    d = abs(off - loff)
+                    if d <= best_d:
+                        best_d = d
+                        best_off = loff
+                if best_off is not None and abs(best_off - off) > 0.01:
+                    if is_h:
+                        ng["startFt"] = {"x": round(p1[0], 4), "y": round(best_off, 4)}
+                        ng["endFt"] = {"x": round(p2[0], 4), "y": round(best_off, 4)}
+                    else:
+                        ng["startFt"] = {"x": round(best_off, 4), "y": round(p1[1], 4)}
+                        ng["endFt"] = {"x": round(best_off, 4), "y": round(p2[1], 4)}
+                    nel["geometry"] = ng
+                    snapped_walls += 1
+                    p1, p2 = _seg_pts(ng)
+                upper_ext_segs.append((is_h, p1, p2))
+            out.append(nel)
+        else:
+            out.append(el)
+
+    def _pt_near_segs(px, py, segs, tol):
+        for _is_h, sp1, sp2 in segs:
+            if _is_h:
+                sy = 0.5 * (sp1[1] + sp2[1])
+                sx0, sx1 = min(sp1[0], sp2[0]), max(sp1[0], sp2[0])
+                if abs(py - sy) <= tol and (sx0 - tol) <= px <= (sx1 + tol):
+                    return True
+            else:
+                sx = 0.5 * (sp1[0] + sp2[0])
+                sy0, sy1 = min(sp1[1], sp2[1]), max(sp1[1], sp2[1])
+                if abs(px - sx) <= tol and (sy0 - tol) <= py <= (sy1 + tol):
+                    return True
+        return False
+
+    lower_pts = []
+    for lc in (lower_cols or []):
+        cg = lc.get("geometry") or {}
+        cpt = cg.get("centerFt") or {}
+        if "x" in cpt and "y" in cpt:
+            lx, ly = float(cpt["x"]), float(cpt["y"])
+            is_ext_lc = (not l_wsegs) or _pt_near_segs(lx, ly, l_wsegs, 1.25)
+            lower_pts.append((lx, ly, is_ext_lc, lc))
+
+    # 2. Snap existing upper columns EXACTLY onto lower column centers (0.00 in eccentricity)
+    snapped_cols = 0
+    matched_upper_pts = []
+    final_out = []
+    for el in out:
+        if (el.get("category") or "").lower() == "column":
+            nel = dict(el)
+            ng = dict(el.get("geometry") or {})
+            cpt = dict(ng.get("centerFt") or {})
+            cx, cy = float(cpt.get("x", 0.0)), float(cpt.get("y", 0.0))
+            best_d = match_tol_ft
+            best_l = None
+            for lx, ly, _is_ext_lc, _lc in lower_pts:
+                d = math.hypot(cx - lx, cy - ly)
+                if d <= best_d:
+                    best_d = d
+                    best_l = (lx, ly)
+            if best_l is not None:
+                if best_d > 0.005:
+                    snapped_cols += 1
+                cpt["x"] = round(best_l[0], 4)
+                cpt["y"] = round(best_l[1], 4)
+                ng["centerFt"] = cpt
+                nel["geometry"] = ng
+                cx, cy = best_l[0], best_l[1]
+            matched_upper_pts.append((cx, cy))
+            final_out.append(nel)
+        else:
+            final_out.append(el)
+
+    # 3. Extend missing lower exterior columns onto matching upper floor exterior envelope (e.g. A-1 corner!)
+    extended_cols = 0
+    prefix = "{0}-".format(id_prefix.strip("-")) if id_prefix else ""
+    existing_ids = set(str(e.get("id") or "") for e in final_out)
+    ext_idx = 1
+    for lx, ly, is_ext_lc, lc in lower_pts:
+        if not is_ext_lc:
+            continue
+        if upper_ext_segs and not _pt_near_segs(lx, ly, upper_ext_segs, 1.50):
+            continue
+        if any(math.hypot(ux - lx, uy - ly) < 2.4 for ux, uy in matched_upper_pts):
+            continue
+        cand_id = "{0}EXT-COL-{1:02d}".format(prefix, ext_idx)
+        while cand_id in existing_ids:
+            ext_idx += 1
+            cand_id = "{0}EXT-COL-{1:02d}".format(prefix, ext_idx)
+        existing_ids.add(cand_id)
+        ext_idx += 1
+        final_out.append({
+            "id": cand_id,
+            "bfCode": "C1",
+            "category": "column",
+            "familyName": lc.get("familyName") or "Concrete-Rectangular-Column",
+            "typeName": "C1-{0:g}x{0:g}".format(float(col_size_in)),
+            "geometry": {
+                "centerFt": {"x": round(lx, 4), "y": round(ly, 4)},
+                "extendedFromLower": True,
+            },
+            "parameters": {
+                "widthIn": float(col_size_in),
+                "depthIn": float(col_size_in),
+            },
+        })
+        matched_upper_pts.append((lx, ly))
+        extended_cols += 1
+
+    # 4. Keep any upper-floor flush roof polygon synchronized with the aligned upper exterior W1 outer faces
+    if upper_ext_segs and snapped_walls > 0:
+        half_w_ft = float(col_size_in) / 24.0
+        h_ys = [0.5 * (p1[1] + p2[1]) for is_h, p1, p2 in upper_ext_segs if is_h]
+        v_xs = [0.5 * (p1[0] + p2[0]) for is_h, p1, p2 in upper_ext_segs if not is_h]
+        if h_ys and v_xs:
+            rx0, rx1 = min(v_xs) - half_w_ft, max(v_xs) + half_w_ft
+            ry0, ry1 = min(h_ys) - half_w_ft, max(h_ys) + half_w_ft
+            synced = []
+            for el in final_out:
+                if (el.get("category") or "").lower() == "roof":
+                    nel = dict(el)
+                    ng = dict(el.get("geometry") or {})
+                    ng["polygonFt"] = [
+                        {"x": round(rx0, 3), "y": round(ry0, 3)},
+                        {"x": round(rx1, 3), "y": round(ry0, 3)},
+                        {"x": round(rx1, 3), "y": round(ry1, 3)},
+                        {"x": round(rx0, 3), "y": round(ry1, 3)},
+                    ]
+                    nel["geometry"] = ng
+                    synced.append(nel)
+                else:
+                    synced.append(el)
+            final_out = synced
+
+    return final_out, {"snappedWalls": snapped_walls, "snappedCols": snapped_cols, "extendedCols": extended_cols}
+
+
 def dedupe_overlapping_walls(walls, offset_tol_ft=0.25, min_overlap_ft=1.0):
     """Remove redundant collinear overlapping wall segments to eliminate Revit 'Highlighted walls overlap' errors.
 
@@ -3287,6 +3470,20 @@ def execute_job(doc, env, job):
     datum_to_use = job.get("datum")
     pre_stats = {}
     if not job.get("preNormalized", False) and (not job.get("contextElements")) and (len(ctx_columns) > 0 or len(ctx_walls) > 0):
+        # Upper floors: align exterior W1 walls + stack/extend columns concentrically over lower floor load path!
+        if level_elev > 0.1:
+            l_cols = job.get("lowerFloorColumns") or []
+            l_ewalls = job.get("lowerFloorExteriorWalls") or []
+            if l_cols or l_ewalls:
+                ext_thks_u = [
+                    float((w.get("parameters") or {}).get("thicknessIn") or 10.0)
+                    for w in context_elements
+                    if (w.get("category") or "").lower() == "wall" and ((w.get("geometry") or {}).get("kind") or "").lower() == "external"
+                ]
+                u_col_in = min([t for t in ext_thks_u if t > 0.5] or [10.0])
+                context_elements, lp_stats = align_upper_floor_to_lower_load_path(
+                    context_elements, l_cols, l_ewalls, col_size_in=u_col_in, id_prefix=id_prefix,
+                )
         pre = prepare_floor_elements_for_build(
             context_elements,
             existing_grids=(datum_to_use or {}).get("grids") if datum_to_use else None,

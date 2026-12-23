@@ -543,6 +543,8 @@ public sealed class BridgeJob
         "foundation", "columns", "beams", "walls", "slabs", "openings", "stairs", "ceilings", "rooms", "furniture"
     ];
     public List<BridgeJobElement> Elements { get; set; } = [];
+    public List<BridgeJobElement> LowerFloorColumns { get; set; } = [];
+    public List<BridgeJobElement> LowerFloorExteriorWalls { get; set; } = [];
 }
 
 public sealed class BridgeJobElement

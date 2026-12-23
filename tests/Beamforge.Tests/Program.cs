@@ -6073,6 +6073,29 @@ static Task TestRoofClosureAndFlushColumnsAsync(string root)
     Assert(bPy.Contains("def clamp_stair_run_clear_of_wing_roofs"), "builder.py must clamp stairs clear of wing roofs.");
     var flPy = File.ReadAllText(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "family_loader.py"));
     Assert(flPy.Contains("ALL_MODEL_TYPE_MARK"), "family_loader.py must assign unique Type Mark to duplicated symbols.");
+    Assert(bPy.Contains("def align_upper_floor_to_lower_load_path"), "builder.py must enforce upper-to-lower column/wall load-path stacking.");
+    Assert(bPy.Contains("def close_exterior_wall_corners"), "builder.py must snap exterior wall corners tight.");
+
+    // 6. Vertical load-path continuity catches eccentric stacked column & missing SW corner column
+    var lCols = new List<ExtractedColumn>
+    {
+        new("LC-1", "C1", new(0, 0), 10, 10, 10, 1.0, "test"),
+        new("LC-2", "C1", new(40, 0), 10, 10, 10, 1.0, "test"),
+    };
+    var uColsBad = new List<ExtractedColumn>
+    {
+        new("UC-2", "C1", new(39.39, 0), 10, 10, 10, 1.0, "test"), // 7.3 in eccentric & LC-1 missing!
+    };
+    var vpBad = ConstructabilityChecker.CheckVerticalLoadPathContinuity(uColsBad, lCols, walls, walls);
+    Assert(vpBad.Any(i => i.Key == "COL_STACK_ECCENTRIC:UC-2"), "Must flag eccentric upper column UC-2.");
+    Assert(vpBad.Any(i => i.Key == "COL_MISSING_AT_CORNER:LC-1"), "Must flag missing upper corner column above LC-1.");
+    var uColsGood = new List<ExtractedColumn>
+    {
+        new("UC-1", "C1", new(0, 0), 10, 10, 10, 1.0, "test"),
+        new("UC-2", "C1", new(40, 0), 10, 10, 10, 1.0, "test"),
+    };
+    Assert(ConstructabilityChecker.CheckVerticalLoadPathContinuity(uColsGood, lCols, walls, walls).Count == 0,
+        "Concentrically stacked upper columns must produce 0 continuity issues.");
 
     return Task.CompletedTask;
 }

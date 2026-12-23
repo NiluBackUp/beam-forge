@@ -4161,6 +4161,45 @@ public static class BeamforgeServer
             });
         }
 
+        if (string.Equals(action, "build_floor", StringComparison.OrdinalIgnoreCase) && floor.LevelElevationFt > 0.1 && ctx is not null)
+        {
+            var lowerFloor = ctx.Repo.ListFloors(floor.ProjectId)
+                .Where(f => f.LevelElevationFt < floor.LevelElevationFt - 0.1)
+                .OrderByDescending(f => f.LevelElevationFt)
+                .FirstOrDefault();
+            if (lowerFloor is not null)
+            {
+                var lowerEls = ctx.Repo.ListElementsForFloor(lowerFloor.Id);
+                foreach (var le in lowerEls)
+                {
+                    bool isCol = string.Equals(le.Category, "column", StringComparison.OrdinalIgnoreCase);
+                    bool isExtWall = string.Equals(le.Category, "wall", StringComparison.OrdinalIgnoreCase)
+                        && (string.Equals(le.BfCode, "W1", StringComparison.OrdinalIgnoreCase)
+                            || (le.GeometryJson ?? "").Contains("\"external\"", StringComparison.OrdinalIgnoreCase));
+                    if (!isCol && !isExtWall) continue;
+                    using var lg = JsonDocument.Parse(string.IsNullOrWhiteSpace(le.GeometryJson) ? "{}" : le.GeometryJson);
+                    using var lp = JsonDocument.Parse(string.IsNullOrWhiteSpace(le.ParametersJson) ? "{}" : le.ParametersJson);
+                    var dto = new BridgeJobElement
+                    {
+                        Id = le.Id,
+                        ProjectId = le.ProjectId,
+                        FloorId = le.FloorId,
+                        BfCode = le.BfCode,
+                        Category = le.Category,
+                        FamilyName = le.FamilyName,
+                        TypeName = le.TypeName,
+                        Geometry = lg.RootElement.Clone(),
+                        Parameters = lp.RootElement.Clone(),
+                        RevitUniqueId = le.RevitUniqueId,
+                        RevitElementId = le.RevitElementId,
+                        Status = le.Status
+                    };
+                    if (isCol) job.LowerFloorColumns.Add(dto);
+                    else job.LowerFloorExteriorWalls.Add(dto);
+                }
+            }
+        }
+
         return job;
     }
 

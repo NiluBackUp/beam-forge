@@ -357,6 +357,66 @@ public static class ConstructabilityChecker
         return issues;
     }
 
+    /// <summary>
+    /// Enforces vertical load-path continuity between an upper floor and the floor directly below:
+    ///   1. Concentric stacking: upper column within matchTolFt of a lower column must have eccentricity &lt;= maxEccFt (0.05 ft).
+    ///   2. Corner/perimeter column continuity: every lower exterior column touching the upper-floor exterior envelope
+    ///      must have a stacked upper column above it (never leave an unsupported corner with zero column).
+    /// </summary>
+    public static List<ConstructabilityIssue> CheckVerticalLoadPathContinuity(
+        IReadOnlyList<ExtractedColumn> upperCols,
+        IReadOnlyList<ExtractedColumn> lowerCols,
+        IReadOnlyList<ExtractedWall> upperExtWalls,
+        IReadOnlyList<ExtractedWall> lowerExtWalls,
+        double matchTolFt = 1.50,
+        double maxEccFt = 0.05)
+    {
+        var issues = new List<ConstructabilityIssue>();
+        if (lowerCols.Count == 0) return issues;
+
+        foreach (var uc in upperCols)
+        {
+            var nearest = lowerCols
+                .Select(lc => (lc, dist: Distance(uc.CenterFt, lc.CenterFt)))
+                .OrderBy(x => x.dist)
+                .FirstOrDefault();
+            if (nearest.lc is not null && nearest.dist > maxEccFt && nearest.dist <= matchTolFt)
+            {
+                var msg = $"Upper column {uc.BfId} is offset {nearest.dist * 12.0:0.1} in from lower column {nearest.lc.BfId} (max {maxEccFt * 12.0:0.1} in).";
+                issues.Add(new ConstructabilityIssue(
+                    $"COL_STACK_ECCENTRIC:{uc.BfId}", "column", uc.BfId, "error", msg, $"BF QA: {msg}",
+                    $"Section at {uc.BfId}", uc.CenterFt.X, uc.CenterFt.Y, 2.0));
+            }
+        }
+
+        static bool NearAnyWall(Point2D pt, IReadOnlyList<ExtractedWall> walls, double tol)
+        {
+            foreach (var w in walls)
+            {
+                if (PointToSegmentDistance(pt, w.StartFt, w.EndFt, out _) <= tol)
+                    return true;
+            }
+            return false;
+        }
+
+        foreach (var lc in lowerCols)
+        {
+            if (lowerExtWalls.Count > 0 && !NearAnyWall(lc.CenterFt, lowerExtWalls, 1.25))
+                continue;
+            if (upperExtWalls.Count > 0 && !NearAnyWall(lc.CenterFt, upperExtWalls, 1.50))
+                continue;
+            bool hasAbove = upperCols.Any(uc => Distance(uc.CenterFt, lc.CenterFt) <= 2.4);
+            if (!hasAbove)
+            {
+                var msg = $"Missing upper-floor column above exterior column {lc.BfId} at ({lc.CenterFt.X:0.00}, {lc.CenterFt.Y:0.00}).";
+                issues.Add(new ConstructabilityIssue(
+                    $"COL_MISSING_AT_CORNER:{lc.BfId}", "column", lc.BfId, "error", msg, $"BF QA: {msg}",
+                    $"Section at {lc.BfId}", lc.CenterFt.X, lc.CenterFt.Y, 2.0));
+            }
+        }
+        return issues;
+    }
+
     private static double Distance(Point2D a, Point2D b) =>
         Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
 

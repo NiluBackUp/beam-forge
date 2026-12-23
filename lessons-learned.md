@@ -877,6 +877,17 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   3. **Concrete band cutting across top of Ground Floor windows:** `parms.get("sillIn")` was `None` on CV windows, so `INSTANCE_SILL_HEIGHT_PARAM` was never set, leaving Revit's default tall sill pushing window heads into the `B1` beam soffit. Fixed to default `sillIn = 36.0` and clamp head below `floor_ht - 1.30 ft`.
 - **Rule added:** When deduplicating overlapping collinear walls, always merge their non-overlapping spans; never use `val or default` on numeric zero (`0.0` slope); always set explicit sill height for windows without `sillIn`.
 
+## 72. Vertical Load-Path Continuity: Connected Stacked Columns & Missing Corner Column Synthesis (2026-12-23)
+- **Found from user's two zoomed corner screenshots:**
+  1. **Disconnected stacked SE corner column:** Level 2 corner column `COL-03 (58.94, 0.49)` sat **`7.3 in`** inward from Ground Floor `COL-02 (59.55, 0.49)` (and Level 2 `W1` walls sat `5.4–6.8 in` inward), breaking concentric load-path continuity and creating a stepped concrete facade ledge.
+  2. **Missing SW corner column (`A-1`):** Level 2 had NO column above Ground Floor `COL-01 (-0.04, 0.49)` (and none above `COL-04 (38.99, 21.11)`), leaving an unsupported building corner right beside door `DR-04`.
+- **Fixes applied:**
+  1. Added `BridgeJob.LowerFloorColumns` + `BridgeJob.LowerFloorExteriorWalls` in `Contracts.cs` and populated them automatically in `BeamforgeServer.cs` `BuildJobFromElements(...)` for every upper floor (`levelElevationFt > 0.1`), covering Manual, Auto-Run, and Six-Agent build routes.
+  2. Added pure-Python `align_upper_floor_to_lower_load_path(...)` in `builder.py` (snaps upper `W1` walls within `1.20 ft` to lower `W1` axes, snaps upper columns within `1.50 ft` EXACTLY onto lower column centers at `0.00 in` eccentricity, and extends missing lower exterior columns touching the upper `W1` envelope straight upward — never copying open lower-only wing posts).
+  3. Added `ConstructabilityChecker.CheckVerticalLoadPathContinuity(...)` (`COL_STACK_ECCENTRIC`, `COL_MISSING_AT_CORNER`), updated `docs/guides/guide.md`, and extended `Test 66` in `Program.cs`.
+- **Rule added:** Every upper-floor build must align exterior `W1` axes and columns concentrically (`0.00 in` offset) over the lower floor and auto-extend any missing lower exterior corner column touching the upper envelope.
+
+
 
 
 
