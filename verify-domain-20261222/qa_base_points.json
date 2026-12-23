@@ -1,0 +1,36 @@
+﻿{
+    "projectBasePoint":  {
+                             "sharedPositionFt":  {
+                                                      "ew":  0.0,
+                                                      "ns":  0.0,
+                                                      "elev":  0.0
+                                                  },
+                             "isShared":  false,
+                             "clipped":  null,
+                             "internalOriginFt":  {
+                                                      "z":  0.0,
+                                                      "y":  0.0,
+                                                      "x":  0.0
+                                                  },
+                             "angleToTrueNorthDeg":  0.0
+                         },
+    "timestampUtc":  "2026-12-21T19:03:46Z",
+    "surveyPoint":  {
+                        "sharedPositionFt":  {
+                                                 "ew":  0.0,
+                                                 "ns":  0.0,
+                                                 "elev":  0.0
+                                             },
+                        "isShared":  true,
+                        "clipped":  true,
+                        "internalOriginFt":  {
+                                                 "z":  0.0,
+                                                 "y":  0.0,
+                                                 "x":  0.0
+                                             },
+                        "angleToTrueNorthDeg":  0.0
+                    },
+    "activeSite":  "Default Site",
+    "ok":  true,
+    "note":  "Read-only capture; points never moved silently."
+}

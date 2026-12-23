@@ -1,0 +1,1 @@
+{"standalone":false,"offlineBadge":false,"serialStatus":"not-set","serialMasked":"","serialVerifiedOnline":false,"note":"Serial is read from the local .env only. Beamforge does not call an online licence server."}

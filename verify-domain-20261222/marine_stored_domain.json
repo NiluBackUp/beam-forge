@@ -1,0 +1,36 @@
+﻿{
+    "projectId":  "proj_a43e56ee55a",
+    "domain":  "marine_vessel_ga",
+    "displayName":  "Marine — Vessel General Arrangement (unsupported)",
+    "httpStatus":  422,
+    "isSupportedBuildingDomain":  false,
+    "isMarineDomain":  true,
+    "signalCount":  5,
+    "matchedSignals":  [
+                           "ABL",
+                           "FIRE_ZONES",
+                           "TANK_TOP",
+                           "MAIN_DECK",
+                           "NAVAL_MISC"
+                       ],
+    "message":  "Unsupported domain: Marine/Vessel GA detected (5 signals: ABL, FIRE_ZONES, TANK_TOP, MAIN_DECK, NAVAL_MISC). Refused building walls, columns, beams, and footings.",
+    "qaReport":  "Unsupported domain: Marine/Vessel GA detected (5 signals: ABL, FIRE_ZONES, TANK_TOP, MAIN_DECK, NAVAL_MISC). Refused building walls, columns, beams, and footings.",
+    "revisionCloudNote":  "BF QA: Unsupported marine/vessel GA (ABL, FIRE_ZONES, TANK_TOP, MAIN_DECK, NAVAL_MISC). Zero walls/columns/footings built.",
+    "settings":  {
+                     "pipelineAction":  "refuse_http_422",
+                     "allowedToBuildStructure":  false,
+                     "footingsOnlyAtGround":  false,
+                     "minBayFt":  0,
+                     "framingProfile":  "none",
+                     "maxColumnsPerFloor":  0,
+                     "batchTransactionSize":  0,
+                     "allowCurtainWallPanels":  false,
+                     "allowFurnitureRules":  false,
+                     "detectStairVoids":  false,
+                     "isolatedPadFootings":  false,
+                     "requiresPhase2Unlock":  false,
+                     "requiresQaReview":  true
+                 },
+    "classifiedAt":  "2026-12-21 19:09:11",
+    "updatedAt":  "2026-12-21 19:09:11"
+}

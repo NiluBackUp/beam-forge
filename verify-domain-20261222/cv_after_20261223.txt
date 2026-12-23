@@ -1,0 +1,15 @@
+CV_PROOF elapsedMs=4197 image=709x1050 origin=(14,164) pxPerFt=16.5
+  [diag] Segmented grayPixels=44442, bluePixels=2262, inkPixels=35310
+  [diag] Merged blue glazing components=9
+  [diag] Column inference: added=5 lowScoreSelectors=1
+  [diag] Dropped openings: unhostedWin=0, unhostedDoor=1, oversizedWin=0
+  [diag] Detected walls=25 (ext=12, int=13), cols=17, windows=9, doors=7, stairs=1, ocr=7
+  [bench] walls    exp=26 det=25 matched=23 missed= 3 extra= 2 maxErrIn= 6.24 meanErrIn= 0.54 missedIds=[GF-WL-I01,GF-WL-I09,GF-WL-I11] extraIds=[CV-WL-I02,CV-WL-I06]
+  [bench] columns  exp=18 det=17 matched=16 missed= 2 extra= 1 maxErrIn= 1.48 meanErrIn= 0.37 missedIds=[GF-COL-06,GF-COL-13] extraIds=[CV-COL-09]
+  [bench] windows  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 4.68 meanErrIn= 0.64 missedIds=[] extraIds=[]
+  [bench] doors    exp= 7 det= 7 matched= 5 missed= 2 extra= 2 maxErrIn= 0.80 meanErrIn= 0.41 missedIds=[GF-DR-01,GF-DR-02] extraIds=[CV-DR-01,CV-DR-04]
+  [bench] stairs   exp= 1 det= 1 matched= 1 missed= 0 extra= 0 maxErrIn= 4.97 meanErrIn= 4.97 missedIds=[] extraIds=[]
+  [extra-wall] CV-WL-I02 H (20.06,7.61)->(23.39,7.61) thk=10px CV H-band px=(345..400,284..294) avgThick=10.0px fill=1.00
+  [extra-wall] CV-WL-I06 H (0.00,19.95)->(4.30,19.95) thk=4px CV H-band px=(14..85,492..495) avgThick=4.0px fill=1.00
+  [extra-col] CV-COL-09 (32.64,23.76) src=corner_junction inf=False score=1.00 Orthogonal corner_junction (CV-WL-E04 x CV-WL-E10)
+  [ocr] tokens=7: Study(room_label@5.2,8.1) | Pianta(title@9.7,48.8) | piano(title@13.9,48.9) | terra(title@17.6,48.8) | Ground(title@22.7,48.8) | floor(title@26.9,48.8) | plan(title@30.1,48.9)

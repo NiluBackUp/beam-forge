@@ -1,0 +1,219 @@
+﻿[
+    {
+        "label":  "house",
+        "httpStatus":  200,
+        "response":  {
+                         "domain":  "building_residential",
+                         "displayName":  "Building — Residential",
+                         "isSupportedBuildingDomain":  true,
+                         "isMarineDomain":  false,
+                         "httpStatus":  200,
+                         "signalCount":  5,
+                         "matchedSignals":  [
+                                                "LEVEL_OR_FLOOR",
+                                                "BEDROOM",
+                                                "KITCHEN",
+                                                "BATH",
+                                                "HOUSE_TYPE"
+                                            ],
+                         "message":  "Domain: building_residential (5 signals: LEVEL_OR_FLOOR, BEDROOM, KITCHEN, BATH, HOUSE_TYPE). Build pipeline enabled with isolated domain settings.",
+                         "qaReport":  "Domain: building_residential (5 signals: LEVEL_OR_FLOOR, BEDROOM, KITCHEN, BATH, HOUSE_TYPE). Build pipeline enabled with isolated domain settings.",
+                         "revisionCloudNote":  "",
+                         "fakeWallsColumnsFootings":  0,
+                         "settings":  {
+                                          "pipelineAction":  "build_phase1_then_phase2",
+                                          "allowedToBuildStructure":  true,
+                                          "footingsOnlyAtGround":  true,
+                                          "minBayFt":  10,
+                                          "framingProfile":  "residential_wood_or_rc_uniform",
+                                          "maxColumnsPerFloor":  120,
+                                          "batchTransactionSize":  100,
+                                          "allowCurtainWallPanels":  false,
+                                          "allowFurnitureRules":  true,
+                                          "detectStairVoids":  true,
+                                          "isolatedPadFootings":  false,
+                                          "requiresPhase2Unlock":  false,
+                                          "requiresQaReview":  false
+                                      }
+                     }
+    },
+    {
+        "label":  "office",
+        "httpStatus":  200,
+        "response":  {
+                         "domain":  "building_commercial",
+                         "displayName":  "Building — Commercial",
+                         "isSupportedBuildingDomain":  true,
+                         "isMarineDomain":  false,
+                         "httpStatus":  200,
+                         "signalCount":  2,
+                         "matchedSignals":  [
+                                                "LOBBY",
+                                                "OFFICE"
+                                            ],
+                         "message":  "Domain: building_commercial (2 signals: LOBBY, OFFICE). Build pipeline enabled with isolated domain settings.",
+                         "qaReport":  "Domain: building_commercial (2 signals: LOBBY, OFFICE). Build pipeline enabled with isolated domain settings.",
+                         "revisionCloudNote":  "",
+                         "fakeWallsColumnsFootings":  0,
+                         "settings":  {
+                                          "pipelineAction":  "build_large_project_mode",
+                                          "allowedToBuildStructure":  true,
+                                          "footingsOnlyAtGround":  true,
+                                          "minBayFt":  20,
+                                          "framingProfile":  "commercial_rc_or_steel_frame",
+                                          "maxColumnsPerFloor":  400,
+                                          "batchTransactionSize":  250,
+                                          "allowCurtainWallPanels":  true,
+                                          "allowFurnitureRules":  true,
+                                          "detectStairVoids":  true,
+                                          "isolatedPadFootings":  false,
+                                          "requiresPhase2Unlock":  false,
+                                          "requiresQaReview":  false
+                                      }
+                     }
+    },
+    {
+        "label":  "warehouse",
+        "httpStatus":  200,
+        "response":  {
+                         "domain":  "industrial_warehouse",
+                         "displayName":  "Industrial — Warehouse / Portal Frame",
+                         "isSupportedBuildingDomain":  true,
+                         "isMarineDomain":  false,
+                         "httpStatus":  200,
+                         "signalCount":  2,
+                         "matchedSignals":  [
+                                                "LOADING_DOCK",
+                                                "WAREHOUSE"
+                                            ],
+                         "message":  "Domain: industrial_warehouse (2 signals: LOADING_DOCK, WAREHOUSE). Build pipeline enabled with isolated domain settings.",
+                         "qaReport":  "Domain: industrial_warehouse (2 signals: LOADING_DOCK, WAREHOUSE). Build pipeline enabled with isolated domain settings.",
+                         "revisionCloudNote":  "",
+                         "fakeWallsColumnsFootings":  0,
+                         "settings":  {
+                                          "pipelineAction":  "plan_and_validate_steel_profile",
+                                          "allowedToBuildStructure":  true,
+                                          "footingsOnlyAtGround":  true,
+                                          "minBayFt":  25,
+                                          "framingProfile":  "steel_portal_frame_clear_span",
+                                          "maxColumnsPerFloor":  300,
+                                          "batchTransactionSize":  150,
+                                          "allowCurtainWallPanels":  false,
+                                          "allowFurnitureRules":  false,
+                                          "detectStairVoids":  false,
+                                          "isolatedPadFootings":  true,
+                                          "requiresPhase2Unlock":  false,
+                                          "requiresQaReview":  false
+                                      }
+                     }
+    },
+    {
+        "label":  "ship",
+        "httpStatus":  422,
+        "response":  {
+                         "domain":  "marine_vessel_ga",
+                         "displayName":  "Marine — Vessel General Arrangement (unsupported)",
+                         "isSupportedBuildingDomain":  false,
+                         "isMarineDomain":  true,
+                         "httpStatus":  422,
+                         "signalCount":  5,
+                         "matchedSignals":  [
+                                                "ABL",
+                                                "FIRE_ZONES",
+                                                "TANK_TOP",
+                                                "MAIN_DECK",
+                                                "NAVAL_MISC"
+                                            ],
+                         "message":  "Unsupported domain: Marine/Vessel GA detected (5 signals: ABL, FIRE_ZONES, TANK_TOP, MAIN_DECK, NAVAL_MISC). Refused building walls, columns, beams, and footings.",
+                         "qaReport":  "Unsupported domain: Marine/Vessel GA detected (5 signals: ABL, FIRE_ZONES, TANK_TOP, MAIN_DECK, NAVAL_MISC). Refused building walls, columns, beams, and footings.",
+                         "revisionCloudNote":  "BF QA: Unsupported marine/vessel GA (ABL, FIRE_ZONES, TANK_TOP, MAIN_DECK, NAVAL_MISC). Zero walls/columns/footings built.",
+                         "fakeWallsColumnsFootings":  0,
+                         "settings":  {
+                                          "pipelineAction":  "refuse_http_422",
+                                          "allowedToBuildStructure":  false,
+                                          "footingsOnlyAtGround":  false,
+                                          "minBayFt":  0,
+                                          "framingProfile":  "none",
+                                          "maxColumnsPerFloor":  0,
+                                          "batchTransactionSize":  0,
+                                          "allowCurtainWallPanels":  false,
+                                          "allowFurnitureRules":  false,
+                                          "detectStairVoids":  false,
+                                          "isolatedPadFootings":  false,
+                                          "requiresPhase2Unlock":  false,
+                                          "requiresQaReview":  true
+                                      }
+                     }
+    },
+    {
+        "label":  "site",
+        "httpStatus":  200,
+        "response":  {
+                         "domain":  "civil_site",
+                         "displayName":  "Civil — Site / Topography (Phase 2 environment only)",
+                         "isSupportedBuildingDomain":  false,
+                         "isMarineDomain":  false,
+                         "httpStatus":  200,
+                         "signalCount":  4,
+                         "matchedSignals":  [
+                                                "CONTOUR",
+                                                "SITE_PLAN",
+                                                "GRADING",
+                                                "SETBACK"
+                                            ],
+                         "message":  "Domain: civil_site (4 signals: CONTOUR, SITE_PLAN, GRADING, SETBACK). Site/civil profile only; Phase 2 Site \u0026 Environment runs; structure build stays locked.",
+                         "qaReport":  "Domain: civil_site (4 signals: CONTOUR, SITE_PLAN, GRADING, SETBACK). Site/civil profile only; Phase 2 Site \u0026 Environment runs; structure build stays locked.",
+                         "revisionCloudNote":  "BF QA: Site/civil domain (CONTOUR, SITE_PLAN, GRADING, SETBACK). Phase 2 Site \u0026 Environment only; no building walls/columns/footings invented. QA cloud if contours/bearings are weak.",
+                         "fakeWallsColumnsFootings":  0,
+                         "settings":  {
+                                          "pipelineAction":  "phase2_site_environment_only",
+                                          "allowedToBuildStructure":  false,
+                                          "footingsOnlyAtGround":  false,
+                                          "minBayFt":  0,
+                                          "framingProfile":  "none",
+                                          "maxColumnsPerFloor":  0,
+                                          "batchTransactionSize":  0,
+                                          "allowCurtainWallPanels":  false,
+                                          "allowFurnitureRules":  false,
+                                          "detectStairVoids":  false,
+                                          "isolatedPadFootings":  false,
+                                          "requiresPhase2Unlock":  true,
+                                          "requiresQaReview":  true
+                                      }
+                     }
+    },
+    {
+        "label":  "unknown",
+        "httpStatus":  200,
+        "response":  {
+                         "domain":  "unknown_unsupported",
+                         "displayName":  "Unknown / Unsupported (needs review)",
+                         "isSupportedBuildingDomain":  false,
+                         "isMarineDomain":  false,
+                         "httpStatus":  200,
+                         "signalCount":  0,
+                         "matchedSignals":  [
+
+                                            ],
+                         "message":  "Unsupported domain: No building, industrial, or site/civil domain signals matched. Pause for review; never guess origin/scale/domain.",
+                         "qaReport":  "Unsupported domain: No building, industrial, or site/civil domain signals matched. Pause for review; never guess origin/scale/domain.",
+                         "revisionCloudNote":  "BF QA: Unsupported domain: No building, industrial, or site/civil domain signals matched. Pause for review; never guess origin/scale/domain.",
+                         "fakeWallsColumnsFootings":  0,
+                         "settings":  {
+                                          "pipelineAction":  "pause_for_review",
+                                          "allowedToBuildStructure":  false,
+                                          "footingsOnlyAtGround":  false,
+                                          "minBayFt":  0,
+                                          "framingProfile":  "none",
+                                          "maxColumnsPerFloor":  0,
+                                          "batchTransactionSize":  0,
+                                          "allowCurtainWallPanels":  false,
+                                          "allowFurnitureRules":  false,
+                                          "detectStairVoids":  false,
+                                          "isolatedPadFootings":  false,
+                                          "requiresPhase2Unlock":  true,
+                                          "requiresQaReview":  true
+                                      }
+                     }
+    }
+]

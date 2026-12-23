@@ -36,7 +36,7 @@ except ImportError:
     _url_quote = urllib.quote
 import uuid
 
-from beamforge import builder, config, detail_lines, shared_params, visual_review
+from beamforge import builder, config, detail_lines, shared_params, visual_review, wizard_ui
 from beamforge.transform import PlanTransform
 
 try:
@@ -55,6 +55,7 @@ try:
         MessageBoxButton,
         MessageBoxImage,
         MessageBoxResult,
+        TextTrimming,
         TextWrapping,
         Thickness,
         VerticalAlignment,
@@ -87,6 +88,7 @@ try:
     from System.Windows.Media import Brushes, Color, SolidColorBrush
     from System.Windows.Media.Imaging import BitmapCacheOption, BitmapImage
     from System.Windows.Shapes import Ellipse as WpfEllipse, Line as WpfLine, Rectangle as WpfRect
+    from System.Windows.Input import Key, Keyboard, ModifierKeys
     from Microsoft.Win32 import OpenFileDialog
     HAS_WPF = True
 except Exception:
@@ -197,9 +199,25 @@ def _backend_request(env, method, path, payload=None, timeout_sec=30):
                 parsed = json.loads(body_raw)
                 if isinstance(parsed, dict) and parsed.get("error"):
                     detail = parsed.get("error")
+                elif isinstance(parsed, dict) and parsed.get("message"):
+                    detail = str(parsed.get("httpStatus") or "") + " " + str(parsed.get("message"))
         except Exception:
             pass
         raise RuntimeError(detail)
+
+
+def _plain_error(ex):
+    s = str(ex)
+    low = s.lower()
+    if "refused" in low or "10061" in low or "failed to establish" in low:
+        return "Backend is not running on 127.0.0.1:8765. Click Start Backend, then try again."
+    if "422" in low or "marine" in low:
+        return "This drawing is a marine vessel plan. Beamforge stops it and does not build walls, columns, or footings."
+    if "revit" in low or "bridge" in low or "48884" in low:
+        return "Revit is not connected. Open Revit 2024 and the Beamforge panel, then try again."
+    if "timed out" in low or "timeout" in low:
+        return "The action took too long. Check the Log and try again."
+    return "Problem: " + s
 
 
 def _guess_mime_type(file_path):
@@ -1698,6 +1716,12 @@ def _apply_autorun_snapshot_impl(snap, ar_ui, state, pal, update_gates_fn, rende
     pct = float(job.get("progressPct") or 0.0)
     ar_ui["prog"].Value = max(0.0, min(100.0, pct))
     ar_ui["prog_lbl"].Text = "{0}%  —  {1}".format(int(round(pct)), str(job.get("currentLabel") or jstate))
+    if ar_ui.get("wiz_prog") is not None:
+        try:
+            ar_ui["wiz_prog"].Value = max(0.0, min(100.0, pct))
+            ar_ui["wiz_prog_lbl"].Text = "{0}%".format(int(round(pct)))
+        except Exception:
+            pass
     is_active = jstate in ("running", "paused_selector")
     state["busy"] = is_active
     ar_ui["btn_stop"].IsEnabled = is_active
@@ -1731,7 +1755,7 @@ def _save_register_to_backend(env, state, log_fn, apply_snap_fn):
     return snap
 
 
-def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, initial_page="autorun", return_handles=False):
+def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, initial_page="w_intake", return_handles=False):
     """Build the classic Windows/Revit 2024 legacy light WPF window."""
     if not HAS_WPF:
         raise RuntimeError("WPF assemblies unavailable outside Windows .NET WPF host.")
@@ -1764,7 +1788,11 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "flaggedWallIds": set(), "zoom": 1.0, "busy": False, "busyStart": None, "builtDone": False,
         "activePage": "autorun", "intakePath": None, "intakeFiles": [], "autoRunState": "idle",
         "autoRunId": None, "regRows": [],
+        "wiz": {"issues": [], "heatmap": None, "selectedIssue": None, "undo": []},
     }
+    wiz_page_map = {}
+    wiz_nav_map = {}
+    wiz_handles_ref = {"refresh": None}
 
     win = Window()
     win.Title = "Beamforge — Revit 2024"
@@ -1799,16 +1827,44 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     DockPanel.SetDock(top_bar, Dock.Top)
     top_dp = DockPanel()
     top_r = StackPanel(); top_r.Orientation = Orientation.Horizontal; DockPanel.SetDock(top_r, Dock.Right)
-    lbl_top_proj = _lbl("Project: —", fg=pal["muted"], mr=10)
+    wiz_prog_lbl = _lbl("0%", fg=pal["muted"], size=10.5, mr=4)
+    wiz_prog = ProgressBar(); wiz_prog.Width = 100; wiz_prog.Height = 14; wiz_prog.Minimum = 0; wiz_prog.Maximum = 100
+    wiz_prog.Margin = Thickness(0, 0, 8, 0); wiz_prog.VerticalAlignment = VerticalAlignment.Center
+    wiz_prog.ToolTip = "Progress of the current intake or build run."
+    btn_undo = _btn("Undo")
+    btn_undo.ToolTip = "Undo the last calibration, register, or step change (Ctrl+Z)"
+    btn_undo.IsEnabled = False
+    btn_save_draft = _btn("Save Draft")
+    btn_save_draft.ToolTip = "Save the wizard draft to local data (Ctrl+S)"
     btn_start_backend = _btn("Start Backend")
+    btn_start_backend.ToolTip = "Start the local Beamforge backend on 127.0.0.1:8765"
     btn_refresh = _btn("Refresh", mr=0)
-    top_r.Children.Add(lbl_top_proj); top_r.Children.Add(btn_start_backend); top_r.Children.Add(btn_refresh)
+    btn_refresh.ToolTip = "Refresh project, health, and licence status (F5)"
+    for c in (wiz_prog_lbl, wiz_prog, btn_undo, btn_save_draft, btn_start_backend, btn_refresh):
+        top_r.Children.Add(c)
     top_dp.Children.Add(top_r)
     top_l = StackPanel(); top_l.Orientation = Orientation.Horizontal
-    health_lbl = _lbl("Backend: checking...", bold=True, mr=12)
+    health_lbl = _lbl("Backend: checking...", bold=True, mr=10)
+    badge_border = Border(); badge_border.BorderBrush = _hex_brush(_HEX_BORDER); badge_border.BorderThickness = Thickness(1)
+    badge_border.Background = _hex_brush("#FFFFFF"); badge_border.Padding = Thickness(5, 1, 5, 1); badge_border.Margin = Thickness(0, 0, 8, 0)
+    badge_border.CornerRadius = CornerRadius(2); badge_border.VerticalAlignment = VerticalAlignment.Center
+    lbl_standalone_badge = TextBlock(); lbl_standalone_badge.Text = "Offline: checking"; lbl_standalone_badge.FontSize = 10.5
+    lbl_standalone_badge.FontWeight = FontWeights.SemiBold; lbl_standalone_badge.Foreground = _hex_brush(_HEX_MUTED)
+    lbl_standalone_badge.ToolTip = "STANDALONE OFFLINE means external AI is blocked and only offline rules/local models run."
+    badge_border.Child = lbl_standalone_badge
+    lbl_serial_status = _lbl("Serial: checking...", fg=pal["muted"], size=10.5, mr=10)
+    lbl_serial_status.ToolTip = "Serial status is read from the local .env only. No online licence check is made."
+    lbl_top_proj = _lbl("Project: —", fg=pal["muted"], mr=10, size=10.5)
+    lbl_top_proj.MaxWidth = 300; lbl_top_proj.TextTrimming = TextTrimming.CharacterEllipsis
     lbl_team_line = _lbl("AI: checking...", fg=pal["muted"], size=10.5)
-    top_l.Children.Add(health_lbl); top_l.Children.Add(lbl_team_line)
-    top_dp.Children.Add(top_l); top_bar.Child = top_dp
+    lbl_team_line.TextTrimming = TextTrimming.CharacterEllipsis; lbl_team_line.Margin = Thickness(0, 3, 0, 0)
+    for c in (health_lbl, badge_border, lbl_serial_status, lbl_top_proj):
+        top_l.Children.Add(c)
+    top_dp.Children.Add(top_l)
+    top_rows = StackPanel()
+    top_rows.Children.Add(top_dp)
+    top_rows.Children.Add(lbl_team_line)
+    top_bar.Child = top_rows
     outer.Children.Add(top_bar)
 
     # Bottom read-only Log TextBox (classic Revit panel)
@@ -1835,6 +1891,22 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         b.HorizontalContentAlignment = HorizontalAlignment.Left; b.Padding = Thickness(8, 0, 6, 0)
         return b
 
+    def _wiz_nav_btn(txt, tip):
+        b = Button(); b.Content = txt; b.Height = 34; b.Margin = Thickness(0, 0, 0, 5); b.FontSize = 12.0
+        b.FontWeight = FontWeights.SemiBold; b.HorizontalContentAlignment = HorizontalAlignment.Left
+        b.Padding = Thickness(8, 0, 6, 0); b.ToolTip = tip
+        return b
+    btn_nav_w_intake = _wiz_nav_btn("1  Intake", "Step 1: load drawings and run the domain guard (Ctrl+1)")
+    btn_nav_w_assign = _wiz_nav_btn("2  Assign", "Step 2: assign every page a role (Ctrl+2)")
+    btn_nav_w_overlay = _wiz_nav_btn("3  Overlay", "Step 3: calibrate the underlay, check the overlay, approve once (Ctrl+3)")
+    btn_nav_w_validate = _wiz_nav_btn("4  Validate", "Step 4: constructability check, clashes, revision clouds (Ctrl+4)")
+    btn_nav_w_build = _wiz_nav_btn("5  Build", "Step 5: serial build, structure first, BF_ID read-back (Ctrl+5)")
+    btn_nav_w_qa = _wiz_nav_btn("6  QA", "Step 6: QA filters, views, sheets, counters, save and rerun (Ctrl+6)")
+    for wk, wb in (("w_intake", btn_nav_w_intake), ("w_assign", btn_nav_w_assign), ("w_overlay", btn_nav_w_overlay),
+                   ("w_validate", btn_nav_w_validate), ("w_build", btn_nav_w_build), ("w_qa", btn_nav_w_qa)):
+        wiz_nav_map[wk] = wb; nav_sp.Children.Add(wb)
+    lbl_more_nav = TextBlock(); lbl_more_nav.Text = "Tools"; lbl_more_nav.FontSize = 10.0; lbl_more_nav.Foreground = _hex_brush(_HEX_MUTED)
+    lbl_more_nav.Margin = Thickness(2, 6, 0, 4); nav_sp.Children.Add(lbl_more_nav)
     btn_nav_auto = _nav_btn("Auto Run")
     btn_nav_manual = _nav_btn("Manual")
     btn_nav_agents = _nav_btn("Agents")
@@ -2107,6 +2179,10 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         pg_st_scroll.Visibility = Visibility.Visible if pk == "settings" else Visibility.Collapsed
         for k, b in (("autorun", btn_nav_auto), ("manual", btn_nav_manual), ("agents", btn_nav_agents), ("vg", btn_nav_vg), ("csm", btn_nav_csm), ("settings", btn_nav_settings)):
             b.FontWeight = FontWeights.Bold if k == pk else FontWeights.Normal
+        for wk, wv in wiz_page_map.items():
+            wv.Visibility = Visibility.Visible if wk == pk else Visibility.Collapsed
+        for wk, wb in wiz_nav_map.items():
+            wb.FontWeight = FontWeights.Bold if wk == pk else FontWeights.Normal
         if pk == "csm" and not headless:
             _refresh_csm("")
         if pk == "agents" and not headless and state.get("floorId"):
@@ -2192,7 +2268,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     btn_csm_missing.Click += _on_csm_missing
 
     # Auto-Run register + 2s heartbeat + shared ExternalEvent dispatch
-    _ar_ui = {"prog": ar_prog, "prog_lbl": ar_prog_lbl, "btn_start": btn_ar_start, "btn_stop": btn_ar_stop, "slot": ar_gallery_slot, "timer": None}
+    _ar_ui = {"prog": ar_prog, "prog_lbl": ar_prog_lbl, "btn_start": btn_ar_start, "btn_stop": btn_ar_stop, "slot": ar_gallery_slot, "timer": None, "wiz_prog": wiz_prog, "wiz_prog_lbl": wiz_prog_lbl}
     _ar_dctx = {
         "env": env, "state": state, "ar_ui": _ar_ui, "log": _log, "doc": doc, "run_in_revit": _run_in_revit, "dispatcher": win.Dispatcher,
         "runId": None, "queue": [], "cancelled": False, "pausedPayload": None,
@@ -2213,6 +2289,11 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             btn_ar_start.IsEnabled = b_cnt > 0 and not state.get("busy")
         _render_register_rows_panel(reg_rows_panel, state.get("regRows") or [], _on_chg, _on_mv)
         _on_chg()
+        try:
+            if wiz_handles_ref.get("refresh"):
+                wiz_handles_ref["refresh"]()
+        except Exception:
+            pass
 
     def _do_ar_resume(rid, retry_only):
         if not rid: return
@@ -2483,11 +2564,35 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             _refresh_team()
         except Exception as ex: _log("Probe failed: " + str(ex))
 
+    def _apply_status_badges(hres):
+        try:
+            standalone = bool(hres.get("standalone"))
+            if standalone:
+                lbl_standalone_badge.Text = "STANDALONE OFFLINE"
+                lbl_standalone_badge.Foreground = _hex_brush(_HEX_GREEN)
+            else:
+                lbl_standalone_badge.Text = "Online AI allowed"
+                lbl_standalone_badge.Foreground = _hex_brush(_HEX_MUTED)
+            lic = hres.get("licence") if isinstance(hres.get("licence"), dict) else hres
+            ss = str(lic.get("serialStatus") or "not-set")
+            if ss == "configured":
+                lbl_serial_status.Text = "Serial: " + str(lic.get("serialMasked") or "configured")
+                lbl_serial_status.Foreground = _hex_brush(_HEX_GREEN)
+            else:
+                lbl_serial_status.Text = "Serial: not set"
+                lbl_serial_status.Foreground = _hex_brush(_HEX_MUTED)
+        except Exception as ex_b:
+            _log("Status badge apply error: " + str(ex_b))
+
     def _check_health_and_load():
         if headless: return
         try:
             projs = _backend_request(env, "GET", "/api/projects", timeout_sec=5)
             health_lbl.Text = "Backend OK"; health_lbl.Foreground = pal["green"]
+            try:
+                _apply_status_badges(_backend_request(env, "GET", "/api/licence/status", timeout_sec=5))
+            except Exception as ex_h:
+                _log("Status badge error: " + str(ex_h))
             state["projects"] = projs; cmb_proj.Items.Clear()
             for p in projs: cmb_proj.Items.Add(p.get("name") or p.get("id"))
             if projs: cmb_proj.SelectedIndex = 0; lbl_top_proj.Text = "Project: " + str(projs[0].get("name") or projs[0].get("id"))
@@ -2719,6 +2824,52 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     prompt_btn.Click += _on_interpret_patch
     btn_del_refs.Click += _on_del_refs
     chk_refs.Click += lambda s, a: _redraw()
+
+    wiz_handles = wizard_ui.build_wizard({
+        "env": env, "state": state, "log": _log, "pal": pal,
+        "plain_error": _plain_error,
+        "backend_request": _backend_request,
+        "backend_base_url": _backend_base_url,
+        "switch_page": _switch_page,
+        "update_gates": _update_gates,
+        "refresh_reg_ui": _refresh_reg_ui,
+        "render_register_rows": _render_register_rows_panel,
+        "save_register_to_backend": _save_register_to_backend,
+        "apply_ar_snap": _apply_ar_snap,
+        "open_pdf": lambda: _on_ar_pdf(None, None),
+        "open_folder": lambda: _on_ar_folder(None, None),
+        "open_files": lambda: _on_ar_files(None, None),
+        "new_project": lambda: (setattr(lbl_top_proj, "Text", "Project: creating..."), _check_health_and_load(), _backend_request(env, "POST", "/api/projects", {"name": "Beamforge Project", "templateName": "Default-Multi-discipline", "revitVersion": 2024}), _check_health_and_load()),
+        "start_autorun": lambda: _on_ar_start(None, None),
+        "refresh_health": _check_health_and_load,
+        "render_overlay": render_elements_to_wpf_canvas,
+        "buildable_roles": BUILDABLE_ROLES,
+        "wiz_page_map": wiz_page_map,
+        "headless": headless,
+    })
+    for wk in ("w_intake", "w_assign", "w_overlay", "w_validate", "w_build", "w_qa"):
+        if wk in wiz_page_map:
+            pages_host.Children.Add(wiz_page_map[wk])
+    wiz_handles_ref["refresh"] = wiz_handles.get("refresh_assign")
+    if wiz_handles:
+        btn_undo.Click += lambda s, a: wiz_handles["undo"]()
+        btn_save_draft.Click += lambda s, a: wiz_handles["save_draft"]()
+        if not headless:
+            try:
+                win.KeyDown += wiz_handles["on_key"]
+            except Exception:
+                pass
+        for wk, wb in wiz_nav_map.items():
+            def _mk_wiz_nav(page_key):
+                def _h(s, a):
+                    if page_key == "w_overlay":
+                        try:
+                            wiz_handles["sync_floor"]()
+                        except Exception:
+                            pass
+                    _switch_page(page_key)
+                return _h
+            wb.Click += _mk_wiz_nav(wk)
 
     _switch_page(initial_page); _update_gates(); _refresh_reg_ui()
     handles = {

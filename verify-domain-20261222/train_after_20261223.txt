@@ -1,0 +1,42 @@
+TRAIN_CORPUS projects=163 trainProjects=130 valProjects=33 examples=17610
+  exported_jsonl=model-training\exports\multi-project-decisions.jsonl
+  exported_model=model-training\weights\local-decision-model.json
+  [task] column_has_footing       trN=1406 trAcc=0.992 trF1=0.991 | vaN=354 vaPos=168 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0011
+  [task] is_exterior_wall         trN= 676 trAcc=0.999 trF1=0.999 | vaN=164 vaPos=122 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0001
+  [task] keep_slab                trN= 145 trAcc=1.000 trF1=1.000 | vaN= 36 vaPos= 18 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0000
+  [task] mep_clearance_ok         trN= 292 trAcc=0.942 trF1=0.940 | vaN= 72 vaPos= 36 vaAcc=0.972 vaPrec=1.000 vaRec=0.944 vaF1=0.971 vaBrier=0.0467
+  [task] needs_overhead_beam      trN= 246 trAcc=1.000 trF1=1.000 | vaN= 62 vaPos= 44 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0001
+  [task] opening_clashes_column   trN= 666 trAcc=0.991 trF1=0.968 | vaN=153 vaPos= 18 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0087
+  [task] opening_fits_host_wall   trN= 739 trAcc=1.000 trF1=1.000 | vaN=171 vaPos=135 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0004
+  [task] opening_host_wall_valid  trN= 739 trAcc=0.982 trF1=0.989 | vaN=171 vaPos=135 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0114
+  [task] window_sill_valid        trN= 492 trAcc=1.000 trF1=1.000 | vaN=118 vaPos= 82 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0048
+  [domain] building_commercial      projects=60 trainProjects=48 valProjects=12 tasks=9
+    [domain-task] column_has_footing       vaN=2340 vaAcc=1.000 vaF1=1.000 vaBrier=0.0013
+    [domain-task] is_exterior_wall         vaN=104 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] keep_slab                vaN= 12 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] mep_clearance_ok         vaN= 48 vaAcc=0.958 vaF1=0.957 vaBrier=0.0455
+    [domain-task] needs_overhead_beam      vaN= 36 vaAcc=1.000 vaF1=1.000 vaBrier=0.0009
+    [domain-task] opening_clashes_column   vaN=140 vaAcc=1.000 vaF1=1.000 vaBrier=0.0103
+    [domain-task] opening_fits_host_wall   vaN=152 vaAcc=1.000 vaF1=1.000 vaBrier=0.0004
+    [domain-task] opening_host_wall_valid  vaN=152 vaAcc=0.980 vaF1=0.988 vaBrier=0.0212
+    [domain-task] window_sill_valid        vaN=120 vaAcc=1.000 vaF1=1.000 vaBrier=0.0007
+  [domain] building_residential     projects=91 trainProjects=73 valProjects=18 tasks=9
+    [domain-task] column_has_footing       vaN=354 vaAcc=1.000 vaF1=1.000 vaBrier=0.0011
+    [domain-task] is_exterior_wall         vaN=164 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] keep_slab                vaN= 36 vaAcc=1.000 vaF1=1.000 vaBrier=0.0000
+    [domain-task] mep_clearance_ok         vaN= 72 vaAcc=0.972 vaF1=0.971 vaBrier=0.0467
+    [domain-task] needs_overhead_beam      vaN= 62 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] opening_clashes_column   vaN=153 vaAcc=1.000 vaF1=1.000 vaBrier=0.0087
+    [domain-task] opening_fits_host_wall   vaN=171 vaAcc=1.000 vaF1=1.000 vaBrier=0.0004
+    [domain-task] opening_host_wall_valid  vaN=171 vaAcc=1.000 vaF1=1.000 vaBrier=0.0114
+    [domain-task] window_sill_valid        vaN=118 vaAcc=1.000 vaF1=1.000 vaBrier=0.0048
+  [domain] industrial_warehouse     projects=12 trainProjects=10 valProjects=2 tasks=9
+    [domain-task] column_has_footing       vaN= 42 vaAcc=1.000 vaF1=1.000 vaBrier=0.0026
+    [domain-task] is_exterior_wall         vaN= 10 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] keep_slab                vaN=  2 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] mep_clearance_ok         vaN=  8 vaAcc=1.000 vaF1=1.000 vaBrier=0.0258
+    [domain-task] needs_overhead_beam      vaN=  6 vaAcc=1.000 vaF1=1.000 vaBrier=0.0000
+    [domain-task] opening_clashes_column   vaN= 22 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] opening_fits_host_wall   vaN= 24 vaAcc=1.000 vaF1=1.000 vaBrier=0.0000
+    [domain-task] opening_host_wall_valid  vaN= 24 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] window_sill_valid        vaN= 18 vaAcc=1.000 vaF1=1.000 vaBrier=0.0038

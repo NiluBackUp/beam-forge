@@ -553,7 +553,8 @@ def create_qa_revision_clouds(doc, env=None, issues=None):
                 cx = float(iss.get("x", 0.0))
                 cy = float(iss.get("y", 0.0))
                 pad = float(iss.get("padFt", 2.5))
-                msg = str(iss.get("message") or "Missing parameter / clash — review RFI.")
+                msg = str(iss.get("problemText") or iss.get("message") or "Missing parameter / clash — review RFI.")
+                section_ref = str(iss.get("sectionRef") or "")
                 key = str(iss.get("key") or msg[:32]).replace(" ", "_")
                 bf_tag = "QA-RC-" + key
                 if bf_tag in existing_keys:
@@ -562,6 +563,7 @@ def create_qa_revision_clouds(doc, env=None, issues=None):
                         "viewName": family_loader.get_element_name(plan_view),
                         "status": "skipped_existing",
                         "message": msg,
+                        "sectionRef": section_ref,
                         "locationFt": {"x": cx, "y": cy},
                     })
                     continue
@@ -586,7 +588,8 @@ def create_qa_revision_clouds(doc, env=None, issues=None):
                         pass
                     clouds_created += 1
                     if tn_type_id != ElementId.InvalidElementId:
-                        TextNote.Create(doc, plan_view.Id, XYZ(cx + pad + 0.5, cy + pad, z), "BF QA: " + msg, tn_type_id)
+                        note_text = "BF QA: " + msg + ((" | Section: " + section_ref) if section_ref else "")
+                        TextNote.Create(doc, plan_view.Id, XYZ(cx + pad + 0.5, cy + pad, z), note_text, tn_type_id)
                     # Small section/reference marker tick adjacent to cloud
                     try:
                         ml = Line.CreateBound(XYZ(cx - pad - 1.2, cy, z), XYZ(cx + pad + 1.2, cy, z))
@@ -599,6 +602,7 @@ def create_qa_revision_clouds(doc, env=None, issues=None):
                         "cloudElementId": _el_id_int(rc.Id),
                         "status": "created",
                         "message": msg,
+                        "sectionRef": section_ref,
                         "locationFt": {"x": cx, "y": cy},
                     })
             except Exception as exi:

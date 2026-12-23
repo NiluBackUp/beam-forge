@@ -1,0 +1,261 @@
+SYNTH_BENCH archetype=rect-3room variant=clean-standard image=576x448 pass=True
+  [bench] walls    exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=rect-3room variant=thick-masonry-noisy image=576x448 pass=True
+  [bench] walls    exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=rect-3room variant=light-compact image=504x392 pass=True
+  [bench] walls    exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=rect-3room variant=highres-bold image=720x560 pass=True
+  [bench] walls    exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 8 matched= 7 missed= 0 extra= 1 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=l-shape-villa variant=clean-standard image=736x544 pass=True
+  [bench] walls    exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=l-shape-villa variant=thick-masonry-noisy image=736x544 pass=True
+  [bench] walls    exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=l-shape-villa variant=light-compact image=644x476 pass=True
+  [bench] walls    exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=l-shape-villa variant=highres-bold image=920x680 pass=True
+  [bench] walls    exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det=10 matched= 9 missed= 0 extra= 1 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 6 det= 6 matched= 6 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=u-shape-courtyard variant=clean-standard image=800x544 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=u-shape-courtyard variant=thick-masonry-noisy image=800x544 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=u-shape-courtyard variant=light-compact image=700x476 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=u-shape-courtyard variant=highres-bold image=1000x680 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=corridor-apartment variant=clean-standard image=800x512 pass=True
+  [bench] walls    exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=corridor-apartment variant=thick-masonry-noisy image=800x512 pass=True
+  [bench] walls    exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=corridor-apartment variant=light-compact image=700x448 pass=True
+  [bench] walls    exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=corridor-apartment variant=highres-bold image=1000x640 pass=True
+  [bench] walls    exp= 8 det= 9 matched= 8 missed= 0 extra= 1 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=12 matched=10 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=garage-porch-house variant=clean-standard image=672x640 pass=True
+  [bench] walls    exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=garage-porch-house variant=thick-masonry-noisy image=672x640 pass=True
+  [bench] walls    exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=garage-porch-house variant=light-compact image=588x560 pass=True
+  [bench] walls    exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=garage-porch-house variant=highres-bold image=840x800 pass=True
+  [bench] walls    exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 9 det= 9 matched= 9 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=commercial-frame-grid variant=clean-standard image=864x480 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=commercial-frame-grid variant=thick-masonry-noisy image=864x480 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=commercial-frame-grid variant=light-compact image=756x420 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=commercial-frame-grid variant=highres-bold image=1080x600 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=duplex-stepped-townhouse variant=clean-standard image=448x768 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=duplex-stepped-townhouse variant=thick-masonry-noisy image=448x768 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=duplex-stepped-townhouse variant=light-compact image=392x672 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=duplex-stepped-townhouse variant=highres-bold image=560x960 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp= 8 det=10 matched= 8 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=twin-wing-pavilion variant=clean-standard image=832x544 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=12 det=14 matched=12 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=twin-wing-pavilion variant=thick-masonry-noisy image=832x544 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=12 det=14 matched=12 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=twin-wing-pavilion variant=light-compact image=728x476 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=12 det=14 matched=12 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=twin-wing-pavilion variant=highres-bold image=1040x680 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=12 det=14 matched=12 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=t-shape-offices variant=clean-standard image=864x672 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=11 det=11 matched=11 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=t-shape-offices variant=thick-masonry-noisy image=864x672 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=11 det=11 matched=11 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=t-shape-offices variant=light-compact image=756x588 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=11 det=11 matched=11 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=t-shape-offices variant=highres-bold image=1080x840 pass=True
+  [bench] walls    exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=11 det=11 matched=11 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=warehouse-wide-bay variant=clean-standard image=1696x896 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=12 matched=10 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=warehouse-wide-bay variant=thick-masonry-noisy image=1696x896 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=12 matched=10 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=warehouse-wide-bay variant=light-compact image=1484x784 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=12 matched=10 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=warehouse-wide-bay variant=highres-bold image=2120x1120 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=12 matched=10 missed= 0 extra= 2 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=dense-column-grid-hall variant=clean-standard image=1376x1136 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=214 det=227 matched=214 missed= 0 extra=13 maxErrIn= 0.39 meanErrIn= 0.27
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=dense-column-grid-hall variant=thick-masonry-noisy image=1376x1136 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=214 det=227 matched=214 missed= 0 extra=13 maxErrIn= 0.39 meanErrIn= 0.27
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=dense-column-grid-hall variant=light-compact image=1204x994 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=214 det=227 matched=214 missed= 0 extra=13 maxErrIn= 0.58 meanErrIn= 0.33
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=dense-column-grid-hall variant=highres-bold image=1720x1420 pass=True
+  [bench] walls    exp= 5 det= 5 matched= 5 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=214 det=227 matched=214 missed= 0 extra=13 maxErrIn= 0.29 meanErrIn= 0.20
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 2 det= 2 matched= 2 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=h-shape-wing-building variant=clean-standard image=1056x736 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=17 det=20 matched=17 missed= 0 extra= 3 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=h-shape-wing-building variant=thick-masonry-noisy image=1056x736 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=17 det=20 matched=17 missed= 0 extra= 3 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=h-shape-wing-building variant=light-compact image=924x644 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=17 det=20 matched=17 missed= 0 extra= 3 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=h-shape-wing-building variant=highres-bold image=1320x920 pass=True
+  [bench] walls    exp=14 det=14 matched=14 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=17 det=20 matched=17 missed= 0 extra= 3 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 3 det= 3 matched= 3 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=narrow-highrise variant=clean-standard image=480x1056 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=narrow-highrise variant=thick-masonry-noisy image=480x1056 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=narrow-highrise variant=light-compact image=420x924 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH archetype=narrow-highrise variant=highres-bold image=600x1320 pass=True
+  [bench] walls    exp= 7 det= 7 matched= 7 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] columns  exp=10 det=10 matched=10 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] windows  exp= 8 det= 8 matched= 8 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+  [bench] doors    exp= 4 det= 4 matched= 4 missed= 0 extra= 0 maxErrIn= 0.00 meanErrIn= 0.00
+SYNTH_BENCH_SUMMARY total=52 passed=52 failed=0

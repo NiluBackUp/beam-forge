@@ -110,6 +110,8 @@ public sealed class EnvConfig
     }
 
     public string AppEnv => Get("BEAMFORGE_ENV", "development");
+    /// <summary>Client workflow rule: true blocks every external AI provider call. Offline rules and local models only.</summary>
+    public bool StandaloneMode => GetBool("BEAMFORGE_STANDALONE", false);
     public string Host => Get("BEAMFORGE_HOST", "127.0.0.1");
     public int Port => GetInt("BEAMFORGE_PORT", 8765);
     public string LogLevel => Get("BEAMFORGE_LOG_LEVEL", "info");

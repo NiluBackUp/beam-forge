@@ -169,6 +169,8 @@ public static class BeamforgeServer
                 dbPath = ctx.Env.DbPath,
                 appliedMigrations = ctx.AppliedMigrations,
                 hasGeminiApiKey = !string.IsNullOrWhiteSpace(ctx.Env.GeminiApiKey),
+                standalone = ctx.Env.StandaloneMode,
+                licence = BuildLicenceStatus(ctx.Env),
                 revit = envReport,
                 bridge = bridgeHealth,
                 families = new
@@ -178,6 +180,9 @@ public static class BeamforgeServer
                 }
             });
         });
+
+        // --- Licence / standalone status (local serial only; never calls an online licence server) ---
+        api.MapGet("/licence/status", (BeamforgeAppContext ctx) => Results.Ok(BuildLicenceStatus(ctx.Env)));
 
         // --- Settings (secrets stay in .env, never returned raw) ---
         api.MapGet("/settings", (BeamforgeAppContext ctx) =>
@@ -3011,6 +3016,187 @@ public static class BeamforgeServer
             return Results.Ok(parsed ?? JsonNode.Parse("{}"));
         });
 
+        // --- Offline constructability / clash check (zero AI, never invents geometry) ---
+        api.MapPost("/floors/{floorId}/constructability", async (string floorId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { ok = false, error = "Floor not found." });
+            string rawBody;
+            using (var sr = new StreamReader(req.Body))
+                rawBody = await sr.ReadToEndAsync(ct);
+            var body = string.IsNullOrWhiteSpace(rawBody) ? null : JsonNode.Parse(rawBody) as JsonObject;
+            var elements = ctx.Repo.ListElementsForFloor(floorId);
+            var extraction = BuildQaExtractionFromElements(floor, elements);
+            bool requireMep = ReadBoolValue(body, "requireMepData", true);
+            bool requireEquipment = ReadBoolValue(body, "requireEquipmentData", true);
+            double floorHeightFt = ReadNumberValue(body, "floorHeightFt") is double fh && fh > 0 ? fh : floor.FloorHeightFt;
+            var report = ConstructabilityChecker.Check(
+                extraction, floorHeightFt,
+                ParseMepInputs(body), ParseEquipmentInputs(body),
+                requireMep, requireEquipment);
+            int planned = elements.Count;
+            int verified = elements.Count(e => !string.IsNullOrWhiteSpace(e.RevitUniqueId));
+            var snap = ctx.SixAgentStore.GetLatestForFloor(floorId);
+            int lastNew = snap?.NewElementsLastBuild ?? 0;
+            var issuesOut = report.Issues.Select(i => new
+            {
+                key = i.Key,
+                category = i.Category,
+                elementBfId = i.ElementBfId,
+                severity = i.Severity,
+                problemText = i.ProblemText,
+                revisionCloudNote = i.RevisionCloudNote,
+                sectionRef = i.SectionRef,
+                x = i.XFt,
+                y = i.YFt,
+                xFt = i.XFt,
+                yFt = i.YFt,
+                padFt = i.PadFt
+            }).ToList();
+            var result = new
+            {
+                ok = true,
+                floorId,
+                floorName = floor.Name,
+                passed = report.Passed,
+                issues = issuesOut,
+                missingInfo = report.MissingInfo,
+                counters = new
+                {
+                    planned,
+                    verified,
+                    derived = report.CheckedOpenings + report.CheckedMep + report.CheckedEquipment,
+                    @new = lastNew
+                },
+                checkedChecks = new
+                {
+                    openings = report.CheckedOpenings,
+                    mep = report.CheckedMep,
+                    equipment = report.CheckedEquipment
+                },
+                storedAt = DateTimeOffset.UtcNow.ToString("o")
+            };
+            ctx.Repo.SetSetting($"constructability.{floorId}", result);
+            return Results.Ok(result);
+        });
+
+        api.MapGet("/floors/{floorId}/constructability/latest", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            var raw = ctx.Repo.GetSettingJson($"constructability.{floorId}");
+            if (string.IsNullOrWhiteSpace(raw))
+                return Results.NotFound(new { ok = false, error = "No constructability report stored for this floor yet." });
+            try { return Results.Ok(JsonNode.Parse(raw)); }
+            catch { return Results.Ok(new { ok = false, error = "Stored constructability report is unreadable." }); }
+        });
+
+        // --- Overlay diff heatmap (planned vs verified vs QA issues on the underlay grid) ---
+        api.MapGet("/floors/{floorId}/overlay-diff", (string floorId, BeamforgeAppContext ctx) =>
+        {
+            var floor = ctx.Repo.GetFloor(floorId);
+            if (floor is null) return Results.NotFound(new { ok = false, error = "Floor not found." });
+            var cal = ctx.Repo.GetFloorCalibration(floorId);
+            int imgW = cal is not null && cal.ImageWPx > 0 ? cal.ImageWPx : 709;
+            int imgH = cal is not null && cal.ImageHPx > 0 ? cal.ImageHPx : 1050;
+            const int cols = 16, rows = 20;
+            var states = new string?[cols, rows];
+            void MarkCell(double wx, double wy, string state)
+            {
+                double px, py;
+                if (cal is not null && cal.PixelsPerFoot > 0)
+                {
+                    px = cal.OriginXPx + wx * cal.PixelsPerFoot;
+                    py = cal.OriginYPx + wy * cal.PixelsPerFoot;
+                }
+                else { px = wx; py = wy; }
+                int cx = (int)Math.Floor(px / imgW * cols);
+                int cy = (int)Math.Floor(py / imgH * rows);
+                if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) return;
+                int Rank(string? s) => s == "issue" ? 3 : (s == "verified" ? 2 : (s == "planned" ? 1 : 0));
+                if (Rank(state) > Rank(states[cx, cy])) states[cx, cy] = state;
+            }
+            var elements = ctx.Repo.ListElementsForFloor(floorId);
+            int plannedWalls = 0, verifiedWalls = 0;
+            foreach (var el in elements)
+            {
+                var cat = (el.Category ?? "").Trim().ToLowerInvariant();
+                if (cat != "wall" && cat != "column") continue;
+                bool verified = !string.IsNullOrWhiteSpace(el.RevitUniqueId);
+                if (cat == "wall") { if (verified) verifiedWalls++; else plannedWalls++; }
+                var g = ParseJsonObjectOrEmpty(el.GeometryJson);
+                string state = verified ? "verified" : "planned";
+                if (cat == "wall")
+                {
+                    var s = ReadPoint2D(g, "startFt");
+                    var e = ReadPoint2D(g, "endFt");
+                    if (s is null || e is null) continue;
+                    for (int i = 0; i <= 24; i++)
+                    {
+                        double t = i / 24.0;
+                        MarkCell(s.X + (e.X - s.X) * t, s.Y + (e.Y - s.Y) * t, state);
+                    }
+                }
+                else
+                {
+                    var c = ReadPoint2D(g, "centerFt");
+                    if (c is not null) MarkCell(c.X, c.Y, state);
+                }
+            }
+            int issueCells = 0;
+            var reportRaw = ctx.Repo.GetSettingJson($"constructability.{floorId}");
+            if (!string.IsNullOrWhiteSpace(reportRaw))
+            {
+                try
+                {
+                    var rep = JsonNode.Parse(reportRaw) as JsonObject;
+                    if (rep?["issues"] is JsonArray issueArr)
+                    {
+                        foreach (var it in issueArr.OfType<JsonObject>())
+                        {
+                            var x = ReadNumberValue(it, "x") ?? 0.0;
+                            var y = ReadNumberValue(it, "y") ?? 0.0;
+                            MarkCell(x, y, "issue");
+                        }
+                    }
+                }
+                catch { }
+            }
+            var cells = new List<object>();
+            int cIssue = 0, cVerified = 0, cPlanned = 0;
+            for (int cy = 0; cy < rows; cy++)
+            {
+                for (int cx = 0; cx < cols; cx++)
+                {
+                    var st = states[cx, cy] ?? "none";
+                    if (st == "issue") { cIssue++; issueCells++; }
+                    else if (st == "verified") cVerified++;
+                    else if (st == "planned") cPlanned++;
+                    cells.Add(new { col = cx, row = cy, state = st });
+                }
+            }
+            return Results.Ok(new
+            {
+                ok = true,
+                floorId,
+                imageWPx = imgW,
+                imageHPx = imgH,
+                pixelsPerFoot = cal?.PixelsPerFoot ?? 0.0,
+                originXPx = cal?.OriginXPx ?? 0.0,
+                originYPx = cal?.OriginYPx ?? 0.0,
+                calibrated = cal is not null && cal.PixelsPerFoot > 0,
+                cols,
+                rows,
+                cells,
+                counts = new { issues = cIssue, verified = cVerified, planned = cPlanned, issuePoints = issueCells, plannedWalls, verifiedWalls },
+                legend = new
+                {
+                    issue = "Red = QA issue / clash location",
+                    verified = "Green = built and BF_ID verified",
+                    planned = "Amber = planned only (not yet built)",
+                    none = "Grey = no extracted element in this cell"
+                }
+            });
+        });
+
         api.MapPost("/projects/{projectId}/environment/run", async (string projectId, HttpRequest req, BeamforgeAppContext ctx, CancellationToken ct) =>
         {
             var proj = ctx.Repo.GetProject(projectId);
@@ -3796,6 +3982,137 @@ public static class BeamforgeServer
         // --- GitHub Releases Update Check ---
         api.MapGet("/updates/check", async (BeamforgeAppContext ctx, CancellationToken ct) =>
             Results.Ok(await ctx.Updates.CheckForUpdatesAsync(ct)));
+    }
+
+    private static object BuildLicenceStatus(EnvConfig env)
+    {
+        var serial = env.Get("BEAMFORGE_SERIAL", "").Trim();
+        bool set = serial.Length > 0;
+        string masked = !set ? "" : (serial.Length <= 4 ? "****" : "****" + serial[^4..]);
+        return new
+        {
+            standalone = env.StandaloneMode,
+            offlineBadge = env.StandaloneMode,
+            serialStatus = set ? "configured" : "not-set",
+            serialMasked = masked,
+            serialVerifiedOnline = false,
+            note = "Serial is read from the local .env only. Beamforge does not call an online licence server."
+        };
+    }
+
+    private static JsonObject ParseJsonObjectOrEmpty(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new JsonObject();
+        try { return JsonNode.Parse(json) as JsonObject ?? new JsonObject(); }
+        catch { return new JsonObject(); }
+    }
+
+    private static double? ReadNumberValue(JsonObject? obj, string key)
+    {
+        if (obj?[key] is not JsonValue v) return null;
+        if (v.TryGetValue<double>(out var d)) return d;
+        if (v.TryGetValue<int>(out var i)) return i;
+        if (v.TryGetValue<long>(out var l)) return l;
+        return null;
+    }
+
+    private static bool ReadBoolValue(JsonObject? obj, string key, bool fallback)
+    {
+        if (obj?[key] is JsonValue v)
+        {
+            if (v.TryGetValue<bool>(out var b)) return b;
+            if (v.TryGetValue<string>(out var s) && bool.TryParse(s, out var sb)) return sb;
+        }
+        return fallback;
+    }
+
+    private static Point2D? ReadPoint2D(JsonObject obj, string key)
+    {
+        if (obj[key] is JsonObject pt &&
+            ReadNumberValue(pt, "x") is double x &&
+            ReadNumberValue(pt, "y") is double y)
+            return new Point2D(x, y);
+        return null;
+    }
+
+    private static double ReadNumOrNaN(JsonObject obj, string key) => ReadNumberValue(obj, key) ?? double.NaN;
+
+    private static FloorExtraction BuildQaExtractionFromElements(FloorRecord floor, List<ElementRecord> elements)
+    {
+        var ext = new FloorExtraction { FloorName = floor.Name };
+        foreach (var el in elements)
+        {
+            var cat = (el.Category ?? "").Trim().ToLowerInvariant();
+            var g = ParseJsonObjectOrEmpty(el.GeometryJson);
+            var p = ParseJsonObjectOrEmpty(el.ParametersJson);
+            if (cat == "wall")
+            {
+                var s = ReadPoint2D(g, "startFt");
+                var e = ReadPoint2D(g, "endFt");
+                if (s is null || e is null) continue;
+                string kind = g["kind"]?.GetValue<string>() ?? "internal";
+                ext.Walls.Add(new ExtractedWall(
+                    el.Id, el.BfCode, kind, s, e,
+                    ReadNumberValue(p, "thicknessIn") ?? 6.0,
+                    ReadNumberValue(p, "heightFt") ?? floor.FloorHeightFt,
+                    ReadBoolValue(p, "isStructural", false),
+                    g["wallType"]?.GetValue<string>(), 1.0, "stored-element"));
+            }
+            else if (cat is "door" or "window" or "opening")
+            {
+                var c = ReadPoint2D(g, "centerFt");
+                if (c is null) continue;
+                ext.Openings.Add(new ExtractedOpening(
+                    el.Id, el.BfCode, cat, g["tag"]?.GetValue<string>(),
+                    g["hostWallBfId"]?.GetValue<string>() ?? "", c,
+                    ReadNumberValue(p, "widthIn") ?? 36.0,
+                    ReadNumberValue(p, "heightIn") ?? (cat == "door" ? 84.0 : 48.0),
+                    ReadNumberValue(p, "sillIn") ?? (cat == "door" ? 0.0 : 48.0),
+                    ReadNumberValue(p, "lintelIn") ?? (cat == "door" ? 84.0 : 96.0),
+                    g["swingDirection"]?.GetValue<string>(), 1.0, "stored-element"));
+            }
+        }
+        return ext;
+    }
+
+    private static List<MepClearanceInput> ParseMepInputs(JsonObject? body)
+    {
+        var list = new List<MepClearanceInput>();
+        if (body?["mep"] is not JsonArray arr) return list;
+        int n = 0;
+        foreach (var node in arr.OfType<JsonObject>())
+        {
+            n++;
+            list.Add(new MepClearanceInput(
+                node["id"]?.GetValue<string>() ?? $"MEP-{n}",
+                ReadPoint2D(node, "locationFt") ?? new Point2D(0, 0),
+                ReadNumOrNaN(node, "widthFt"),
+                ReadNumOrNaN(node, "heightFt"),
+                ReadNumOrNaN(node, "clearanceToColumnFt"),
+                ReadNumOrNaN(node, "clearanceToBeamFt"),
+                ReadNumOrNaN(node, "clearanceToWallFt")));
+        }
+        return list;
+    }
+
+    private static List<EquipmentAccessInput> ParseEquipmentInputs(JsonObject? body)
+    {
+        var list = new List<EquipmentAccessInput>();
+        if (body?["equipment"] is not JsonArray arr) return list;
+        int n = 0;
+        foreach (var node in arr.OfType<JsonObject>())
+        {
+            n++;
+            list.Add(new EquipmentAccessInput(
+                node["id"]?.GetValue<string>() ?? $"EQ-{n}",
+                ReadPoint2D(node, "locationFt") ?? new Point2D(0, 0),
+                ReadNumOrNaN(node, "widthFt"),
+                ReadNumOrNaN(node, "depthFt"),
+                ReadNumOrNaN(node, "clearanceToWallFt"),
+                ReadNumOrNaN(node, "clearanceToDoorFt"),
+                ReadNumOrNaN(node, "aisleFt")));
+        }
+        return list;
     }
 
     private static BridgeJob BuildJobFromElements(

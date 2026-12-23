@@ -546,6 +546,15 @@ public sealed class AiOrchestratorTeam
         var cacheKey = ComputeCacheKey(imageBytes, cv, floorName);
         var cacheFile = Path.Combine(_cacheDir, cacheKey + ".json");
 
+        // Standalone client-workflow rule: no external AI provider call and no external-AI cache reuse.
+        // Offline deterministic geometry rules and local models remain available to the caller.
+        if (_env.StandaloneMode)
+        {
+            logs.Add("Standalone mode (BEAMFORGE_STANDALONE=true): external AI providers blocked; offline rules and local models only.");
+            return new OrchestratorVoteReport(
+                _env.AiOrchestratorMode, false, cacheKey, [], [], [], [], [], slotEvents, 0, 0, [], logs);
+        }
+
         if (_env.AiClassifyCacheEnabled && File.Exists(cacheFile))
         {
             try

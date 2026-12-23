@@ -69,6 +69,14 @@ Raw GitHub API evidence: `verify-domain-20261222/licence_audit_json/` (local, un
 - No external dataset rows, no downloaded GitHub code, no cached external images were added.
 - Training-not-cache: the JSONL corpus and model artifact are generated fresh by `--train-corpus` on every run; they are not loaded from a cache. `model-training/exports/*.jsonl` and `model-training/weights/` stay gitignored.
 
+## UX wizard pass attribution log (2026-12-23, reference only)
+
+- BimDown (MIT, commit `bffa5e1dda6e`): ideas only for scaled underlay, render-and-check diff, per-level CSV/GeoJSON export, schedule query, and exact fix. No code copied. Our implementation uses the existing Beamforge transform, constructability checker, and overlay diff heatmap.
+- OpenBIM-FloorPlan-AI (MIT, commit `9ce84a3b7a4c`): intake classification ideas only; existing Beamforge DrawingIntakeClassifier stays in use, no code copied.
+- DynamoRevit (Apache-2.0, commit `f42290102d6f`) and RevitSdkSamples (MIT, commit `4ca6a3d6f0ae`): native Revit API pattern reference only; no code copied.
+- pyRevit (GPL-3.0, commit `58abfc96ad9b`): stays a separate installed shell. The Beamforge panel and wizard are Beamforge code in this repo. No pyRevit code copied.
+- No new third-party code or data was added by the wizard UX pass.
+
 ## Rules locked after this audit
 
 1. Audit licence and record commit hash before any external source is used.

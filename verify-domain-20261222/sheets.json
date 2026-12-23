@@ -1,0 +1,20 @@
+﻿[
+    {
+        "isNew":  true,
+        "sheetNumber":  "A-101",
+        "sheetName":  "Beamforge - Floor Plans",
+        "sheetElementId":  1204811
+    },
+    {
+        "isNew":  true,
+        "sheetNumber":  "A-102",
+        "sheetName":  "Beamforge - Elevations \u0026 Sections",
+        "sheetElementId":  1204817
+    },
+    {
+        "isNew":  true,
+        "sheetNumber":  "A-103",
+        "sheetName":  "Beamforge - 3D \u0026 Schedules (incl. Aluminium)",
+        "sheetElementId":  1204826
+    }
+]

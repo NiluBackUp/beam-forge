@@ -1,0 +1,60 @@
+{
+  "errors": [], 
+  "entries": [
+    {
+      "viewName": "L1 - Architectural", 
+      "status": "created", 
+      "cloudElementId": 1205004, 
+      "key": "ENV-PROP-MISSING", 
+      "locationFt": {
+        "y": -3.5099999999999998, 
+        "x": -4.4500000000000002
+      }, 
+      "message": "Property line bearings weak/incomplete (0 parsed); skipped invented site boundary."
+    }, 
+    {
+      "viewName": "L1 - Architectural", 
+      "status": "created", 
+      "cloudElementId": 1205023, 
+      "key": "ENV-TOPO-MISSING", 
+      "locationFt": {
+        "y": 64.799999999999997, 
+        "x": 29.549999999999997
+      }, 
+      "message": "Site contour/topography evidence missing in PDF; skipped Toposolid."
+    }, 
+    {
+      "viewName": "L1 - Architectural", 
+      "status": "created", 
+      "cloudElementId": 1205042, 
+      "key": "ENV-TREES-MISSING", 
+      "locationFt": {
+        "y": 30.645, 
+        "x": 65.549999999999997
+      }, 
+      "message": "Planting schedule not detected in PDF; skipped tree placement (never invented)."
+    }, 
+    {
+      "viewName": "L1 - Architectural", 
+      "status": "created", 
+      "cloudElementId": 1205061, 
+      "key": "ENV-WIND-MISSING", 
+      "locationFt": {
+        "y": 66.799999999999997, 
+        "x": 67.549999999999997
+      }, 
+      "message": "Wind turbine callout absent in PDF OCR; marked QA cloud and skipped."
+    }, 
+    {
+      "viewName": "L1 - Architectural", 
+      "status": "created", 
+      "cloudElementId": 1205080, 
+      "key": "ENV-PV-MISSING", 
+      "locationFt": {
+        "y": 4.4900000000000002, 
+        "x": -8.4499999999999993
+      }, 
+      "message": "Solar PV array text absent in PDF OCR; marked QA cloud and skipped (verify visually on elevation/site)."
+    }
+  ]
+}

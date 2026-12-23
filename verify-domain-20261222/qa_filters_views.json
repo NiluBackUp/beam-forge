@@ -1,0 +1,54 @@
+﻿{
+    "views":  [
+                  {
+                      "viewName":  "SLAB OVERALL 3D DRAWING",
+                      "visibleElementCount":  268,
+                      "viewElementId":  1204895
+                  },
+                  {
+                      "viewName":  "BF-3D COLUMNS ONLY",
+                      "visibleElementCount":  234,
+                      "viewElementId":  1204906
+                  },
+                  {
+                      "viewName":  "BF-3D BEAMS ONLY",
+                      "visibleElementCount":  252,
+                      "viewElementId":  1204917
+                  },
+                  {
+                      "viewName":  "BF-3D SLABS ONLY",
+                      "visibleElementCount":  224,
+                      "viewElementId":  1204928
+                  },
+                  {
+                      "viewName":  "BF-3D FOUNDATIONS ONLY",
+                      "visibleElementCount":  227,
+                      "viewElementId":  1204939
+                  },
+                  {
+                      "viewName":  "BF-3D WALLS ONLY",
+                      "visibleElementCount":  322,
+                      "viewElementId":  1204950
+                  }
+              ],
+    "filtersCreated":  11,
+    "errors":  [
+
+               ],
+    "ok":  true,
+    "totalFilters":  11,
+    "viewsCreated":  6,
+    "groupCounts":  {
+                        "R1":  2,
+                        "WASH":  2,
+                        "F1":  8,
+                        "Ground Floor SLAB LIVING":  1,
+                        "W2":  28,
+                        "C1":  18,
+                        "B1":  35,
+                        "Level 2 SLAB LIVING":  1,
+                        "Ground Floor SLAB MAIN":  1,
+                        "W1":  27,
+                        "Level 2 SLAB MAIN":  1
+                    }
+}

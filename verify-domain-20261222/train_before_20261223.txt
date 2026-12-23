@@ -1,0 +1,26 @@
+TRAIN_CORPUS projects=163 trainProjects=130 valProjects=33 examples=12104
+  exported_jsonl=model-training\exports\multi-project-decisions.jsonl
+  exported_model=model-training\weights\local-decision-model.json
+  [task] column_has_footing       trN=1406 trAcc=0.992 trF1=0.991 | vaN=354 vaPos=168 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0010
+  [task] is_exterior_wall         trN= 676 trAcc=0.999 trF1=0.999 | vaN=164 vaPos=122 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0001
+  [task] keep_slab                trN= 145 trAcc=1.000 trF1=1.000 | vaN= 36 vaPos= 18 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0000
+  [task] needs_overhead_beam      trN= 246 trAcc=1.000 trF1=1.000 | vaN= 62 vaPos= 44 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0001
+  [task] opening_clashes_column   trN= 666 trAcc=0.991 trF1=0.968 | vaN=153 vaPos= 18 vaAcc=1.000 vaPrec=1.000 vaRec=1.000 vaF1=1.000 vaBrier=0.0084
+  [domain] building_commercial      projects=60 trainProjects=48 valProjects=12 tasks=5
+    [domain-task] column_has_footing       vaN=2340 vaAcc=1.000 vaF1=1.000 vaBrier=0.0013
+    [domain-task] is_exterior_wall         vaN=104 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] keep_slab                vaN= 12 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] needs_overhead_beam      vaN= 36 vaAcc=1.000 vaF1=1.000 vaBrier=0.0009
+    [domain-task] opening_clashes_column   vaN=140 vaAcc=1.000 vaF1=1.000 vaBrier=0.0106
+  [domain] building_residential     projects=91 trainProjects=73 valProjects=18 tasks=5
+    [domain-task] column_has_footing       vaN=354 vaAcc=1.000 vaF1=1.000 vaBrier=0.0010
+    [domain-task] is_exterior_wall         vaN=164 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] keep_slab                vaN= 36 vaAcc=1.000 vaF1=1.000 vaBrier=0.0000
+    [domain-task] needs_overhead_beam      vaN= 62 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] opening_clashes_column   vaN=153 vaAcc=1.000 vaF1=1.000 vaBrier=0.0084
+  [domain] industrial_warehouse     projects=12 trainProjects=10 valProjects=2 tasks=5
+    [domain-task] column_has_footing       vaN= 42 vaAcc=1.000 vaF1=1.000 vaBrier=0.0027
+    [domain-task] is_exterior_wall         vaN= 10 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] keep_slab                vaN=  2 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001
+    [domain-task] needs_overhead_beam      vaN=  6 vaAcc=1.000 vaF1=1.000 vaBrier=0.0000
+    [domain-task] opening_clashes_column   vaN= 22 vaAcc=1.000 vaF1=1.000 vaBrier=0.0001

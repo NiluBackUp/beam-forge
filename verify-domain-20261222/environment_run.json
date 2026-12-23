@@ -1,0 +1,132 @@
+﻿{
+    "ok":  true,
+    "phaseStatus":  "phase-2-active",
+    "structurePlannedCount":  135,
+    "structureVerifiedCount":  122,
+    "environmentPlannedCount":  0,
+    "environmentVerifiedCount":  0,
+    "environmentNewCount":  0,
+    "environmentSkippedCount":  0,
+    "skippedWeakInputCount":  5,
+    "plantingScheduleCount":  0,
+    "propertyBearingCount":  0,
+    "summaryNotes":  [
+
+                     ],
+    "qaIssues":  [
+                     {
+                         "key":  "ENV-PROP-MISSING",
+                         "x":  -4.45,
+                         "y":  -3.51,
+                         "padFt":  3,
+                         "message":  "Property line bearings weak/incomplete (0 parsed); skipped invented site boundary."
+                     },
+                     {
+                         "key":  "ENV-TOPO-MISSING",
+                         "x":  29.549999999999997,
+                         "y":  64.8,
+                         "padFt":  3,
+                         "message":  "Site contour/topography evidence missing in PDF; skipped Toposolid."
+                     },
+                     {
+                         "key":  "ENV-TREES-MISSING",
+                         "x":  65.55,
+                         "y":  30.645,
+                         "padFt":  3,
+                         "message":  "Planting schedule not detected in PDF; skipped tree placement (never invented)."
+                     },
+                     {
+                         "key":  "ENV-WIND-MISSING",
+                         "x":  67.55,
+                         "y":  66.8,
+                         "padFt":  2.5,
+                         "message":  "Wind turbine callout absent in PDF OCR; marked QA cloud and skipped."
+                     },
+                     {
+                         "key":  "ENV-PV-MISSING",
+                         "x":  -8.45,
+                         "y":  4.49,
+                         "padFt":  2.5,
+                         "message":  "Solar PV array text absent in PDF OCR; marked QA cloud and skipped (verify visually on elevation/site)."
+                     }
+                 ],
+    "revitResult":  {
+                        "ok":  true,
+                        "verifiedBfIds":  [
+
+                                          ],
+                        "environmentErrorCount":  0,
+                        "errors":  [
+
+                                   ],
+                        "environmentPlannedCount":  0,
+                        "environmentNewCount":  0,
+                        "qaClouds":  {
+                                         "cloudsCreated":  5,
+                                         "rfiCount":  5,
+                                         "rfiEntries":  [
+                                                            {
+                                                                "viewName":  "L1 - Architectural",
+                                                                "status":  "created",
+                                                                "cloudElementId":  1205004,
+                                                                "key":  "ENV-PROP-MISSING",
+                                                                "locationFt":  {
+                                                                                   "y":  -3.5099999999999998,
+                                                                                   "x":  -4.4500000000000002
+                                                                               },
+                                                                "message":  "Property line bearings weak/incomplete (0 parsed); skipped invented site boundary."
+                                                            },
+                                                            {
+                                                                "viewName":  "L1 - Architectural",
+                                                                "status":  "created",
+                                                                "cloudElementId":  1205023,
+                                                                "key":  "ENV-TOPO-MISSING",
+                                                                "locationFt":  {
+                                                                                   "y":  64.799999999999997,
+                                                                                   "x":  29.549999999999997
+                                                                               },
+                                                                "message":  "Site contour/topography evidence missing in PDF; skipped Toposolid."
+                                                            },
+                                                            {
+                                                                "viewName":  "L1 - Architectural",
+                                                                "status":  "created",
+                                                                "cloudElementId":  1205042,
+                                                                "key":  "ENV-TREES-MISSING",
+                                                                "locationFt":  {
+                                                                                   "y":  30.645,
+                                                                                   "x":  65.549999999999997
+                                                                               },
+                                                                "message":  "Planting schedule not detected in PDF; skipped tree placement (never invented)."
+                                                            },
+                                                            {
+                                                                "viewName":  "L1 - Architectural",
+                                                                "status":  "created",
+                                                                "cloudElementId":  1205061,
+                                                                "key":  "ENV-WIND-MISSING",
+                                                                "locationFt":  {
+                                                                                   "y":  66.799999999999997,
+                                                                                   "x":  67.549999999999997
+                                                                               },
+                                                                "message":  "Wind turbine callout absent in PDF OCR; marked QA cloud and skipped."
+                                                            },
+                                                            {
+                                                                "viewName":  "L1 - Architectural",
+                                                                "status":  "created",
+                                                                "cloudElementId":  1205080,
+                                                                "key":  "ENV-PV-MISSING",
+                                                                "locationFt":  {
+                                                                                   "y":  4.4900000000000002,
+                                                                                   "x":  -8.4499999999999993
+                                                                               },
+                                                                "message":  "Solar PV array text absent in PDF OCR; marked QA cloud and skipped (verify visually on elevation/site)."
+                                                            }
+                                                        ],
+                                         "errors":  [
+
+                                                    ],
+                                         "ok":  true
+                                     },
+                        "environmentVerifiedCount":  0,
+                        "environmentSkippedCount":  0
+                    }
+}

@@ -137,8 +137,10 @@ var tests = new List<(string Name, Func<Task> Body)>
     ("60. Domain Classifier (6 Isolated Domains), Per-Domain Training Buckets & 13 Synthetic Archetypes", () => TestDomainClassificationAndIsolationAsync(rootDir)),
     ("61. Per-Project Domain Profile in SQLite: Saved Before Extraction, Reused by projectId & Isolated Across Projects", () => TestProjectDomainProfilePersistenceAsync(rootDir)),
         ("62. Domain Routing in pdf-auto-detect: civil_site -> Phase 2 Site Only, unknown_unsupported -> Pause + QA Note (0 Structure)", () => TestDomainRoutingInPdfAutoDetectAsync(rootDir)),
-    ("63. End-to-End pdf-auto-detect Routing Through OCR Classifier: civil_site and unknown_unsupported Without Pre-Seeded Profile", () => TestPdfAutoDetectEndToEndNoPreseedAsync(rootDir))
-};
+    ("63. End-to-End pdf-auto-detect Routing Through OCR Classifier: civil_site and unknown_unsupported Without Pre-Seeded Profile", () => TestPdfAutoDetectEndToEndNoPreseedAsync(rootDir)),
+    ("64. Standalone Offline AI Block, Marine Pattern Hygiene & Constructability QA (Cloud + Section + Problem Text)", () => TestStandaloneMarineHygieneAndConstructabilityAsync(rootDir)),
+    ("65. Wizard UX (6 Steps, Badges, Calibration, Heatmap, Clickable Clouds, Counters), Licence Status & Winery Held Benchmark", () => TestWizardUxAndBenchmarksAsync(rootDir))
+};
 
 int passed = 0, failed = 0;
 foreach (var (name, body) in tests)
@@ -2134,8 +2136,8 @@ static Task TestMultiProjectTrainingAndEvalAsync(string root)
     Assert(examples.Count >= 1200, $"Expected >=1200 multi-project training examples, got {examples.Count}");
 
     var artifact = LocalDecisionTrainer.TrainAndEvaluate(examples);
-    Assert(artifact.Tasks.Count == 9, $"Expected 9 trained binary decision tasks (5 core + 4 constructability), got {artifact.Tasks.Count}");
-    foreach (var requiredTask in new[] { "window_sill_valid", "opening_host_wall_valid", "opening_fits_host_wall", "mep_clearance_ok" })
+    Assert(artifact.Tasks.Count == 10, $"Expected 10 trained binary decision tasks (5 core + 5 constructability), got {artifact.Tasks.Count}");
+    foreach (var requiredTask in new[] { "window_sill_valid", "opening_host_wall_valid", "opening_fits_host_wall", "mep_clearance_ok", "equipment_access_ok" })
         Assert(artifact.Tasks.ContainsKey(requiredTask), $"Missing constructability task '{requiredTask}'");
     foreach (var (task, m) in artifact.Tasks)
     {
@@ -2188,6 +2190,11 @@ static Task TestMultiProjectTrainingAndEvalAsync(string root)
         var (mepClash, mepClashConf, _) = loaded.Predict("mep_clearance_ok", [1.5, 1.0, -0.25, 2.0, 1.0], domain: resDomain);
         Assert(mepOk == "yes" && mepOkConf >= 0.75, $"Expected MEP clearance=yes, got {mepOk} ({mepOkConf:0.00})");
         Assert(mepClash == "no" && mepClashConf >= 0.75, $"Expected MEP column clash=no, got {mepClash} ({mepClashConf:0.00})");
+
+        var (eqOk, eqOkConf, _) = loaded.Predict("equipment_access_ok", [3.0, 2.0, 1.5, 4.0, 4.0], domain: resDomain);
+        var (eqTight, eqTightConf, _) = loaded.Predict("equipment_access_ok", [3.0, 2.0, 0.2, 4.0, 4.0], domain: resDomain);
+        Assert(eqOk == "yes" && eqOkConf >= 0.75, $"Expected equipment access=yes, got {eqOk} ({eqOkConf:0.00})");
+        Assert(eqTight == "no" && eqTightConf >= 0.75, $"Expected tight equipment gap=no, got {eqTight} ({eqTightConf:0.00})");
     }
     finally
     {
@@ -5733,7 +5740,7 @@ static async Task TestPdfAutoDetectEndToEndNoPreseedAsync(string root)
     }
 }
 
-static async Task TestMarineDomainGuardAndApiAsync(string root)
+static async Task TestMarineDomainGuardAndApiAsync(string root)
 {
     // 1. NSMV Phase 3 ship GA signals must trigger clean refusal with 0 fake building elements
     var nsmvLines = new[]
@@ -5797,6 +5804,209 @@ static async Task TestMarineDomainGuardAndApiAsync(string root)
 
         var rHouse = await http.PostAsync("/api/domain/check", new StringContent(JsonSerializer.Serialize(new { ocrLines = houseLines, fileName = "sampleInputData.pdf" }), Encoding.UTF8, "application/json"));
         Assert(rHouse.IsSuccessStatusCode, $"Expected 200 for house plan, got {(int)rHouse.StatusCode}");
+    }
+    finally
+    {
+        await app.StopAsync();
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+}
+
+static async Task TestStandaloneMarineHygieneAndConstructabilityAsync(string root)
+{
+    // 1. Standalone rule: external AI providers and external-AI cache are blocked; offline rules/local models remain.
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_standalone_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_STANDALONE=true
+        GEMINI_API_KEY=test-standalone-key
+        """);
+    try
+    {
+        var envCfg = new EnvConfig(root, envPath);
+        Assert(envCfg.StandaloneMode, "BEAMFORGE_STANDALONE=true must set StandaloneMode.");
+        int externalCalls = 0;
+        var team = new AiOrchestratorTeam(envCfg, customClassifier: (_, _, _, _, _, _, _) =>
+        {
+            externalCalls++;
+            throw new InvalidOperationException("External AI must not run in standalone mode");
+        });
+        var cv = new CandidatePlanGeometry("Ground", 1, 1, 0, 0, 16.0, [], [], [], [], [], []);
+        var report = await team.ClassifyWithTeamAsync([], "image/png", cv, "Ground", new JsonObject());
+        Assert(externalCalls == 0, $"Standalone mode must make 0 external AI calls, got {externalCalls}");
+        Assert(report.ProviderResults.Count == 0 && report.Provenance.Count == 0, "Standalone mode must return zero provider results.");
+        Assert(report.Logs.Any(l => l.Contains("Standalone mode")), "Standalone mode must log the offline-only rule.");
+    }
+    finally
+    {
+        try { Directory.Delete(tmp, true); } catch { }
+    }
+
+    // 2. Marine pattern guide: general rules only, zero NSMV-specific datum/layout values or identity.
+    var guide = await File.ReadAllTextAsync(Path.Combine(root, "docs", "guides", "marine-ga-domain-patterns.json"));
+    foreach (var key in new[] { "minDistinctSignals", "deckDatumPattern", "frameSpacingPattern", "dualPlanSheetPattern", "emptyOcrHandling" })
+        Assert(guide.Contains(key), $"Marine pattern guide missing '{key}'");
+    foreach (var forbidden in new[] { "2015-017", "159.74", "154.00", "33900", "16800", "1980", "NSMV" })
+        Assert(!guide.Contains(forbidden), $"Marine pattern guide must stay general and not cache NSMV value '{forbidden}'");
+
+    // 3. Offline constructability checker: cloud + section + problem text, missing/clash info, zero invented geometry.
+    var plan = new FloorExtraction { FloorName = "QA Study" };
+    plan.Walls.Add(new ExtractedWall("W1", "W1", "external", new(0, 0), new(20, 0), 10, 10, true, "W1", 1, "test"));
+    plan.Openings.Add(new ExtractedOpening("WIN-LOW", "WIN1", "window", "t", "W1", new(4, 0), 36, 48, 24, 72, null, 1, "test"));
+    plan.Openings.Add(new ExtractedOpening("WIN-MISSING", "WIN1", "window", "t", "NO-HOST", new(6, 3), 36, 48, 48, 96, null, 1, "test"));
+    plan.Openings.Add(new ExtractedOpening("WIN-EDGE", "WIN1", "window", "t", "W1", new(19.8, 0), 36, 48, 48, 96, null, 1, "test"));
+    plan.Openings.Add(new ExtractedOpening("WIN-FIT", "WIN1", "window", "t", "W1", new(12, 0), 36, 48, 48, 96, null, 1, "test"));
+    int wallCountBefore = plan.Walls.Count, openingCountBefore = plan.Openings.Count;
+    var missing = ConstructabilityChecker.Check(plan, 10.0, requireMepData: true, requireEquipmentData: true);
+    Assert(!missing.Passed, "Plan with sill, host-wall and edge clashes must not pass constructability.");
+    Assert(missing.Issues.Any(i => i.Key.StartsWith("WINDOW_SILL_BELOW_MIN")), "Low window sill must create a QA issue.");
+    Assert(missing.Issues.Any(i => i.Key.StartsWith("HOST_WALL_MISSING")), "Missing host wall must create a QA issue.");
+    Assert(missing.Issues.Any(i => i.Key.StartsWith("OPENING_EDGE_CLASH")), "Opening edge clash must create a QA issue.");
+    Assert(!missing.Issues.Any(i => i.ElementBfId == "WIN-FIT"), "Fitting window must not be flagged.");
+    Assert(missing.Issues.Any(i => i.Key == "MEP_DATA_MISSING") && missing.Issues.Any(i => i.Key == "EQUIPMENT_DATA_MISSING"),
+        "Missing MEP/equipment info must be reported, never invented.");
+    Assert(missing.Issues.All(i => i.ProblemText.Length > 10 && i.RevisionCloudNote.StartsWith("BF QA: ") && i.SectionRef.Length > 0 && i.PadFt >= 1.0),
+        "Every QA issue must carry problem text, revision-cloud note and section reference.");
+    Assert(plan.Walls.Count == wallCountBefore && plan.Openings.Count == openingCountBefore, "Checker must not add geometry.");
+
+    var mep = new[]
+    {
+        new MepClearanceInput("MEP-1", new(5, 5), 1.5, 1.0, 0.2, 2.0, 1.0),
+        new MepClearanceInput("MEP-2", new(8, 5), 1.5, 1.0, 0.8, 2.0, 1.0)
+    };
+    var eq = new[]
+    {
+        new EquipmentAccessInput("EQ-1", new(10, 5), 3, 2, 0.2, 4, 4),
+        new EquipmentAccessInput("EQ-2", new(15, 5), 3, 2, 1.5, 4, 4)
+    };
+    var clash = ConstructabilityChecker.Check(plan, 10.0, mep, eq);
+    Assert(clash.Issues.Any(i => i.ElementBfId == "MEP-1" && i.Key.StartsWith("MEP_CLEARANCE_CLASH")), "Tight MEP clearance must flag.");
+    Assert(!clash.Issues.Any(i => i.ElementBfId == "MEP-2"), "Clear MEP item must not flag.");
+    Assert(clash.Issues.Any(i => i.ElementBfId == "EQ-1" && i.Key.StartsWith("EQUIPMENT_ACCESS_CLASH")), "Tight equipment gap must flag.");
+    Assert(!clash.Issues.Any(i => i.ElementBfId == "EQ-2"), "Accessible equipment must not flag.");
+
+    var qaPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "qa_filters_views.py"));
+    Assert(qaPy.Contains("problemText") && qaPy.Contains("sectionRef"), "QA revision cloud script must record problem text and section reference.");
+}
+
+static async Task TestWizardUxAndBenchmarksAsync(string root)
+{
+    // 1. Static UI guard: 6-step wizard, legacy look, badges, calibration, heatmap, clickable clouds, undo/draft/shortcuts
+    var panelPy = await File.ReadAllTextAsync(Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "panel_ui.py"));
+    var wizPyPath = Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "wizard_ui.py");
+    Assert(File.Exists(wizPyPath), "wizard_ui.py must exist.");
+    var wizPy = await File.ReadAllTextAsync(wizPyPath);
+    foreach (var step in new[] { "1  Intake", "2  Assign", "3  Overlay", "4  Validate", "5  Build", "6  QA" })
+        Assert(panelPy.Contains(step) || wizPy.Contains(step), $"Wizard missing step label '{step}'");
+    Assert(panelPy.Contains("STANDALONE OFFLINE") && panelPy.Contains("Serial: not set"),
+        "Top bar must show standalone offline badge and serial status.");
+    Assert(wizPy.Contains("Save Scale Calibration") && wizPy.Contains("2-Point Scale") && wizPy.Contains("Show diff heatmap"),
+        "Overlay step must include underlay scale calibration and diff heatmap controls.");
+    Assert(wizPy.Contains("Revision cloud list") && wizPy.Contains("Selected cloud") && wizPy.Contains("sectionRef"),
+        "Validate/QA must show clickable revision cloud list with problem text and section.");
+    Assert(wizPy.Contains("Planned") && wizPy.Contains("Verified (BF_ID)") && wizPy.Contains("Derived checks") && wizPy.Contains("New last build"),
+        "Counters must stay separate: planned, verified, derived, new.");
+    Assert(wizPy.Contains("def _save_draft") && wizPy.Contains("def _undo_last") && wizPy.Contains("ModifierKeys.Control") && wizPy.Contains("Key.Z"),
+        "Wizard must include save draft, undo, and keyboard shortcuts.");
+    Assert(wizPy.Contains("plain_error") && !wizPy.Contains("daemon=") && !panelPy.Contains("daemon="),
+        "Wizard must use plain-English errors and stay IronPython safe.");
+    Assert(!panelPy.Contains("#0F172A") && !wizPy.Contains("#0F172A"), "No dark modern sidebar palette.");
+
+    // 2. Backend status, constructability, heatmap, winery held
+    var tmp = Path.Combine(Path.GetTempPath(), $"bf_wiz_{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tmp);
+    var envPath = Path.Combine(tmp, ".env");
+    await File.WriteAllTextAsync(envPath, $"""
+        BEAMFORGE_DATA_DIR={tmp}
+        BEAMFORGE_DB_PATH={Path.Combine(tmp, "bf.db")}
+        BEAMFORGE_BLOB_DIR={Path.Combine(tmp, "blobs")}
+        BEAMFORGE_BACKUP_DIR={Path.Combine(tmp, "backups")}
+        FAMILY_CACHE_DIR={Path.Combine(tmp, "family-cache")}
+        BEAMFORGE_BRIDGE_TOKEN=wiz-tok
+        BEAMFORGE_STANDALONE=true
+        BEAMFORGE_SERIAL=BF-TEST-1234
+        """);
+
+    var mem = new InMemoryTestServer();
+    using var ctx = new BeamforgeAppContext(root, envPath, new MockGeminiClient("{}"), new HttpClient(new MockPyRevitBridge("wiz-tok")));
+    await using var app = BeamforgeServer.BuildWebApplication(ctx, bindLoopbackUrl: false, configureBuilder: b => b.Services.AddSingleton<IServer>(mem));
+    await app.StartAsync();
+    try
+    {
+        using var http = new HttpClient(mem.CreateHandler()) { BaseAddress = new Uri("http://127.0.0.1:8799") };
+        static StringContent J(object o) => new(JsonSerializer.Serialize(o, JsonDefaults.Options), Encoding.UTF8, "application/json");
+
+        var health = JsonNode.Parse(await (await http.GetAsync("/api/health")).Content.ReadAsStringAsync())!;
+        Assert(health["standalone"]!.GetValue<bool>(), "Health must report standalone=true.");
+        Assert(health["licence"]!["serialStatus"]!.GetValue<string>() == "configured", "Licence status must report configured serial.");
+        Assert(health["licence"]!["serialMasked"]!.GetValue<string>() == "****1234", "Serial must be masked to last 4 chars.");
+        Assert(!health["licence"]!["serialVerifiedOnline"]!.GetValue<bool>(), "Serial must never be reported as online-verified.");
+        var licRes = await http.GetAsync("/api/licence/status");
+        Assert(licRes.IsSuccessStatusCode, "GET /api/licence/status must return 200.");
+
+        var proj = ctx.Repo.CreateProject("Wizard QA Proj", 2024);
+        var floor = ctx.Repo.CreateFloor(proj.Id, "Ground Floor", 0.0, 10.0);
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "W1", ProjectId = proj.Id, FloorId = floor.Id, BfCode = "W1", Category = "wall",
+            GeometryJson = "{\"startFt\":{\"x\":0,\"y\":0},\"endFt\":{\"x\":20,\"y\":0},\"kind\":\"external\"}",
+            ParametersJson = "{\"thicknessIn\":10,\"heightFt\":10,\"isStructural\":true}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "WIN-LOW", ProjectId = proj.Id, FloorId = floor.Id, BfCode = "WIN1", Category = "window",
+            GeometryJson = "{\"hostWallBfId\":\"W1\",\"centerFt\":{\"x\":4,\"y\":0}}",
+            ParametersJson = "{\"widthIn\":36,\"heightIn\":48,\"sillIn\":24,\"lintelIn\":72}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "WIN-NOHOST", ProjectId = proj.Id, FloorId = floor.Id, BfCode = "WIN1", Category = "window",
+            GeometryJson = "{\"hostWallBfId\":\"NO-HOST\",\"centerFt\":{\"x\":6,\"y\":3}}",
+            ParametersJson = "{\"widthIn\":36,\"heightIn\":48,\"sillIn\":48,\"lintelIn\":96}" });
+        ctx.Repo.UpsertElement(new ElementRecord { Id = "WIN-EDGE", ProjectId = proj.Id, FloorId = floor.Id, BfCode = "WIN1", Category = "window",
+            GeometryJson = "{\"hostWallBfId\":\"W1\",\"centerFt\":{\"x\":19.8,\"y\":0}}",
+            ParametersJson = "{\"widthIn\":36,\"heightIn\":48,\"sillIn\":48,\"lintelIn\":96}" });
+        var body = new
+        {
+            requireMepData = true,
+            requireEquipmentData = true,
+            floorHeightFt = 10.0,
+            mep = new[] { new { id = "MEP-1", locationFt = new { x = 5, y = 2 }, widthFt = 1.5, heightFt = 1.0, clearanceToColumnFt = 0.2, clearanceToBeamFt = 2.0, clearanceToWallFt = 1.0 } },
+            equipment = new[] { new { id = "EQ-1", locationFt = new { x = 10, y = 2 }, widthFt = 3.0, depthFt = 2.0, clearanceToWallFt = 0.2, clearanceToDoorFt = 4.0, aisleFt = 4.0 } }
+        };
+        var repRes = await http.PostAsync($"/api/floors/{floor.Id}/constructability", J(body));
+        repRes.EnsureSuccessStatusCode();
+        var rep = JsonNode.Parse(await repRes.Content.ReadAsStringAsync())!;
+        Assert(!rep["passed"]!.GetValue<bool>(), "Constructability must fail with sill, host, edge, MEP, and equipment clashes.");
+        var issues = rep["issues"]!.AsArray();
+        Assert(issues.Any(i => i!["key"]!.GetValue<string>().StartsWith("WINDOW_SILL_BELOW_MIN")), "Low sill issue missing.");
+        Assert(issues.Any(i => i!["key"]!.GetValue<string>().StartsWith("HOST_WALL_MISSING")), "Missing host issue missing.");
+        Assert(issues.Any(i => i!["key"]!.GetValue<string>().StartsWith("OPENING_EDGE_CLASH")), "Opening edge issue missing.");
+        Assert(issues.Any(i => i!["key"]!.GetValue<string>().StartsWith("MEP_CLEARANCE_CLASH")), "MEP clash issue missing.");
+        Assert(issues.Any(i => i!["key"]!.GetValue<string>().StartsWith("EQUIPMENT_ACCESS_CLASH")), "Equipment clash issue missing.");
+        Assert(issues.All(i => !string.IsNullOrWhiteSpace(i!["problemText"]!.GetValue<string>()) &&
+                               !string.IsNullOrWhiteSpace(i!["sectionRef"]!.GetValue<string>()) &&
+                               !string.IsNullOrWhiteSpace(i!["revisionCloudNote"]!.GetValue<string>()) &&
+                               i!["padFt"]!.GetValue<double>() >= 1.0), "Every issue needs problemText, sectionRef, cloud note, padFt.");
+        Assert(rep["counters"]!["planned"]!.GetValue<int>() == 4 && rep["counters"]!["verified"]!.GetValue<int>() == 0 &&
+               rep["counters"]!["derived"]!.GetValue<int>() == 5, $"Unexpected counters: {rep["counters"]}");
+        var latestRes = await http.GetAsync($"/api/floors/{floor.Id}/constructability/latest");
+        latestRes.EnsureSuccessStatusCode();
+
+        var hmRes = await http.GetAsync($"/api/floors/{floor.Id}/overlay-diff");
+        hmRes.EnsureSuccessStatusCode();
+        var hm = JsonNode.Parse(await hmRes.Content.ReadAsStringAsync())!;
+        Assert(hm["cols"]!.GetValue<int>() == 16 && hm["rows"]!.GetValue<int>() == 20 && hm["cells"]!.AsArray().Count == 320,
+            "Overlay diff heatmap must return a 16x20 cell grid.");
+        Assert(hm["counts"]!["issues"]!.GetValue<int>() >= 1, "Heatmap must mark issue cells.");
+
+        // Winery-style incomplete set: zero schedule/MEP/equipment data must never pass or invent geometry.
+        var wineryFloor = ctx.Repo.CreateFloor(proj.Id, "Winery A100", 0.0, 10.0);
+        var wRes = await http.PostAsync($"/api/floors/{wineryFloor.Id}/constructability", J(new { requireMepData = true, requireEquipmentData = true }));
+        wRes.EnsureSuccessStatusCode();
+        var wRep = JsonNode.Parse(await wRes.Content.ReadAsStringAsync())!;
+        Assert(!wRep["passed"]!.GetValue<bool>(), "Winery-like floor with no drawings must stay held (not passed).");
+        Assert(wRep["missingInfo"]!.AsArray().Any(x => x!.GetValue<string>() == "MEP_DATA_MISSING") &&
+               wRep["missingInfo"]!.AsArray().Any(x => x!.GetValue<string>() == "EQUIPMENT_DATA_MISSING"),
+            "Winery missing data must be reported, not invented.");
+        Assert(ctx.Repo.ListElementsForFloor(wineryFloor.Id).Count == 0, "Constructability must never add elements.");
+        Assert(wRep["counters"]!["planned"]!.GetValue<int>() == 0, "Winery planned counter must stay 0.");
+
+        Console.WriteLine("    [Wizard65] steps=OK badges=OK calibration=OK heatmap=320cells=OK clouds=OK counters=OK undoDraftKeys=OK licence=OK wineryHeld=OK");
     }
     finally
     {

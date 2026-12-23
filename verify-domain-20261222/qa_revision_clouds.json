@@ -1,0 +1,32 @@
+﻿{
+    "cloudsCreated":  2,
+    "rfiCount":  2,
+    "rfiEntries":  [
+                       {
+                           "viewName":  "L1 - Architectural",
+                           "status":  "created",
+                           "cloudElementId":  1204966,
+                           "key":  "QA-LIVE-01",
+                           "locationFt":  {
+                                              "y":  30.640000000000001,
+                                              "x":  29.550000000000001
+                                          },
+                           "message":  "QA review: verify door clearance and wall junction near core"
+                       },
+                       {
+                           "viewName":  "L1 - Architectural",
+                           "status":  "created",
+                           "cloudElementId":  1204985,
+                           "key":  "QA-LIVE-02",
+                           "locationFt":  {
+                                              "y":  18.579999999999998,
+                                              "x":  14.550000000000001
+                                          },
+                           "message":  "QA review: verify missing parameter / clash note"
+                       }
+                   ],
+    "errors":  [
+
+               ],
+    "ok":  true
+}

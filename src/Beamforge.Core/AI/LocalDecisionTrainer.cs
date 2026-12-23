@@ -125,12 +125,16 @@ public static class LocalDecisionTrainer
         ["window_sill_valid"] = ["sillIn", "heightIn", "lintelIn", "floorHeightFt", "isExterior"],
         ["opening_host_wall_valid"] = ["hostExists", "hostWallLengthFt", "openingWidthFt", "edgeClearanceFt", "openingHeightFt"],
         ["opening_fits_host_wall"] = ["openingWidthFt", "openingHeightFt", "sillFt", "hostWallHeightFt", "hostWallLengthFt"],
-        ["mep_clearance_ok"] = ["ductWidthFt", "ductHeightFt", "clearanceToColumnFt", "clearanceToBeamFt", "clearanceToWallFt"]
+        ["mep_clearance_ok"] = ["ductWidthFt", "ductHeightFt", "clearanceToColumnFt", "clearanceToBeamFt", "clearanceToWallFt"],
+        ["equipment_access_ok"] = ["equipmentWidthFt", "equipmentDepthFt", "clearanceToWallFt", "clearanceToDoorFt", "accessAisleFt"]
     };
 
     public const double MinWindowSillIn = 36.0;
     public const double MinOpeningEdgeClearanceFt = 0.25;
     public const double MinMepClearanceFt = 0.5;
+    public const double MinEquipmentWallClearanceFt = 0.5;
+    public const double MinEquipmentDoorClearanceFt = 3.0;
+    public const double MinEquipmentAisleFt = 3.0;
 
     public static double Sigmoid(double z)
     {
@@ -392,27 +396,60 @@ public static class LocalDecisionTrainer
             double colClear, beamClear, wallClear;
             if (valid)
             {
-                colClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 2.5, 2);
-                beamClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 2.0, 2);
-                wallClear = Math.Round(MinMepClearanceFt + 0.1 + rng.NextDouble() * 1.5, 2);
+                colClear = Math.Round(MinMepClearanceFt + 0.35 + rng.NextDouble() * 2.2, 2);
+                beamClear = Math.Round(MinMepClearanceFt + 0.35 + rng.NextDouble() * 1.9, 2);
+                wallClear = Math.Round(MinMepClearanceFt + 0.3 + rng.NextDouble() * 1.4, 2);
             }
             else if (k == 2)
             {
-                colClear = Math.Round(-0.4 + rng.NextDouble() * 0.75, 2); // -0.40..0.35 ft column clash
-                beamClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.5, 2);
-                wallClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.0, 2);
+                colClear = Math.Round(-0.5 + rng.NextDouble() * 0.85, 2); // -0.50..0.35 ft column clash
+                beamClear = Math.Round(MinMepClearanceFt + 0.35 + rng.NextDouble() * 1.5, 2);
+                wallClear = Math.Round(MinMepClearanceFt + 0.3 + rng.NextDouble() * 1.0, 2);
             }
             else
             {
-                colClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.5, 2);
-                beamClear = Math.Round(-0.2 + rng.NextDouble() * 0.65, 2); // -0.20..0.45 ft beam clash
-                wallClear = Math.Round(MinMepClearanceFt + 0.2 + rng.NextDouble() * 1.0, 2);
+                colClear = Math.Round(MinMepClearanceFt + 0.35 + rng.NextDouble() * 1.5, 2);
+                beamClear = Math.Round(-0.5 + rng.NextDouble() * 0.85, 2); // -0.50..0.35 ft beam clash
+                wallClear = Math.Round(MinMepClearanceFt + 0.3 + rng.NextDouble() * 1.0, 2);
             }
             bool mepOk = colClear >= MinMepClearanceFt && beamClear >= MinMepClearanceFt && wallClear >= MinMepClearanceFt;
             list.Add(new DecisionTrainingExample(
                 "mep_clearance_ok", projId, $"{projId}-MEP-{k + 1}",
                 [ductW, ductH, colClear, beamClear, wallClear],
                 mepOk ? 1 : 0, source + ":mep-clearance", domain));
+        }
+
+        // Equipment access corpus (mechanical equipment service space and access aisle).
+        // Rule-generated under the same projectId because extracted plans carry no equipment schedule.
+        for (int k = 0; k < 4; k++)
+        {
+            double eqW = Math.Round(1.5 + rng.NextDouble() * 4.0, 2);
+            double eqD = Math.Round(1.5 + rng.NextDouble() * 3.0, 2);
+            bool valid = k < 2;
+            double wallClear, doorClear, aisle;
+            if (valid)
+            {
+                wallClear = Math.Round(MinEquipmentWallClearanceFt + 0.15 + rng.NextDouble() * 2.0, 2);
+                doorClear = Math.Round(MinEquipmentDoorClearanceFt + 0.2 + rng.NextDouble() * 3.0, 2);
+                aisle = Math.Round(MinEquipmentAisleFt + 0.2 + rng.NextDouble() * 2.5, 2);
+            }
+            else if (k == 2)
+            {
+                wallClear = Math.Round(0.05 + rng.NextDouble() * 0.35, 2); // 0.05..0.40 ft tight wall gap
+                doorClear = Math.Round(MinEquipmentDoorClearanceFt + 0.2 + rng.NextDouble() * 2.0, 2);
+                aisle = Math.Round(MinEquipmentAisleFt + 0.2 + rng.NextDouble() * 1.5, 2);
+            }
+            else
+            {
+                wallClear = Math.Round(MinEquipmentWallClearanceFt + 0.15 + rng.NextDouble() * 1.5, 2);
+                doorClear = Math.Round(MinEquipmentDoorClearanceFt + 0.2 + rng.NextDouble() * 2.0, 2);
+                aisle = Math.Round(0.5 + rng.NextDouble() * 2.0, 2); // 0.5..2.5 ft blocked aisle
+            }
+            bool accessOk = wallClear >= MinEquipmentWallClearanceFt && doorClear >= MinEquipmentDoorClearanceFt && aisle >= MinEquipmentAisleFt;
+            list.Add(new DecisionTrainingExample(
+                "equipment_access_ok", projId, $"{projId}-EQ-{k + 1}",
+                [eqW, eqD, wallClear, doorClear, aisle],
+                accessOk ? 1 : 0, source + ":equipment-access", domain));
         }
 
         return list;
@@ -469,7 +506,7 @@ public static class LocalDecisionTrainer
             examples.Count,
             allProjects.Count - valProjCount,
             valProjCount,
-            "100% Beamforge-owned synthetic procedural projects + read-only repo fixtures, split strictly by projectId and isolated per domain. Constructability/MEP examples are rule-generated under the same projectId. Zero external dataset rows: CubiCasa5K (CC BY-NC 4.0) and ResPlan (CC BY 4.0 data / MIT code) were licence-audited only, no code or data copied; unlicensed repos are reference only.",
+            "100% Beamforge-owned synthetic procedural projects + read-only repo fixtures, split strictly by projectId and isolated per domain. Constructability/MEP/equipment examples are rule-generated under the same projectId. Zero external dataset rows: CubiCasa5K (CC BY-NC 4.0) and ResPlan (CC BY 4.0 data / MIT code) were licence-audited only, no code or data copied; unlicensed repos are reference only.",
             legacyTasks,
             domains);
     }

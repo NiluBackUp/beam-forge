@@ -1,0 +1,32 @@
+{
+  "study": "Platinum Bench Winery client study",
+  "source": "Drive file link supplied by Ikio (PDF kept in temp only, not in repo)",
+  "runId": "ar_20261222221544_cd4eaf",
+  "pageCount": 13,
+  "roleCounts": {
+    "ground_plan": 1,
+    "first_floor_plan": 1,
+    "second_floor_plan": 1,
+    "elevation": 4,
+    "reference": 6,
+    "foundation": 0,
+    "section": 0,
+    "schedule": 0,
+    "ignore": 0
+  },
+  "pages": [
+    { "page": 1, "sheet": "A001", "title": "Cover Sheet / Project Information / Drawing Set List", "roleLabel": "Reference", "registerRole": "reference", "confidence": 0.88, "source": "ocr_title_block", "corrected": false, "note": "Cover and drawing list." },
+    { "page": 2, "sheet": "A002", "title": "Site Plan", "roleLabel": "Reference", "registerRole": "reference", "confidence": 0.84, "source": "ocr_site_plan", "corrected": false, "note": "Site topology source only; not a building floor." },
+    { "page": 3, "sheet": "A003", "title": "General Notes 1", "roleLabel": "Reference", "registerRole": "reference", "confidence": 0.65, "source": "manual_override_from_ocr_rooms", "corrected": true, "note": "Auto classifier returned ground_plan 0.65; corrected to reference. No floor plan on this sheet." },
+    { "page": 4, "sheet": "A004", "title": "General Notes 2", "roleLabel": "Reference", "registerRole": "reference", "confidence": 0.80, "source": "title_block_text", "corrected": false, "note": "General notes including HVAC/Electrical/Plumbing generic notes." },
+    { "page": 5, "sheet": "A005", "title": "General Notes 3", "roleLabel": "Reference", "registerRole": "reference", "confidence": 0.65, "source": "manual_override_from_ocr_rooms", "corrected": true, "note": "Auto classifier returned ground_plan 0.65; corrected to reference. No floor plan on this sheet." },
+    { "page": 6, "sheet": "A100", "title": "Level 1 - Winery - Floor Plan", "roleLabel": "Ground", "registerRole": "ground_plan", "confidence": 0.85, "source": "ocr_floor_plan", "corrected": false, "note": "Winery production level: production, crush pad, lab, WC, storage, drive aisle, elevator pit." },
+    { "page": 7, "sheet": "A101", "title": "Level 2 - Tasting / Bakery - Floor Plan", "roleLabel": "First", "registerRole": "first_floor_plan", "confidence": 0.86, "source": "manual_override_from_upper_plan", "corrected": true, "note": "Auto classifier returned upper_plan; corrected to first_floor_plan. Tasting, bakery, packing, prep, office, washrooms." },
+    { "page": 8, "sheet": "A102", "title": "Level 3 - Living - Floor Plan", "roleLabel": "First (upper floor)", "registerRole": "second_floor_plan", "confidence": 0.86, "source": "ocr_floor_plan", "corrected": false, "note": "Existing upper-floor role in classifier (second_floor_plan). Level 3 residential living floor." },
+    { "page": 9, "sheet": "A103", "title": "Roof Plan", "roleLabel": "Reference", "registerRole": "reference", "confidence": 0.80, "source": "manual_override_from_upper_plan", "corrected": true, "note": "Auto classifier returned upper_plan; corrected to reference. Roof plan is not a buildable floor; has roof drain (RD) marks and parapet." },
+    { "page": 10, "sheet": "A200", "title": "Front - East Elevation", "roleLabel": "Elevation", "registerRole": "elevation", "confidence": 0.88, "source": "ocr_elevation", "corrected": false, "note": "East elevation." },
+    { "page": 11, "sheet": "A201", "title": "Rear - West Elevation", "roleLabel": "Elevation", "registerRole": "elevation", "confidence": 0.84, "source": "ocr_elevation_datum", "corrected": false, "note": "West elevation; sheet title block says EAST ELEVATION in error, drawing title says WEST ELEVATION." },
+    { "page": 12, "sheet": "A202", "title": "Side - North Elevation", "roleLabel": "Elevation", "registerRole": "elevation", "confidence": 0.84, "source": "ocr_elevation_datum", "corrected": false, "note": "North elevation." },
+    { "page": 13, "sheet": "A203", "title": "Side - South Elevation", "roleLabel": "Elevation", "registerRole": "elevation", "confidence": 0.84, "source": "ocr_elevation_datum", "corrected": false, "note": "South elevation." }
+  ]
+}
