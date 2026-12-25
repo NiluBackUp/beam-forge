@@ -19,6 +19,8 @@ except ImportError:
 import uuid
 
 from beamforge.transform import PlanTransform
+from beamforge.sketch2bim_pipeline import build_pipeline_summary
+from beamforge.architecture_phase import get_architecture_status_line
 
 try:
     import clr
@@ -148,6 +150,10 @@ def build_wizard(ctx):
     lbl_i_status.TextWrapping = TextWrapping.Wrap; lbl_i_status.Margin = Thickness(0, 4, 0, 4); sp_i.Children.Add(lbl_i_status)
     lbl_i_domain = _lbl("Domain guard: not checked.", fg=_hex_brush(_HEX_MUTED))
     lbl_i_domain.TextWrapping = TextWrapping.Wrap; sp_i.Children.Add(lbl_i_domain)
+    lbl_i_s2b = _lbl(build_pipeline_summary(env), fg=_hex_brush(_HEX_GREEN), size=10.5)
+    lbl_i_s2b.TextWrapping = TextWrapping.Wrap; lbl_i_s2b.Margin = Thickness(0, 4, 0, 2); sp_i.Children.Add(lbl_i_s2b)
+    lbl_i_arch = _lbl(get_architecture_status_line(), fg=_hex_brush(_HEX_MUTED), size=10.2)
+    lbl_i_arch.TextWrapping = TextWrapping.Wrap; lbl_i_arch.Margin = Thickness(0, 0, 0, 4); sp_i.Children.Add(lbl_i_arch)
     row_i_next = StackPanel(); row_i_next.Orientation = Orientation.Horizontal; row_i_next.Margin = Thickness(0, 6, 0, 0)
     btn_i_next = _big("Next: 2 Assign  >", "Go to page assignment."); row_i_next.Children.Add(btn_i_next)
     sp_i.Children.Add(row_i_next)
@@ -233,7 +239,7 @@ def build_wizard(ctx):
     # ---------------------------------------------------------------
     pg_validate, sp_validate = _new_page()
     sp_validate.Children.Add(_lbl("Step 4 — Validate: constructability check, clashes, and revision clouds.", bold=True, size=13.0))
-    hint4 = _lbl("Offline rules check window sills, host walls, opening fit, MEP clearance, and equipment access. Missing data is reported and never invented.",
+    hint4 = _lbl("Offline rules check column jamb clearance (>= 0.90 ft), joined-wall clearance (>= 0.35 ft), window sills, host walls, opening fit, MEP clearance, and equipment access. Missing data is reported and never invented.",
                  fg=_hex_brush(_HEX_MUTED)); hint4.TextWrapping = TextWrapping.Wrap; hint4.Margin = Thickness(0, 2, 0, 8)
     sp_validate.Children.Add(hint4)
     gb_v, sp_v = _group("4 — Constructability and clash check")

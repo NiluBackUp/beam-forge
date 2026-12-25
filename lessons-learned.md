@@ -904,3 +904,17 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
 
 
 
+
+## 2026-12-25 — G+4 Structure + Architecture Phase 2 + 10-Sheet A1 Construction Set (Final Verified)
+- **Scope:** Completed full `Project1` G+4 twin-building model using `Sketch2BIM` (`arXiv:2510.20838`), Building #2 beige box + perforated terracotta jali facade, GF matte-black steel terracotta breeze-block colonnade, redesigned rooftop sky garden, multi-part Indian fleet entourage (`Maruti Suzuki`, `Mahindra Scorpio-N`, `Executive Sedan`), final solid-vs-solid clash audit (`0` car/door/window solid clashes), and a 10-sheet `A1` Building #2 construction package (`A-101`–`A-402`).
+- **Key Mistakes Caught & Root Causes:**
+  1. **Rooftop vertical slats blocking Mumty door & sunk dining chairs:** Pergola privacy screen sat across the doorway (`D-1050x2100`); `M_Chair-Breuer` placed at `Level` elevation sank `0.22 m` into the raised slate deck; RPC shrubs rendered as gray hemispheres in Shaded view.
+  2. **Grouped `DirectShape` deletion rolled back transaction:** Deleting members inside a Revit `Group` fired `"Last member of group instance was excluded"`.
+  3. **Vehicle tinted windshield hidden:** Cabin extrusion overlapped the sloped front/rear glass polygon.
+  4. **Sheet `<varies>` cells & drifting 3D viewport titles:** Grouping schedules by `Type` alone without `Base Level`/`Reference Level`/`Base Constraint` + `ScheduleFieldDisplayType.Totals` caused `<varies>`; moving `3D` viewports after creation drifted Revit title labels; `:` inside `ViewSheet.Name` threw prohibited-character error; deleting open sheet tabs failed.
+- **Rules Added (codified in `docs/guides/guide.md`, `docs/guides/architecture-guide.md`, and `revit/Beamforge.extension/lib/beamforge/architecture_phase.py`):**
+  1. Always ungroup wrapping `Group` instances (`UngroupMembers()`) before deleting decorated `DirectShape` members.
+  2. Place rooftop furniture at exact `deckTop` elevation, keep `>= 1.40 m` clear Mumty doorway landing, and use 3-tone 3D layered foliage instead of gray RPC spheres.
+  3. Offset GF breeze-block window reveals with `>= 60 mm` air gap on all 4 sides and verify `0.000 m³` solid-vs-solid overlap via `BooleanOperationsUtils` (avoid AABB false positives on compound cutout frames).
+  4. Extrude vehicle tinted glass slightly proud (`20–35 mm`) along windshield/rear slopes.
+  5. For 10-sheet A1 construction sets (`A-101`–`A-402`): sanitize prohibited chars (`:`), reuse open sheet tabs, hide `OST_Elev`/`OST_Sections` + enable `AnnotationCrop` on 3-up plans (`1:100`), hide `OST_SectionBox` on 3D views, use `No Title` viewport type + centered `TextNote` titles on multi-view 3D sheets (`A-402`), and group schedules by level + type with `SUM Length` totals for **`0` `<varies>`**.

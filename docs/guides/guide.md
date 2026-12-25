@@ -79,3 +79,31 @@ Run after every phase before continuing:
   - Lower exposed L-wing roofs tuck their wall-junction edge **`>= 1.25 ft`** (`>= 1.5 * t_W1`) inside the upper floor envelope (`uy1 - 1.25`, `uy0 + 1.25`, `ux1 - 1.25`, `ux0 + 1.25`).
   - Always attach exterior `W1` wall tops flush to `top_level` (`top_off_ft = 0.0`) so zero bright concrete band shows beneath the roof; union overlapping collinear wall spans and snap `W1` endpoints tight to perpendicular corners.
   - Default `window sillIn = 36.0 in` when missing, clamping window head below `floor_ht - 1.30 ft` so beams never cut across glazing.
+
+## Sketch2BIM Multi-Agent Pipeline Reference
+- For the complete two-phase human-AI collaborative pipeline (`arXiv:2510.20838`), Agents `A1`–`A6`, geometric verification equations (1)–(14), Beamforge reconstruction guide, and the G+4 (`d.pdf`) extraction spec, see [sketch2bim-2510-20838-guide.md](sketch2bim-2510-20838-guide.md).
+- For **Architecture Phase 2 & Construction Sheet Set** (exterior column concealment skins, clamped GF wraps, host-wall-axis window surrounds, breeze-block colonnades, rooftop sky garden, multi-part entourage, solid-vs-solid clash checks, and the complete **9-sheet A1 construction package + Indian Market Cost BOQ + IS:456 rebar detailing**), see [architecture-guide.md](architecture-guide.md).
+
+## Mandatory Opening–Column & Joined-Wall Clearance Invariant (Zero Clashes)
+Every window (`W`/`W1`/`V`) and door (`M.D`/`D`/`D1`) **must** be validated against **both** structural columns **and** perpendicular joined walls on its host wall before committing:
+1. Project every column whose vertical span overlaps $[z_{\min}^{\text{op}}, z_{\max}^{\text{op}}]$ and perpendicular distance to the host wall centerline is $\le b_c/2 + 0.50\text{ ft}$ into a forbidden along-wall interval $[s_c - b_c/2 - c_{\text{jamb}},\; s_c + b_c/2 + c_{\text{jamb}}]$ with preferred jamb clearance $c_{\text{jamb}} = 0.90\text{ ft}$ ($274\text{ mm}$) and hard non-overlap floor $c_{\min} = 0.16\text{ ft}$ ($50\text{ mm}$).
+2. Project every perpendicular joined interior/exterior wall crossing the host wall centerline on the same storey into a forbidden interval $[s_w - t_w/2 - 0.35\text{ ft},\; s_w + t_w/2 + 0.35\text{ ft}]$.
+3. Merge forbidden intervals with already-placed sibling openings (plus `0.25 ft` separation) and compute the **free bays** $[l_i, r_i]$ with $r_i - l_i \ge w_{\text{op}}$.
+4. If the proposed opening center $s_{\text{op}}$ violates any forbidden interval, **shift it to the center of the nearest valid free bay** $(l_i + r_i)/2$ — never leave an opening intersecting a column (`gap < 0`).
+5. Only if no free bay fits at $c_{\min} = 0.16\text{ ft}$ may a narrow bay try a smaller approved window type or flag a QA revision cloud for user confirmation.
+6. **Window Head / Sill vs. Overhead Beam Soffit:** Every window head (including outer trim/header bounding box `Max.Z`) must clear the lowest overhead beam soffit by at least $c_{\text{head}} = 0.20\text{ ft}$ ($61\text{ mm}$):
+   $$z_{\text{sill}} + h_{\text{win}} \le z_{\text{beam,soffit}} - 0.20\text{ ft}$$
+   If exceeded, lower the sill height (down to `MIN_SILL = 0.50 m` / `1.64 ft`) before resizing the window type height.
+7. **Top-Level Column Termination Flush to Beam Top:** Whenever beams sit offset below the slab top by `-t_slab` (`Z_OFFSET_VALUE = -t_slab`), every column terminating at a top level (`Roof Level`, `Mumty Roof`, or uppermost storey) **must** set:
+   $$\text{FAMILY\_TOP\_LEVEL\_OFFSET\_PARAM} = -t_{\text{slab}}$$
+   Columns must **never** extend upward past the top of their supporting top-level beam.
+8. **Configurable Revit Content / Templates Folder:** Point `REVIT_LIBRARY_DIR` / `REVIT_TEMPLATES_DIR` in `.env` (never hard-coded machine paths) to your local Revit Content/Templates directory containing official `.rte` templates and `.rfa` libraries.
+
+## Reordered Beamforge Autonomous Pipeline (Sketch2BIM `arXiv:2510.20838` + User Inputs)
+1. **Step 1 — Intake & Domain Guard:** Upload PDF/DWG/raster; classify pages offline; collect user inputs (unit standard, storeys, floor heights, template/family folder). Reject unsupported domains (e.g., marine `422`) before planning.
+2. **Step 2 — Calibrate & Extract (`J_final`):** Lock `worldFt = (imagePx - originPx) / pixelsPerFoot`, extract walls/columns/openings/beams/slabs into structured JSON, and align upper floors onto lower exterior walls and columns.
+3. **Step 3 — Validate & Approve Overlay:** Run the **Opening–Column & Joined-Wall Clearance Gate**, beam/slab soffit check, zero upper-floor footings check, and clickable revision cloud review. **Approve once per floor on the aligned overlay.**
+4. **Step 4 — Serial Build, Verify & QA:** Execute in strict dependency order: `Levels & Grids → Columns → Beams (offset below slab soffit) → Exterior W1 (oriented outward) → Interior W2 → Slabs → Openings (clash-free) → Stairs → Roof/Parapet/Mumty → Read-Back Verify (0 hard clashes, 0 errors)`.
+
+5. **Step 5 — Architecture Phase 2 & Landscaping:** Add thin exterior stucco skins (concealing columns/beams), clamped GF column wraps (`<= soffit - 0.02 m`), host-wall-axis window boxes/jali/louvers, GF steel-framed terracotta breeze-block colonnade, cutout `Toposolid`, 3D layered rooftop sky garden & foliage (zero gray RPC spheres), and multi-part `OST_Entourage` vehicles (`glass` proud along slopes). Verify `0.000 m³` solid-vs-solid window reveal overlap via `BooleanOperationsUtils`.
+6. **Step 6 — 10-Sheet A1 Construction Set (`A-101`–`A-402`):** Generate tightly cropped single-building plans (`1:100`), sections & 4 elevations (`1:85`), facade wall sections (`1:45` + `1:20` callout), **zero-`<varies>` grouped schedules** (`Base Level`/`Reference Level`/`Base Constraint` + `SUM Length` totals) with IS:456 `C1`/`B1` rebar cut-outs, Tier-2 Indian Market Cost BOQ (INR ₹), 6 schematic opening elevations, box-free 3D detail views (`A-401`), and a 2×2 4-side 3D perspective sheet (`A-402`, `No Title` viewport type + centered `TextNote` labels). Visually verify captured PNGs before delivery.
