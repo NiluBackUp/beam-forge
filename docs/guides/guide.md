@@ -11,12 +11,13 @@
 ## Phase 1 — Autonomous Drawing Intake & Calibration
 1. Render every PDF page locally to non-zero PNGs (`Windows.Data.Pdf`, `$ErrorActionPreference = "Stop"`, reject 0-byte outputs).
 2. Read every rendered page with offline OCR (`Windows.Media.Ocr`) **before** classifying.
-3. Classify each sheet autonomously using multi-tier evidence:
+3. Classify each sheet autonomously using multi-tier evidence (full rules in [pdf-input-study-guide.md](pdf-input-study-guide.md)):
+   - **Title-Block-First priority:** Always check the `dwg. title`, `sheet no.`, and Cover Sheet **Drawing Set List** before body text. General Notes (`A003–A005`, `NTS`), Cover Sheets (`A001`), Site Plans (`A002`), and Roof Plans (`A103`) are **always `reference` (`selected = False`)** — never `Ground Floor Plan`.
    - Learned user overrides (only actual role changes are saved to memory).
    - Explicit section titles (`building/cross/longitudinal/wall/stair section`) **before** generic level/room keyword matches.
-   - Elevation vertical datum stacks (`Roof Line` + `Ceiling` + `Foundation` datum labels) → `elevation`, **never** buildable `foundation`.
-   - Room legends and floor-plan phrases → buildable `ground_plan` / `upper_plan` / `second_floor_plan`.
-   - Schedules, title/cover sheets, combined multi-level sheets, and 3D views → non-buildable context/reference.
+   - Elevation vertical datum stacks (`T.O.` / `U.S.` / `Roof Line` / `Ceiling` / `Foundation` datum labels) → `elevation`, **never** buildable `foundation`. Parse real story heights from elevation sheets to auto-populate Level elevations (never guess `0/10/20/30`). Flag title-block typos (e.g., view callout `West` vs title block `East`).
+   - Explicit floor-plan titles (`LEVEL 1 - FLOOR PLAN`, etc.) → buildable `ground_floor_plan` / `first_floor_plan` / `second_floor_plan`.
+   - Schedules, title/cover sheets, combined multi-level sheets, and 3D views → non-buildable context/reference (kept active in background `studyContext`).
 4. Require **explicit locked calibration** (`worldFt = (imagePx - originPx) / pixelsPerFoot`) per sheet. Reject mismatched `(imageWPx, imageHPx)` calibration before running CV or AI extraction. Never invent silent scale defaults.
 5. Wall extraction order:
    - Use primary neutral-grey poché detector with scale-relative tolerances.
@@ -107,3 +108,34 @@ Every window (`W`/`W1`/`V`) and door (`M.D`/`D`/`D1`) **must** be validated agai
 
 5. **Step 5 — Architecture Phase 2 & Landscaping:** Add thin exterior stucco skins (concealing columns/beams), clamped GF column wraps (`<= soffit - 0.02 m`), host-wall-axis window boxes/jali/louvers, GF steel-framed terracotta breeze-block colonnade, cutout `Toposolid`, 3D layered rooftop sky garden & foliage (zero gray RPC spheres), and multi-part `OST_Entourage` vehicles (`glass` proud along slopes). Verify `0.000 m³` solid-vs-solid window reveal overlap via `BooleanOperationsUtils`.
 6. **Step 6 — 10-Sheet A1 Construction Set (`A-101`–`A-402`):** Generate tightly cropped single-building plans (`1:100`), sections & 4 elevations (`1:85`), facade wall sections (`1:45` + `1:20` callout), **zero-`<varies>` grouped schedules** (`Base Level`/`Reference Level`/`Base Constraint` + `SUM Length` totals) with IS:456 `C1`/`B1` rebar cut-outs, Tier-2 Indian Market Cost BOQ (INR ₹), 6 schematic opening elevations, box-free 3D detail views (`A-401`), and a 2×2 4-side 3D perspective sheet (`A-402`, `No Title` viewport type + centered `TextNote` labels). Visually verify captured PNGs before delivery.
+
+## Verified Golden Workflow: PDF → Assign → Grids & Levels → Revit (Locked 2026-12-26)
+> Detailed companions: [pdf-input-study-guide.md](pdf-input-study-guide.md) and [revit-grids-levels-research-guide.md](revit-grids-levels-research-guide.md).
+
+**Exact verified sequence inside the Beamforge pyRevit panel (never skip or bypass):**
+1. **Auto-Start Backend (`Open Beamforge`):** `panel_ui.show_panel(...)` automatically checks and starts `Beamforge.exe` / `Beamforge.Backend.exe` detached (`CreateNoWindow = True`), polls `/api/licence/status`, reads the active Revit `doc.Title` and `SpecTypeId.Length` units, and auto-binds the matching backend project (no manual `New Project`).
+2. **Step 1 — Intake (PDF only for now):**
+   - Upload PDF (`*.pdf`).
+   - Users can switch Revit's live Length display unit (`mm`, `cm`, `m`, `ft-in`, `ft`, `in`) directly from Beamforge via **`ExternalEvent`** (`_run_in_revit`) — never run `Transaction.Start()` directly on the modeless WPF UI thread.
+3. **Step 2 — Assign (clutter-free, all sheets included):**
+   - Columns: `# | Preview | PDF Sheet | Assigned Level / Role | Revit View Name | Description / Parameters` (`Order / Del`, `Incl.`, and `Elev` removed from Assign — all elevations live in Step 3).
+   - **Title-Block-First classification** (`pdf_input_study.py`): Cover Sheet Drawing Set List + `dwg. title` + `sheet no.` govern over body text (`GENERAL NOTES`, `COVER SHEET`, `SITE PLAN`, `ROOF PLAN` → `reference`, never `Ground Floor Plan`).
+   - Always use role key **`"ground_plan"`** (matching `ROLE_OPTIONS` / `BUILDABLE_ROLES`), never `"ground_floor_plan"`.
+   - Clickable PDF thumbnail opens a full preview dialog; `Upload More PDF` appends extra PDFs without clearing existing sheets.
+4. **Step 3 — Grids & Levels Study (`Read Sheets via Vision` → in-memory CSV Bus → `Create Grids & Levels in Revit`):**
+   - **`pdf_datum_extractor.py`** sends actual rendered Floor Plan & Elevation PNGs via **.NET `HttpWebRequest` + TLS 1.2** to `GEMINI_MODEL` (`temperature: 0`, strict `responseSchema`, `application/json`; skips cleanly when `BEAMFORGE_STANDALONE=true`).
+   - Extracts **verbatim Levels** anchored at Grade = `0'-0"` (negative elevations for `(BELOW GRADE)` floors, `isBuildingStory` flags, vertical checksum) and **circular Grid Bubbles** (`1..N` horizontal X, `A..Z` vertical Y, bay spacings, cumulative offsets, close-bay `< 3.0 ft` elbow warnings).
+   - **`datum_csv_bus.py`** transports both tables **strictly in memory** (`StringIO` + `csv`, zero files saved to disk) as the single source of truth shared between Vision extractor → Step 3 UI tables → `ExternalEvent` Revit builder.
+   - **`pdf_stack_setup.py`** executes atomically inside Revit:
+     - Loads `Grid Head - Circle.rfa` (`GRID_HEAD_TAG`) and `Level Head - Circle.rfa` (`LEVEL_HEAD_TAG`) from `REVIT_LIBRARY_DIR\Annotations` using `clr.Reference[Family]()`.
+     - Creates/renames Levels with `BuiltInParameter.LEVEL_IS_BUILDING_STORY` (`1` for floor/roof plans → **BLUE** marker with attached `ViewPlan`; `0` for ceiling/screen datums → **BLACK** marker).
+     - Creates datum Grids with `Grid.SetVerticalExtents(min_level_z - 3 ft, max_level_z + 3 ft)` so every Grid intersects **every** Level (including below-grade basements) and calls `ShowBubbleInView(DatumEnds.End0/End1, view)`.
+5. **Step 4 — Overlay:** Place scaled floor-plan PDFs at their origin corners on top of the laid-out Grids & Levels via `ExternalEvent` (`unit_to_ft` applied before placement).
+
+### Never-Repeat Bugs Fixed in This Milestone
+- **Dead `FloorPlanView` import in `pdf_stack_setup.py`:** `FloorPlanView` does not exist in `Autodesk.Revit.DB` (use `ViewPlan`); it silently flipped `HAS_REVIT = False` and blocked `Create Grids & Levels in Revit`.
+- **IronPython 2.7 `urllib2` TLS failure:** Use `.NET HttpWebRequest` with `SecurityProtocolType.Tls12` for HTTPS Gemini Vision calls inside Revit 2024.
+- **Modeless WPF `Transaction` crash:** Every Revit write (`Apply Revit Units`, `Create Grids & Levels`, `Push Stacked PDFs`) must dispatch through `_run_in_revit` (`ExternalEvent`).
+- **Role key mismatch (`ground_floor_plan` vs `ground_plan`):** Keep Python study/extractor role keys aligned 1:1 with `panel_ui.ROLE_OPTIONS`.
+- **Truncated OCR snippets & silent UI errors:** Read full sheet PNGs via Vision into the in-memory CSV bus, ignore truncated `< 6 ft` ceiling heights (no `0' CLG HT.`), and always log full exceptions to the bottom `Log` box.
+- **Duplicate Beamforge ribbon tabs & stale `Beamforge.exe`:** Keep a single `Beamforge.panel` (5 flat buttons); launch backend via `_ensure_backend_running` checking both `Beamforge.exe` and `Beamforge.Backend.exe`.

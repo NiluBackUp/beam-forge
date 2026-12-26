@@ -918,3 +918,15 @@ Fixture `tests/fixtures/ground-floor-plan.expected.json` remained **untouched**.
   3. Offset GF breeze-block window reveals with `>= 60 mm` air gap on all 4 sides and verify `0.000 m³` solid-vs-solid overlap via `BooleanOperationsUtils` (avoid AABB false positives on compound cutout frames).
   4. Extrude vehicle tinted glass slightly proud (`20–35 mm`) along windshield/rear slopes.
   5. For 10-sheet A1 construction sets (`A-101`–`A-402`): sanitize prohibited chars (`:`), reuse open sheet tabs, hide `OST_Elev`/`OST_Sections` + enable `AnnotationCrop` on 3-up plans (`1:100`), hide `OST_SectionBox` on 3D views, use `No Title` viewport type + centered `TextNote` titles on multi-view 3D sheets (`A-402`), and group schedules by level + type with `SUM Length` totals for **`0` `<varies>`**.
+
+---
+
+## 2026-12-26 — Verified In-Panel PDF → Vision → In-Memory CSV Bus → Revit Grids & Levels
+- **Symptom(s) resolved:** (1) `Beamforge.exe` not auto-starting on `Open Beamforge`, (2) General Notes / Site / Roof mislabeled as `Ground Floor Plan`, (3) `ground_floor_plan` vs `ground_plan` dropdown mismatch, (4) `Transaction.Start()` outside API context on modeless WPF buttons, (5) truncated backend OCR snippet losing elevation datums & grid bubble bay chains, (6) IronPython 2.7 `urllib2` TLS error, (7) dead `FloorPlanView` import silently forcing `HAS_REVIT = False` in `pdf_stack_setup.py`.
+- **Root-cause fixes (verified live end-to-end inside Revit 2024):**
+  - `panel_ui.py`: Auto-starts `Beamforge.exe` / `Beamforge.Backend.exe` detached; reads active Revit project title & `SpecTypeId.Length` units; adds 1-click unit switcher via `ExternalEvent`; clickable PDF preview dialog; removes `Order / Del`, `Incl.`, and `Elev` clutter from Step 2 Assign.
+  - `pdf_input_study.py`: Title-Block-First classification, `ground_plan` key alignment, `< 6 ft` truncated ceiling height filter, dynamic `compute_grid_audit` & `compute_level_audit`, fixed `datum_notes` `NameError`.
+  - `pdf_datum_extractor.py`: `.NET HttpWebRequest` + TLS 1.2 calling `GEMINI_MODEL` (`temperature: 0`, strict `responseSchema`) on actual rendered Floor Plan & Elevation PNGs; verified live (`7` verbatim levels, `16` grids `1..10` & `A..F`, `checksum=OK`, `3` close-bay `< 3 ft` elbows).
+  - `datum_csv_bus.py`: In-memory `StringIO` + `csv` single source of truth (`levelsCsv`, `gridsCsv`) — zero files saved to disk, zero lost fields between Vision, UI tables, and Revit builder.
+  - `pdf_stack_setup.py`: Removed dead `FloorPlanView` import; added `LEVEL_IS_BUILDING_STORY` (`BLUE` story vs `BLACK` datum), `SetVerticalExtents(min_z - 3, max_z + 3)`, `ShowBubbleInView`, and `Grid Head - Circle.rfa` loading from `REVIT_LIBRARY_DIR\Annotations` via `clr.Reference[Family]()`.
+- **Rule preserved:** Documented in `docs/guides/guide.md`, `docs/guides/pdf-input-study-guide.md`, and `docs/guides/revit-grids-levels-research-guide.md`.
