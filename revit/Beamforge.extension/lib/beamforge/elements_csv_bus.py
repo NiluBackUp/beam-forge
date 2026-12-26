@@ -125,11 +125,117 @@ def parse_openings_csv(csv_text):
     return out
 
 
-def pack_elements_csv(walls, columns, openings):
+def serialize_beams_csv(beams):
+    """Serialize structural beams (B1) placed at upper level with 0/0 offsets."""
+    buf = StringIO()
+    w = csv.writer(buf)
+    w.writerow(["bf_id", "code", "start_grid", "end_grid", "width_in", "depth_in", "level"])
+    for item in (beams or []):
+        w.writerow([
+            str(item.get("bf_id") or "").strip(),
+            str(item.get("code") or "B1").strip().upper(),
+            str(item.get("start_grid") or "").strip(),
+            str(item.get("end_grid") or "").strip(),
+            "{0:.2f}".format(float(item.get("width_in") or 10.0)),
+            "{0:.2f}".format(float(item.get("depth_in") or 12.0)),
+            str(item.get("level") or "").strip(),
+        ])
+    return buf.getvalue()
+
+
+def parse_beams_csv(csv_text):
+    out = []
+    if not csv_text or not str(csv_text).strip():
+        return out
+    for row in csv.DictReader(StringIO(str(csv_text))):
+        out.append({
+            "bf_id": str(row.get("bf_id") or "").strip(),
+            "code": str(row.get("code") or "B1").strip().upper(),
+            "start_grid": str(row.get("start_grid") or "").strip(),
+            "end_grid": str(row.get("end_grid") or "").strip(),
+            "width_in": float(row.get("width_in") or 10.0),
+            "depth_in": float(row.get("depth_in") or 12.0),
+            "level": str(row.get("level") or "").strip(),
+        })
+    return out
+
+
+def serialize_slabs_csv(slabs):
+    """Serialize floor slabs (S1) defined by opposite bounding grid corners."""
+    buf = StringIO()
+    w = csv.writer(buf)
+    w.writerow(["bf_id", "code", "min_grid", "max_grid", "thickness_in", "level"])
+    for item in (slabs or []):
+        w.writerow([
+            str(item.get("bf_id") or "").strip(),
+            str(item.get("code") or "S1").strip().upper(),
+            str(item.get("min_grid") or "").strip(),
+            str(item.get("max_grid") or "").strip(),
+            "{0:.2f}".format(float(item.get("thickness_in") or 6.0)),
+            str(item.get("level") or "").strip(),
+        ])
+    return buf.getvalue()
+
+
+def parse_slabs_csv(csv_text):
+    out = []
+    if not csv_text or not str(csv_text).strip():
+        return out
+    for row in csv.DictReader(StringIO(str(csv_text))):
+        out.append({
+            "bf_id": str(row.get("bf_id") or "").strip(),
+            "code": str(row.get("code") or "S1").strip().upper(),
+            "min_grid": str(row.get("min_grid") or "").strip(),
+            "max_grid": str(row.get("max_grid") or "").strip(),
+            "thickness_in": float(row.get("thickness_in") or 6.0),
+            "level": str(row.get("level") or "").strip(),
+        })
+    return out
+
+
+def serialize_footings_csv(footings):
+    """Serialize isolated footings (F1) strictly 1:1 under ground/foundation columns."""
+    buf = StringIO()
+    w = csv.writer(buf)
+    w.writerow(["bf_id", "code", "grid", "width_in", "depth_in", "thickness_in", "level"])
+    for item in (footings or []):
+        w.writerow([
+            str(item.get("bf_id") or "").strip(),
+            str(item.get("code") or "F1").strip().upper(),
+            str(item.get("grid") or "").strip(),
+            "{0:.2f}".format(float(item.get("width_in") or 60.0)),
+            "{0:.2f}".format(float(item.get("depth_in") or 60.0)),
+            "{0:.2f}".format(float(item.get("thickness_in") or 18.0)),
+            str(item.get("level") or "").strip(),
+        ])
+    return buf.getvalue()
+
+
+def parse_footings_csv(csv_text):
+    out = []
+    if not csv_text or not str(csv_text).strip():
+        return out
+    for row in csv.DictReader(StringIO(str(csv_text))):
+        out.append({
+            "bf_id": str(row.get("bf_id") or "").strip(),
+            "code": str(row.get("code") or "F1").strip().upper(),
+            "grid": str(row.get("grid") or "").strip(),
+            "width_in": float(row.get("width_in") or 60.0),
+            "depth_in": float(row.get("depth_in") or 60.0),
+            "thickness_in": float(row.get("thickness_in") or 18.0),
+            "level": str(row.get("level") or "").strip(),
+        })
+    return out
+
+
+def pack_elements_csv(walls, columns, openings, beams=None, slabs=None, footings=None):
     return {
         "wallsCsv": serialize_walls_csv(walls),
         "columnsCsv": serialize_columns_csv(columns),
         "openingsCsv": serialize_openings_csv(openings),
+        "beamsCsv": serialize_beams_csv(beams or []),
+        "slabsCsv": serialize_slabs_csv(slabs or []),
+        "footingsCsv": serialize_footings_csv(footings or []),
     }
 
 
@@ -140,4 +246,17 @@ def unpack_elements_csv(bus):
         parse_walls_csv(bus.get("wallsCsv") or ""),
         parse_columns_csv(bus.get("columnsCsv") or ""),
         parse_openings_csv(bus.get("openingsCsv") or ""),
+    )
+
+
+def unpack_elements_csv_full(bus):
+    if not isinstance(bus, dict):
+        return [], [], [], [], [], []
+    return (
+        parse_walls_csv(bus.get("wallsCsv") or ""),
+        parse_columns_csv(bus.get("columnsCsv") or ""),
+        parse_openings_csv(bus.get("openingsCsv") or ""),
+        parse_beams_csv(bus.get("beamsCsv") or ""),
+        parse_slabs_csv(bus.get("slabsCsv") or ""),
+        parse_footings_csv(bus.get("footingsCsv") or ""),
     )

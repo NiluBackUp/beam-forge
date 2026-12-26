@@ -1478,7 +1478,14 @@ def build_wizard(ctx):
                 except Exception:
                     pass
             lib_dir = str(env.get("REVIT_LIBRARY_DIR") or "").strip()
-            for key, sub in (("door", "Doors"), ("window", "Windows")):
+            for key, sub in (
+                ("door", "Doors"),
+                ("window", "Windows"),
+                ("col", "Structural Columns"),
+                ("beam", "Structural Framing"),
+                ("footing", "Structural Foundations"),
+            ):
+                opts[key] = ["Auto ({0})".format(sub.split()[-1])]
                 sub_dir = os.path.join(lib_dir, sub) if lib_dir else ""
                 if sub_dir and os.path.isdir(sub_dir):
                     found = []
@@ -1494,19 +1501,19 @@ def build_wizard(ctx):
     def _refresh_structure_table():
         try:
             from beamforge import elements_csv_bus
-            walls, cols, ops = elements_csv_bus.unpack_elements_csv(state.get("elementsCsv"))
+            walls, cols, ops, beams, slabs, footings = elements_csv_bus.unpack_elements_csv_full(state.get("elementsCsv"))
             st_rows_panel.Children.Clear()
             del st_row_combos[:]
             choices_map = state.setdefault("stRowChoices", {})
             lib_opts = _get_st_library_options()
 
             combined = []
-            for w in walls:
+            for f in footings:
                 combined.append((
-                    (w["bf_id"], w["code"], w["start_grid"], w["end_grid"],
-                     "{0:g}\"".format(w["thickness_in"]), w["location_line"],
-                     "{0} -> {1}".format(w["base_level"], w["top_level"])),
-                    w["bf_id"], "wall",
+                    (f["bf_id"], f["code"], f["grid"], "-",
+                     "{0:g}x{1:g}x{2:g}\"".format(f["width_in"], f["depth_in"], f["thickness_in"]), "Top of Ftg",
+                     f["level"]),
+                    f["bf_id"], "footing",
                 ))
             for c in cols:
                 combined.append((
@@ -1514,6 +1521,27 @@ def build_wizard(ctx):
                      "{0:g}x{1:g}\"".format(c["width_in"], c["depth_in"]), "Grid Center",
                      "{0} -> {1}".format(c["base_level"], c["top_level"])),
                     c["bf_id"], "col",
+                ))
+            for w in walls:
+                combined.append((
+                    (w["bf_id"], w["code"], w["start_grid"], w["end_grid"],
+                     "{0:g}\"".format(w["thickness_in"]), w["location_line"],
+                     "{0} -> {1}".format(w["base_level"], w["top_level"])),
+                    w["bf_id"], "wall",
+                ))
+            for b in beams:
+                combined.append((
+                    (b["bf_id"], b["code"], b["start_grid"], b["end_grid"],
+                     "{0:g}x{1:g}\"".format(b["width_in"], b["depth_in"]), "Top Level 0/0",
+                     b["level"]),
+                    b["bf_id"], "beam",
+                ))
+            for sl in slabs:
+                combined.append((
+                    (sl["bf_id"], sl["code"], sl["min_grid"], sl["max_grid"],
+                     "{0:g}\"".format(sl["thickness_in"]), "Perimeter",
+                     sl["level"]),
+                    sl["bf_id"], "slab",
                 ))
             for o in ops:
                 is_door = str(o.get("code") or "").upper().startswith("D")
@@ -1634,23 +1662,34 @@ def build_wizard(ctx):
             try:
                 all_walls = []
                 all_cols = []
+                all_beams = []
+                all_slabs = []
+                all_footings = []
                 all_ops = []
                 skipped_bad_grids = []
                 skipped_wall_ids = set()
                 x_names = ", ".join(g["name"] for g in csv_xg)
                 y_names = ", ".join(g["name"] for g in reversed(csv_yg))
-                valid_x = set(str(g.get("name") or "").strip() for g in csv_xg)
+                valid_x = set(str(g.get("name") or "").strip().upper() for g in csv_xg)
                 valid_y = set(str(g.get("name") or "").strip().upper() for g in csv_yg)
 
                 def _grid_pt_ok(lbl):
                     import re as _re_g
-                    s = str(lbl or "").strip()
-                    m1 = _re_g.match(r"^([0-9]+)\s*([A-Za-z]+)$", s)
-                    if m1:
-                        return (m1.group(1) in valid_x) and (m1.group(2).upper() in valid_y)
-                    m2 = _re_g.match(r"^([A-Za-z]+)\s*([0-9]+)$", s)
-                    if m2:
-                        return (m2.group(2) in valid_x) and (m2.group(1).upper() in valid_y)
+                    s = str(lbl or "").strip().upper()
+                    if not s:
+                        return False
+                    m_sep = _re_g.match(r"^([A-Z0-9]+)\s*[\-_/]\s*([A-Z0-9]+)$", s)
+                    if m_sep:
+                        p1, p2 = m_sep.group(1), m_sep.group(2)
+                        if (p1 in valid_x and p2 in valid_y) or (p2 in valid_x and p1 in valid_y):
+                            return True
+                    sc = _re_g.sub(r"[\s\-_/]+", "", s)
+                    for xn in sorted(valid_x, key=lambda k: -len(k)):
+                        if sc.startswith(xn) and sc[len(xn):] in valid_y:
+                            return True
+                    for yn in sorted(valid_y, key=lambda k: -len(k)):
+                        if sc.startswith(yn) and sc[len(yn):] in valid_x:
+                            return True
                     return False
                 schema = {
                     "type": "OBJECT",
@@ -1669,6 +1708,44 @@ def build_wizard(ctx):
                                 "required": ["bf_id", "code", "start_grid", "end_grid", "thickness_in"],
                             },
                         },
+                        "columns": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "bf_id": {"type": "STRING"},
+                                    "code": {"type": "STRING"},
+                                    "grid": {"type": "STRING"},
+                                    "width_in": {"type": "NUMBER"},
+                                    "depth_in": {"type": "NUMBER"},
+                                },
+                                "required": ["bf_id", "code", "grid", "width_in", "depth_in"],
+                            },
+                        },
+                        "beams": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "bf_id": {"type": "STRING"},
+                                    "code": {"type": "STRING"},
+                                    "start_grid": {"type": "STRING"},
+                                    "end_grid": {"type": "STRING"},
+                                    "width_in": {"type": "NUMBER"},
+                                    "depth_in": {"type": "NUMBER"},
+                                },
+                                "required": ["bf_id", "code", "start_grid", "end_grid", "width_in", "depth_in"],
+                            },
+                        },
+                        "slab": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "min_grid": {"type": "STRING"},
+                                "max_grid": {"type": "STRING"},
+                                "thickness_in": {"type": "NUMBER"},
+                            },
+                            "required": ["min_grid", "max_grid", "thickness_in"],
+                        },
                         "openings": {
                             "type": "ARRAY",
                             "items": {
@@ -1686,7 +1763,7 @@ def build_wizard(ctx):
                             },
                         },
                     },
-                    "required": ["walls", "openings"],
+                    "required": ["walls", "columns", "beams", "slab", "openings"],
                 }
 
                 for fi, fp_row in enumerate(fp_rows):
@@ -1696,21 +1773,22 @@ def build_wizard(ctx):
                     if not img_p or not os.path.isfile(img_p):
                         continue
                     base_nm = story_lvs[fi]["name"] if fi < len(story_lvs) else (story_lvs[0]["name"] if story_lvs else "EAST GRADE HT.")
+                    base_elev_ft = float(story_lvs[fi].get("elevationFt", 0.0)) if fi < len(story_lvs) else 0.0
                     top_nm = story_lvs[fi + 1]["name"] if (fi + 1) < len(story_lvs) else base_nm
                     prefix = "L{0}".format(fi + 1)
 
                     with open(img_p, "rb") as f:
                         b64 = _b64.b64encode(f.read()).decode("ascii")
                     prompt = (
-                        "Analyze this floor plan ({0}) and extract ALL structural concrete exterior walls (code='W1', 8-12 in), "
-                        "ALL concrete interior partition walls (code='W2', 5-8 in), AND ALL doors (code='D1'/'D2') and windows (code='WIN1'/'WIN2'). "
-                        "Reference EVERY wall strictly by grid intersection labels using ONLY exact X-grids [{1}] and Y-grids [{2}] "
-                        "(example: start_grid='3C', end_grid='3F'). "
-                        "Every start_grid/end_grid MUST combine one X label from [{1}] and one Y label from [{2}]. "
-                        "If a wall extends past the outermost grid, stop at the outermost valid grid — NEVER invent new grid letters or numbers. "
-                        "Prefix every bf_id with '{3}-' (e.g. '{3}-W1-01', '{3}-D1-01', '{3}-WIN1-01'). "
-                        "For doors set sill_in=0, height_in=84. For windows set sill_in=36-48. "
-                        "Return strict JSON matching the schema."
+                        "Analyze this floor plan ({0}) using AIA/NCS architectural & structural drawing symbols and extract:\n"
+                        "1. ALL structural concrete exterior walls (code='W1', 8-12 in) & interior partitions (code='W2', 5-8 in).\n"
+                        "2. ALL structural columns/piers (code='C1', solid/hatched squares on grid intersections; keep uniform square size matching ext wall thickness, e.g. 10x10 or 12x12 in).\n"
+                        "3. Structural framing beams (code='B1', connecting supporting columns along grid lines with no abrupt stub ends, width matching column width, depth 12-18 in).\n"
+                        "4. Floor slab perimeter (slab.min_grid, slab.max_grid, thickness_in=5-8 in).\n"
+                        "5. ALL doors (code='D1'/'D2', arc swing symbol, sill_in=0, height_in=84) and windows (code='WIN1'/'WIN2', parallel glazing lines, sill_in=36-48).\n"
+                        "STRICT GRID RULE: Use ONLY exact X-grids [{1}] and Y-grids [{2}]. Every grid label MUST combine one X label from [{1}] and one Y label from [{2}] (e.g. '3C', '3F'). "
+                        "If anything extends past the outermost grid, stop at the outermost valid grid — NEVER invent new grid labels. "
+                        "Prefix every bf_id with '{3}-'. Return strict JSON matching the schema."
                     ).format(str(fp_row.get("suggestedFloorName") or fp_row.get("fileName") or prefix), x_names, y_names, prefix)
                     payload = {
                         "contents": [{"role": "user", "parts": [
@@ -1740,6 +1818,54 @@ def build_wizard(ctx):
                             "base_level": base_nm, "top_level": top_nm,
                             "location_line": "CoreExterior" if cd == "W1" else "CoreInterior",
                         })
+                    for c in (parsed.get("columns") or []):
+                        cid = str(c.get("bf_id") or "")
+                        if not cid.startswith(prefix + "-"):
+                            cid = prefix + "-" + cid
+                        gl = str(c.get("grid") or "").strip()
+                        if not _grid_pt_ok(gl):
+                            skipped_bad_grids.append("{0} ({1})".format(cid, gl))
+                            continue
+                        cw = float(c.get("width_in") or 10.0)
+                        cd_in = float(c.get("depth_in") or cw)
+                        all_cols.append({
+                            "bf_id": cid, "code": "C1", "grid": gl,
+                            "width_in": cw, "depth_in": cd_in,
+                            "base_level": base_nm, "top_level": top_nm,
+                        })
+                        # Hard structural guideline: 1:1 F1 footing ONLY on lowest/ground level (never upper floors!)
+                        if base_elev_ft <= 0.1 or fi == 0:
+                            all_footings.append({
+                                "bf_id": cid.replace("-C1-", "-F1-"), "code": "F1", "grid": gl,
+                                "width_in": 60.0, "depth_in": 60.0, "thickness_in": 18.0,
+                                "level": base_nm,
+                            })
+                    for b in (parsed.get("beams") or []):
+                        bid = str(b.get("bf_id") or "")
+                        if not bid.startswith(prefix + "-"):
+                            bid = prefix + "-" + bid
+                        sg = str(b.get("start_grid") or "").strip()
+                        eg = str(b.get("end_grid") or "").strip()
+                        if not _grid_pt_ok(sg) or not _grid_pt_ok(eg):
+                            skipped_bad_grids.append("{0} ({1}->{2})".format(bid, sg, eg))
+                            continue
+                        all_beams.append({
+                            "bf_id": bid, "code": "B1",
+                            "start_grid": sg, "end_grid": eg,
+                            "width_in": float(b.get("width_in") or 10.0),
+                            "depth_in": float(b.get("depth_in") or 12.0),
+                            "level": top_nm,
+                        })
+                    sl = parsed.get("slab") or {}
+                    s_min = str(sl.get("min_grid") or "").strip()
+                    s_max = str(sl.get("max_grid") or "").strip()
+                    if _grid_pt_ok(s_min) and _grid_pt_ok(s_max):
+                        all_slabs.append({
+                            "bf_id": "{0}-S1-01".format(prefix), "code": "S1",
+                            "min_grid": s_min, "max_grid": s_max,
+                            "thickness_in": float(sl.get("thickness_in") or 6.0),
+                            "level": base_nm,
+                        })
                     for op in (parsed.get("openings") or []):
                         oid = str(op.get("bf_id") or "")
                         if not oid.startswith(prefix + "-"):
@@ -1759,13 +1885,16 @@ def build_wizard(ctx):
                             "sill_in": float(op.get("sill_in") or 0.0),
                         })
 
-                state["elementsCsv"] = elements_csv_bus.pack_elements_csv(all_walls, all_cols, all_ops)
+                state["elementsCsv"] = elements_csv_bus.pack_elements_csv(
+                    all_walls, all_cols, all_ops, beams=all_beams, slabs=all_slabs, footings=all_footings)
                 def _done():
                     _refresh_structure_table()
-                    msg = "Extracted {0} concrete wall(s) & {1} door/window opening(s) across {2} floor plan(s)!".format(
-                        len(all_walls), len(all_ops), len(fp_rows))
+                    msg = (
+                        "Extracted {0} F1 footing(s), {1} C1 column(s), {2} W1/W2 wall(s), "
+                        "{3} B1 beam(s), {4} S1 slab(s) & {5} opening(s) across {6} floor plan(s)!"
+                    ).format(len(all_footings), len(all_cols), len(all_walls), len(all_beams), len(all_slabs), len(all_ops), len(fp_rows))
                     if skipped_bad_grids:
-                        msg += " (Skipped {0} out-of-grid wall(s): {1})".format(
+                        msg += " (Skipped {0} out-of-grid item(s): {1})".format(
                             len(skipped_bad_grids), ", ".join(skipped_bad_grids[:5]))
                     lbl_st_status.Text = msg; log("STRUCTURE OK: " + msg)
                     _set_st_busy(False, 100, "Extraction complete")
@@ -1780,26 +1909,23 @@ def build_wizard(ctx):
 
     def _build_structure_in_revit():
         from beamforge import datum_csv_bus, elements_csv_bus, grid_anchored_builder
-        walls, cols, ops = elements_csv_bus.unpack_elements_csv(state.get("elementsCsv"))
+        walls, cols, ops, beams, slabs, footings = elements_csv_bus.unpack_elements_csv_full(state.get("elementsCsv"))
         _, csv_xg, csv_yg = datum_csv_bus.unpack_csv_bus(state.get("datumCsv"))
-        if not walls:
-            lbl_st_status.Text = "No walls in CSV bus yet. Click 'Extract Elements (Vision)' first."
+        if not walls and not cols and not beams and not slabs:
+            lbl_st_status.Text = "No structural elements in CSV bus yet. Click 'Extract Elements (Vision)' first."
             return
         do_tag = bool(chk_st_tags.IsChecked)
         lib_dir = env.get("REVIT_LIBRARY_DIR") or ""
         choices_map = state.get("stRowChoices") or {}
-        walls_to_build = []
-        for w in walls:
-            wc = dict(w)
-            wc["type_name"] = str(choices_map.get(w["bf_id"]) or "Auto (Concrete)")
-            walls_to_build.append(wc)
-        ops_to_build = []
-        for o in ops:
-            oc = dict(o)
-            is_d = str(o.get("code") or "").upper().startswith("D")
-            oc["family_choice"] = str(choices_map.get(o["bf_id"]) or ("Auto (Doors)" if is_d else "Auto (Windows)"))
-            ops_to_build.append(oc)
-        _set_st_busy(True, 20, "Building in Revit...")
+        ftgs_to_build = [dict(f, family_choice=str(choices_map.get(f["bf_id"]) or "Auto (Foundations)")) for f in footings]
+        cols_to_build = [dict(c, family_choice=str(choices_map.get(c["bf_id"]) or "Auto (Columns)")) for c in cols]
+        walls_to_build = [dict(w, type_name=str(choices_map.get(w["bf_id"]) or "Auto (Concrete)")) for w in walls]
+        beams_to_build = [dict(b, family_choice=str(choices_map.get(b["bf_id"]) or "Auto (Framing)")) for b in beams]
+        ops_to_build = [
+            dict(o, family_choice=str(choices_map.get(o["bf_id"]) or ("Auto (Doors)" if str(o.get("code") or "").upper().startswith("D") else "Auto (Windows)")))
+            for o in ops
+        ]
+        _set_st_busy(True, 15, "Building in Revit...")
 
         def _job(uiapp):
             try:
@@ -1809,20 +1935,29 @@ def build_wizard(ctx):
                     _set_st_busy(False, 0, "No active document")
                     return
                 from Autodesk.Revit.DB import Transaction as _Tx
-                tx = _Tx(ad, "Beamforge: Build Concrete Walls & Openings (All Floors)")
+                tx = _Tx(ad, "Beamforge: Build Full Structure (F1/C1/W1/W2/B1/S1)")
                 tx.Start()
+                all_errs = []
                 try:
-                    _set_st_busy(True, 55, "Placing walls & cutouts...")
+                    _set_st_busy(True, 30, "Placing F1 footings & C1 columns...")
+                    f_res = grid_anchored_builder.build_footings_on_grids(ad, ftgs_to_build, csv_xg, csv_yg, library_dir=lib_dir)
+                    c_res = grid_anchored_builder.build_columns_on_grids(ad, cols_to_build, csv_xg, csv_yg, library_dir=lib_dir)
+                    _set_st_busy(True, 55, "Placing W1/W2 walls & cutouts...")
                     w_res = grid_anchored_builder.build_walls_on_grids(
                         ad, walls_to_build, csv_xg, csv_yg, beam_depth_ft=1.0,
                         opening_specs=ops_to_build, library_dir=lib_dir)
+                    _set_st_busy(True, 75, "Placing B1 beams & S1 slabs...")
+                    b_res = grid_anchored_builder.build_beams_on_grids(ad, beams_to_build, csv_xg, csv_yg, library_dir=lib_dir)
+                    s_res = grid_anchored_builder.build_slabs_on_levels(ad, slabs, csv_xg, csv_yg)
+                    for rr in (f_res, c_res, w_res, b_res, s_res):
+                        all_errs.extend(rr.get("errors") or [])
                     tagged = 0
                     if do_tag and uiapp is not None and uiapp.ActiveUIDocument is not None:
-                        _set_st_busy(True, 85, "Auto-tagging elements...")
+                        _set_st_busy(True, 90, "Auto-tagging elements...")
                         av = uiapp.ActiveUIDocument.ActiveView
                         el_objs = []
                         from Autodesk.Revit.DB import ElementId as _Eid
-                        for item in (w_res.get("created") or []):
+                        for item in ((c_res.get("created") or []) + (w_res.get("created") or []) + (b_res.get("created") or [])):
                             try:
                                 el_objs.append(ad.GetElement(_Eid(int(item["element_id"]))))
                             except Exception:
@@ -1834,14 +1969,18 @@ def build_wizard(ctx):
                     if tx.HasStarted() and not tx.HasEnded():
                         tx.RollBack()
                     raise
-                errs = w_res.get("errors") or []
-                oc = len(w_res.get("openings_created") or [])
-                msg = "Built {0} concrete wall(s) & {1} door/window cutout(s), tagged {2}.".format(
-                    len(w_res.get("created") or []), oc, tagged)
+                msg = (
+                    "Built {0} F1 footing(s), {1} C1 column(s), {2} wall(s), {3} cutout(s), "
+                    "{4} B1 beam(s), {5} S1 slab(s), tagged {6}."
+                ).format(
+                    len(f_res.get("created") or []), len(c_res.get("created") or []),
+                    len(w_res.get("created") or []), len(w_res.get("openings_created") or []),
+                    len(b_res.get("created") or []), len(s_res.get("created") or []), tagged,
+                )
                 _ui_invoke(lambda: (
                     setattr(lbl_st_status, "Text", msg),
                     log("BUILD STRUCTURE OK: " + msg),
-                    log("Warnings: " + "; ".join(errs[:6])) if errs else None,
+                    log("Warnings: " + "; ".join(all_errs[:8])) if all_errs else None,
                 ))
                 _set_st_busy(False, 100, "Build complete")
             except Exception as ex_b:

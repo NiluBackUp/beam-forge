@@ -139,3 +139,44 @@ Every window (`W`/`W1`/`V`) and door (`M.D`/`D`/`D1`) **must** be validated agai
 - **Role key mismatch (`ground_floor_plan` vs `ground_plan`):** Keep Python study/extractor role keys aligned 1:1 with `panel_ui.ROLE_OPTIONS`.
 - **Truncated OCR snippets & silent UI errors:** Read full sheet PNGs via Vision into the in-memory CSV bus, ignore truncated `< 6 ft` ceiling heights (no `0' CLG HT.`), and always log full exceptions to the bottom `Log` box.
 - **Duplicate Beamforge ribbon tabs & stale `Beamforge.exe`:** Keep a single `Beamforge.panel` (5 flat buttons); launch backend via `_ensure_backend_running` checking both `Beamforge.exe` and `Beamforge.Backend.exe`.
+
+
+---
+
+## Locked Session Update (2026-12-26 — Multi-View PDF Categorizer, Full Structural Frame & Overlap-Free Revit Build)
+
+### 1. Clean 4-Step Workflow
+`1 Intake` → `2 Assign` → `3 Grids` → `4 Structure`
+- Legacy `4 Overlay`, `5 Validate`, `6 Build`, `7 QA` sidebar steps removed.
+- All Revit writes execute inside `ExternalEvent` (`_run_in_revit`) — never directly from modeless WPF threads.
+
+### 2. Multi-View Sheet Detection, Auto-Cropping & Sequential Categorizer
+- **Title-Block-First Naming (`pdf_input_study.py`):** Extracts verbatim sheet titles and 3-digit sheet numbers (`A102 - Level 1`, `S102 - Main Level`, `S103 - Second Level`, `S104 - Third Level`, `S107 - Roof`, `S108 - Stair Towers`). Always classify `elevation`/`section`/`schedule` **before** `roof` (so `"Roof Line"` on elevation sheets never triggers `roof_plan`), and exclude 4-digit metric dimensions like `M3000` from sheet-number regex.
+- **Multi-View Auto-Cropping (`pdf_sheet_splitter.py`):** Automatically detects 2+ distinct drawing viewports on a single sheet (e.g., `Basement` + `Ground` on `p1`, `1st` + `2nd` on `p2`, or `South Elevation` + `Longitudinal Section` on `A103`), crops each into its own PNG via `.NET System.Drawing` (`GraphicsUnit.Pixel`, Pillow fallback for CPython tests), and creates individual virtual sub-view rows (`[1/N]`, `[2/N]`).
+- **Strict Sequential Categorizer (`ROLE_SEQUENCE_ORDER` + `sort_rows_sequentially`):** **`basement_plan` (`Basement Plan`) is strictly separated from `ground_plan` (`Ground Floor Plan`)** everywhere (`panel_ui.py`, `pdf_input_study.py`, `pdf_datum_extractor.py`, `pdf_sheet_splitter.py`). Rows always sort cleanly:
+  `Foundation → Basement Plan → Ground Floor Plan → First Floor Plan → Second Floor Plan → Elevation → Section → Schedule → Reference`.
+
+### 3. Multi-Floor Vision Datum Extraction (`pdf_datum_extractor.py` + `pdf_stack_setup.py`)
+- Always send **both** a `ground_plan`/`basement_plan` **and** an `upper_plan` alongside the `elevation` sheet so Vision reads the union of grid bubbles and bay dimensions across floors (e.g., `sampleInputData.pdf`: `A–C` dims on `p6` + `D–F` dims on `p7`).
+- Never hard-code `"A"`/`"F"` for Y-grid orientation flipping — compare the first and last alphabetical Y-axis labels generically.
+- When `create_named_datum_grids` finds existing grid names in the active Revit document, report **`already existed`** (never misleadingly `skipped`).
+
+### 4. Full Structural Frame in `4 Structure` (`elements_csv_bus.py` + `grid_anchored_builder.py` + `wizard_ui.py`)
+- **In-memory CSV bus:** `elements_csv_bus.py` transports `W1`, `W2`, `C1`, `B1`, `S1`, `F1`, `D1/WIN1` strictly in memory via `StringIO` + `csv` (`unpack_elements_csv_full`, backward-compatible 3-tuple `unpack_elements_csv`).
+- **Alphanumeric grid resolution:** Never split grid intersections with naive `([0-9]+)([A-Za-z]+)` regex — use longest exact `(X, Y)` / `(Y, X)` match against locked grids so labels like `3A` + `B` (`3AB`, `3A-B`, `B-3A`) resolve cleanly.
+- **Per-row `Type / Family` dropdowns & `0% → 100%` loader:** Every row in the Step 4 table owns a `ComboBox` matching its category (`W1/W2` Basic WallTypes with Concrete first and never Curtain Walls; `D*` Doors; `WIN*` Windows; `C1` Structural Columns; `B1` Structural Framing; `F1` Structural Foundations). Controls lock while extraction/build runs and reset cleanly on error.
+- **Build sequence inside Revit `Transaction`:** `F1` footings → `C1` columns → `W1/W2` walls + hosted door/window cutouts → `B1` beams → `S1` floor slabs → auto-tag.
+- **Level resolution fallback:** `_resolve_level(...)` matches exact → normalized alphanumeric → `Level N` prefix → substring overlap, and `_extract_structure_elements()` maps Vision story levels to actual Revit `Level` names so builds never fail on descriptive suffixes.
+- **Footings guideline:** Place 1:1 `F1` footings strictly on the **lowest/ground level** (`base_elev_ft <= 0.1 ft` or `fi == 0` / lowest document level when above `0.0 ft`, e.g. `F.F.L` at `+4.92 ft`). **Never** place footings on upper floors.
+
+### 5. Overlap-Free Walls & Never-Repeat Bugs
+- **Collinear wall overlap (`OverlapFailures.WallsOverlap`):** Always build **`W1` exterior walls before `W2` interior walls** on each level. Skip any collinear overlapping wall (`perp < 0.5 ft`, overlap `>= 50%`) and **re-map its `bf_id` to the covering `W1` wall** so hosted doors/windows still cut cleanly with **zero lost inserts** and **zero Revit warnings**.
+- **Existing Revit wall cleanup:** Before deleting any duplicate overlapping wall in a live model, always check `wall.FindInserts(...)` and re-host doors/windows onto the covering wall first.
+- **HTTP `429`/`5xx` resilience:** `_http_post_json` retries transient `429`/`5xx` errors honoring `Retry-After` with exponential backoff (max 3 retries).
+- **IronPython 2.7 safety:** Always use `.NET System.Drawing` with `GraphicsUnit.Pixel` for image cropping, `clr.Reference[Family]()` for `LoadFamily`, `Element.Name.__get__` for names, and `t.daemon = True` for threads.
+
+### 6. Verification Snapshot (2026-12-26)
+- `A01-PTS-123_R0.pdf` sequential categorizer + auto-crop playtest: **PASSED** (`14` cropped views across `4` sheets, `0` errors; Basement/Ground/1st/2nd visually verified).
+- `A01-PTS-123_R0.pdf` full-frame Vision extraction (`X=[1,2,3,3A,4,5,6]`, `Y=[A..E]`): **PASSED** (`F1=24`, `C1=33`, `W1/W2=11`, `B1=15`, `S1=2`, `D/WIN=3`, `bad_grid_skipped=0`).
+- Live Revit `Project3` overlap warning fix: re-hosted `2` doors from duplicate `W2` onto covering `W1`, deleted duplicate `W2`, **`0` Revit warnings remaining**.
+- Installed pyRevit extension synced under `%LOCALAPPDATA%\Programs\Beamforge\revit\Beamforge.extension\lib\beamforge\`.
