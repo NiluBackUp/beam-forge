@@ -20,7 +20,8 @@ import uuid
 
 from beamforge.transform import PlanTransform
 from beamforge.sketch2bim_pipeline import build_pipeline_summary
-from beamforge.architecture_phase import get_architecture_status_line
+from beamforge.architecture_phase import get_architecture_status_line, get_sheet_set_workflow_summary
+from beamforge.pdf_stack_setup import get_stack_workflow_summary
 
 try:
     import clr
@@ -28,9 +29,9 @@ try:
     clr.AddReference("PresentationCore")
     clr.AddReference("WindowsBase")
     from System import Uri, UriKind
-    from System.Windows import FontWeights, HorizontalAlignment, TextWrapping, Thickness, VerticalAlignment, Visibility
+    from System.Windows import FontWeights, GridLength, GridUnitType, HorizontalAlignment, TextWrapping, Thickness, VerticalAlignment, Visibility
     from System.Windows.Controls import (
-        Border, Button, Canvas, CheckBox, GroupBox, Orientation, ProgressBar, ScrollBarVisibility,
+        Border, Button, Canvas, CheckBox, ColumnDefinition, ComboBox, Grid, GroupBox, Orientation, ProgressBar, ScrollBarVisibility,
         ScrollViewer, StackPanel, TextBlock, TextBox, WrapPanel,
     )
     from System.Windows.Media import Brushes, Color, SolidColorBrush
@@ -129,108 +130,239 @@ def build_wizard(ctx):
         return row, vals
 
     # ---------------------------------------------------------------
-    # PAGE 1 — INTAKE
+    # PAGE 1 — INTAKE (PDF only for now; Project Name & Units auto-read from Revit)
     # ---------------------------------------------------------------
     pg_intake, sp_intake = _new_page()
-    sp_intake.Children.Add(_lbl("Step 1 — Intake: load a drawing set and let Beamforge read every page.", bold=True, size=13.0))
-    hint = _lbl("Pick a PDF, folder, or drawing files. Beamforge reads page roles, scale, and the domain guard before anything is built.",
+    sp_intake.Children.Add(_lbl("Step 1 — Intake: upload a PDF drawing set.", bold=True, size=13.0))
+    hint = _lbl("Project name and input units are read automatically from your open Revit project. PDF only for now (DWG & IFC coming later).",
                 fg=_hex_brush(_HEX_MUTED), size=11.0)
     hint.TextWrapping = TextWrapping.Wrap; hint.Margin = Thickness(0, 2, 0, 8); sp_intake.Children.Add(hint)
-    gb_i, sp_i = _group("1 — Start a project and load drawings")
+    gb_i, sp_i = _group("1 — Revit context & PDF intake")
+    init_pname = str(state.get("projectName") or "Open a Revit project")
+    init_units = str(state.get("revitUnitsLabel") or "ft")
+    init_usys = str(state.get("revitUnitSystem") or "imperial")
+    lbl_i_revit_ctx = _lbl("Revit Project: {0}   |   Input Units: {1} ({2})".format(init_pname, init_units, init_usys),
+                           bold=True, fg=_hex_brush(_HEX_GREEN), size=11.2)
+    lbl_i_revit_ctx.TextWrapping = TextWrapping.Wrap; lbl_i_revit_ctx.Margin = Thickness(0, 0, 0, 4)
+    sp_i.Children.Add(lbl_i_revit_ctx)
+    # 1-click Revit Project Length Unit Switcher (directly inside Beamforge!)
+    row_i_units = WrapPanel(); row_i_units.Margin = Thickness(0, 0, 0, 6)
+    cmb_i_units = ComboBox(); cmb_i_units.Width = 88; cmb_i_units.Height = 24; cmb_i_units.Margin = Thickness(0, 0, 6, 2)
+    cmb_i_units.ToolTip = "Switch Revit's live Length display unit directly from Beamforge to match your PDF."
+    _unit_choices = ("mm", "cm", "m", "ft-in", "ft", "in")
+    for _ui, _ul in enumerate(_unit_choices):
+        cmb_i_units.Items.Add(_ul)
+    cmb_i_units.SelectedIndex = _unit_choices.index(init_units) if init_units in _unit_choices else 0
+    btn_i_apply_unit = _small("Apply Revit Units", "Change the open Revit project's length units immediately and re-convert elevations.")
+    for _uw in (_lbl("Set Revit Units:", mr=4), cmb_i_units, btn_i_apply_unit):
+        row_i_units.Children.Add(_uw)
+    sp_i.Children.Add(row_i_units)
     row_i = WrapPanel(); sp_i.Children.Add(row_i)
-    btn_new_proj = _big("New Project", "Create a project record (Revit 2024, Default-Multi-discipline template).")
-    btn_pdf = _big("Upload PDF", "Open a PDF. Beamforge detects every page, runs OCR, and classifies roles.")
-    btn_folder = _big("Select Folder", "Read every drawing in a folder.")
-    btn_files = _big("Select Files", "Choose PDF, DWG, DXF, or image files.")
+    btn_pdf = _big("Upload PDF", "Open a PDF file. Beamforge detects every page, runs OCR, and auto-assigns roles & view names.")
     btn_domain = _big("Domain Guard Check", "Check the drawing domain. A marine vessel plan stops with HTTP 422 and zero fake elements.")
     btn_load_draft = _big("Load Draft", "Load the saved wizard draft from local data.")
-    for b in (btn_new_proj, btn_pdf, btn_folder, btn_files, btn_domain, btn_load_draft):
+    btn_i_next = _big("Next: 2 Assign  >", "Go to page assignment.")
+    for b in (btn_pdf, btn_domain, btn_load_draft, btn_i_next):
         row_i.Children.Add(b)
-    lbl_i_status = _lbl("No drawing set loaded yet. Click Upload PDF to start.", fg=_hex_brush(_HEX_MUTED))
+    lbl_i_status = _lbl("No PDF loaded yet. Click Upload PDF to start.", fg=_hex_brush(_HEX_MUTED))
     lbl_i_status.TextWrapping = TextWrapping.Wrap; lbl_i_status.Margin = Thickness(0, 4, 0, 4); sp_i.Children.Add(lbl_i_status)
     lbl_i_domain = _lbl("Domain guard: not checked.", fg=_hex_brush(_HEX_MUTED))
     lbl_i_domain.TextWrapping = TextWrapping.Wrap; sp_i.Children.Add(lbl_i_domain)
-    lbl_i_s2b = _lbl(build_pipeline_summary(env), fg=_hex_brush(_HEX_GREEN), size=10.5)
-    lbl_i_s2b.TextWrapping = TextWrapping.Wrap; lbl_i_s2b.Margin = Thickness(0, 4, 0, 2); sp_i.Children.Add(lbl_i_s2b)
+    lbl_i_stack = _lbl(get_stack_workflow_summary(), fg=_hex_brush(_HEX_GREEN), size=10.5)
+    lbl_i_stack.TextWrapping = TextWrapping.Wrap; lbl_i_stack.Margin = Thickness(0, 4, 0, 2); sp_i.Children.Add(lbl_i_stack)
+    lbl_i_s2b = _lbl(build_pipeline_summary(env), fg=_hex_brush(_HEX_MUTED), size=10.2)
+    lbl_i_s2b.TextWrapping = TextWrapping.Wrap; lbl_i_s2b.Margin = Thickness(0, 0, 0, 2); sp_i.Children.Add(lbl_i_s2b)
     lbl_i_arch = _lbl(get_architecture_status_line(), fg=_hex_brush(_HEX_MUTED), size=10.2)
-    lbl_i_arch.TextWrapping = TextWrapping.Wrap; lbl_i_arch.Margin = Thickness(0, 0, 0, 4); sp_i.Children.Add(lbl_i_arch)
-    row_i_next = StackPanel(); row_i_next.Orientation = Orientation.Horizontal; row_i_next.Margin = Thickness(0, 6, 0, 0)
-    btn_i_next = _big("Next: 2 Assign  >", "Go to page assignment."); row_i_next.Children.Add(btn_i_next)
-    sp_i.Children.Add(row_i_next)
+    lbl_i_arch.TextWrapping = TextWrapping.Wrap; lbl_i_arch.Margin = Thickness(0, 0, 0, 2); sp_i.Children.Add(lbl_i_arch)
+    lbl_i_sheets = _lbl(get_sheet_set_workflow_summary(), fg=_hex_brush(_HEX_MUTED), size=9.8)
+    lbl_i_sheets.TextWrapping = TextWrapping.Wrap; lbl_i_sheets.Margin = Thickness(0, 0, 0, 2); sp_i.Children.Add(lbl_i_sheets)
     sp_intake.Children.Add(gb_i)
     page_map["w_intake"] = pg_intake
 
     # ---------------------------------------------------------------
-    # PAGE 2 — ASSIGN
+    # PAGE 2 — ASSIGN (Clutter-free PDF view, preview click, editable Revit view name, Upload More PDF)
     # ---------------------------------------------------------------
     pg_assign, sp_assign = _new_page()
-    sp_assign.Children.Add(_lbl("Step 2 — Assign every page a role.", bold=True, size=13.0))
-    hint2 = _lbl("Assign each page Ground / First / Upper / Foundation / Section / Elevation / Schedule / Reference / Ignore. Only floor plans are buildable.",
+    sp_assign.Children.Add(_lbl("Step 2 — Assign PDF sheets & Revit view names.", bold=True, size=13.0))
+    hint2 = _lbl("All sheets are included automatically (Floor Plans → FloorPlan views; Notes/Cover/Elevations → Drafting Views). Click any PDF thumbnail to preview.",
                  fg=_hex_brush(_HEX_MUTED)); hint2.TextWrapping = TextWrapping.Wrap; hint2.Margin = Thickness(0, 2, 0, 8)
     sp_assign.Children.Add(hint2)
-    gb_a, sp_a = _group("2 — Page assignment register")
+    gb_a, sp_a = _group("2 — PDF assignment & view names")
     row_a = WrapPanel(); sp_a.Children.Add(row_a)
-    btn_a_pdf = _big("Upload PDF", "Load a PDF and split it into pages."); row_a.Children.Add(btn_a_pdf)
-    btn_a_folder = _big("Select Folder", "Load all drawings in a folder."); row_a.Children.Add(btn_a_folder)
-    btn_a_files = _big("Select Files", "Load drawing files."); row_a.Children.Add(btn_a_files)
-    btn_a_save = _big("Save Register", "Save the page roles and floor order to the backend."); row_a.Children.Add(btn_a_save)
-    btn_a_next = _big("Next: 3 Overlay  >", "Go to the overlay and calibration step."); row_a.Children.Add(btn_a_next)
-    lbl_a_count = _lbl("0 page(s) loaded.", fg=_hex_brush(_HEX_MUTED)); sp_a.Children.Add(lbl_a_count)
+    btn_a_pdf = _big("Upload More PDF", "Add one or more extra PDFs to this assignment list without clearing existing sheets."); row_a.Children.Add(btn_a_pdf)
+    btn_a_save = _big("Save Register", "Save the assigned levels, roles, and Revit view names to the backend."); row_a.Children.Add(btn_a_save)
+    btn_a_next = _big("Next: 3 Grids & Levels  >", "Study Grids, Levels & background PDF context before Overlay."); row_a.Children.Add(btn_a_next)
+    lbl_a_count = _lbl("0 page(s) loaded.", fg=_hex_brush(_HEX_MUTED)); lbl_a_count.Margin = Thickness(0, 2, 0, 4); sp_a.Children.Add(lbl_a_count)
+    # Clean header row aligned 1:1 with _render_register_rows_panel (Elev moved exclusively to Step 3 Grids & Levels!)
+    a_hdr = Border(); a_hdr.Background = _hex_brush("#EAEAEA")
+    a_hdr.BorderBrush = _hex_brush(_HEX_BORDER); a_hdr.BorderThickness = Thickness(1, 1, 1, 0)
+    a_hdr.Padding = Thickness(6, 4, 6, 4)
+    ahg = Grid()
+    for w in (32, 76, 155, 145, 190, 180):
+        cd = ColumnDefinition()
+        cd.Width = GridLength(w, GridUnitType.Pixel) if w != 180 else GridLength(1, GridUnitType.Star)
+        ahg.ColumnDefinitions.Add(cd)
+    for ci, hl in enumerate(("#", "Preview", "PDF Sheet", "Assigned Level / Role", "Revit View Name", "Description / Parameters")):
+        ht = TextBlock(); ht.Text = hl; ht.FontWeight = FontWeights.SemiBold; ht.FontSize = 10.6
+        ht.Foreground = _hex_brush(_HEX_TEXT); ht.Margin = Thickness(2, 0, 4, 0)
+        Grid.SetColumn(ht, ci); ahg.Children.Add(ht)
+    a_hdr.Child = ahg; sp_a.Children.Add(a_hdr)
     wiz_reg_rows_panel = StackPanel(); wiz_reg_rows_panel.Background = Brushes.White
-    wiz_reg_scroll = ScrollViewer(); wiz_reg_scroll.MaxHeight = 340
+    wiz_reg_scroll = ScrollViewer(); wiz_reg_scroll.MaxHeight = 250
     wiz_reg_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; wiz_reg_scroll.Content = wiz_reg_rows_panel
-    reg_border = Border(); reg_border.BorderBrush = _hex_brush(_HEX_BORDER); reg_border.BorderThickness = Thickness(1)
-    reg_border.Margin = Thickness(0, 4, 0, 0); reg_border.Child = wiz_reg_scroll
+    reg_border = Border(); reg_border.BorderBrush = _hex_brush(_HEX_BORDER); reg_border.BorderThickness = Thickness(1, 0, 1, 1)
+    reg_border.Child = wiz_reg_scroll
     sp_a.Children.Add(reg_border)
+    # Project Study, Descriptions & Derived Elevations Info Box (drives Level elevations automatically)
+    lbl_a_study_hdr = _lbl("Project Study, Descriptions & Derived Elevations (from Cover, Notes & Elevation Sheets):", bold=True, size=10.8)
+    lbl_a_study_hdr.Margin = Thickness(0, 8, 0, 3); sp_a.Children.Add(lbl_a_study_hdr)
+    txt_a_study_box = TextBox(); txt_a_study_box.IsReadOnly = True; txt_a_study_box.TextWrapping = TextWrapping.Wrap
+    txt_a_study_box.Height = 82; txt_a_study_box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    txt_a_study_box.Background = _hex_brush("#F8F8F8"); txt_a_study_box.BorderBrush = _hex_brush(_HEX_BORDER)
+    txt_a_study_box.FontSize = 10.3; txt_a_study_box.Text = "Upload a PDF to run Title-Block-First classification and extract real level elevations."
+    sp_a.Children.Add(txt_a_study_box)
     sp_assign.Children.Add(gb_a)
     page_map["w_assign"] = pg_assign
 
     # ---------------------------------------------------------------
-    # PAGE 3 — OVERLAY
+    # PAGE 2b — GRIDS & LEVELS STUDY (Before Overlay; keeps background PDF context active)
+    # ---------------------------------------------------------------
+    pg_grids, sp_grids = _new_page()
+    sp_grids.Children.Add(_lbl("Step 3 — Grids & Levels Study: lay out datum before Overlay.", bold=True, size=13.0))
+    hint_g = _lbl(
+        "Beamforge studies EVERY assigned PDF sheet: floor plans define Levels, while Elevations, Sections, Notes, and Site sheets stay active in the background study context. Lay out Grids & Levels first, then overlay PDFs over them.",
+        fg=_hex_brush(_HEX_MUTED))
+    hint_g.TextWrapping = TextWrapping.Wrap; hint_g.Margin = Thickness(0, 2, 0, 8)
+    sp_grids.Children.Add(hint_g)
+
+    gb_g, sp_g = _group("3 — PDF input study, levels, and datum grids")
+    row_g_act = WrapPanel(); sp_g.Children.Add(row_g_act)
+    btn_g_analyze = _big("Analyze PDF Study", "Study all assigned floor plans and background reference sheets to prepare Levels & Grids.")
+    btn_g_vision = _big("Read Sheets via Vision", "Send actual Floor Plan & Elevation sheet images to Gemini Vision (strict schema, temp=0) to extract real Levels & Grids from ANY PDF.")
+    btn_g_create = _big("Create Grids & Levels in Revit", "Create/rename Levels and orthogonal datum Grids FIRST inside Revit before placing PDF underlays.")
+    btn_g_next = _big("Next: 4 Overlay  >", "Proceed to Overlay PDFs onto the laid-out Grids & Levels.")
+    btn_g_back = _big("< Back: 2 Assign", "Return to Step 2 Assign.")
+    for w in (btn_g_analyze, btn_g_vision, btn_g_create, btn_g_next, btn_g_back):
+        row_g_act.Children.Add(w)
+    lbl_g_status = _lbl("Click 'Analyze PDF Study' to inspect Levels, Grids, and background supporting sheets.", fg=_hex_brush(_HEX_MUTED))
+    lbl_g_status.TextWrapping = TextWrapping.Wrap; lbl_g_status.Margin = Thickness(0, 2, 0, 6)
+    sp_g.Children.Add(lbl_g_status)
+
+    # Levels engineering table (populated from Elevation datum study / live Revit Levels)
+    sp_g.Children.Add(_lbl("Levels Datum Stack (Building Story vs Reference Datum · Blue/Black Marker · 3D Grid Check):", bold=True, size=11.0))
+    gl_lvl_hdr = Border(); gl_lvl_hdr.Background = _hex_brush("#EAEAEA")
+    gl_lvl_hdr.BorderBrush = _hex_brush(_HEX_BORDER); gl_lvl_hdr.BorderThickness = Thickness(1, 1, 1, 0)
+    gl_lvl_hdr.Padding = Thickness(6, 3, 6, 3)
+    glhg = Grid()
+    for _lw in (28, 220, 82, 76, 86, 62, 70):
+        _lcd = ColumnDefinition()
+        _lcd.Width = GridLength(_lw, GridUnitType.Pixel) if _lw != 220 else GridLength(1, GridUnitType.Star)
+        glhg.ColumnDefinitions.Add(_lcd)
+    for _lci, _lhl in enumerate(("#", "Level Name", "Elev", "Story Δ", "Type", "Marker", "3D Grid")):
+        _lht = TextBlock(); _lht.Text = _lhl; _lht.FontWeight = FontWeights.SemiBold; _lht.FontSize = 10.2
+        Grid.SetColumn(_lht, _lci); glhg.Children.Add(_lht)
+    gl_lvl_hdr.Child = glhg; sp_g.Children.Add(gl_lvl_hdr)
+    gl_levels_panel = StackPanel(); gl_levels_panel.Background = Brushes.White
+    gl_levels_scroll = ScrollViewer(); gl_levels_scroll.MaxHeight = 148; gl_levels_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    gl_levels_scroll.Content = gl_levels_panel
+    gl_lvl_br = Border(); gl_lvl_br.BorderBrush = _hex_brush(_HEX_BORDER); gl_lvl_br.BorderThickness = Thickness(1, 0, 1, 1)
+    gl_lvl_br.Margin = Thickness(0, 0, 0, 6); gl_lvl_br.Child = gl_levels_scroll
+    sp_g.Children.Add(gl_lvl_br)
+
+    # Auto-detected Datum Grids bay-by-bay engineering table (NO manual typing!)
+    sp_g.Children.Add(_lbl("Datum Grids — Bay-by-Bay Study (Circular Bubbles 1..N & A..Z · Checksum · Elbow Flag):", bold=True, size=11.0))
+    gl_grd_hdr = Border(); gl_grd_hdr.Background = _hex_brush("#EAEAEA")
+    gl_grd_hdr.BorderBrush = _hex_brush(_HEX_BORDER); gl_grd_hdr.BorderThickness = Thickness(1, 1, 1, 0)
+    gl_grd_hdr.Padding = Thickness(6, 3, 6, 3)
+    glghg = Grid()
+    for _gw in (62, 62, 108, 108, 140):
+        _gcd = ColumnDefinition()
+        _gcd.Width = GridLength(_gw, GridUnitType.Pixel) if _gw != 140 else GridLength(1, GridUnitType.Star)
+        glghg.ColumnDefinitions.Add(_gcd)
+    for _gci, _ghl in enumerate(("Axis", "Bubble", "Bay", "Cumulative", "Bubble / Elbow")):
+        _ght = TextBlock(); _ght.Text = _ghl; _ght.FontWeight = FontWeights.SemiBold; _ght.FontSize = 10.2
+        Grid.SetColumn(_ght, _gci); glghg.Children.Add(_ght)
+    gl_grd_hdr.Child = glghg; sp_g.Children.Add(gl_grd_hdr)
+    gl_grids_panel = StackPanel(); gl_grids_panel.Background = Brushes.White
+    gl_grids_scroll = ScrollViewer(); gl_grids_scroll.MaxHeight = 136; gl_grids_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    gl_grids_scroll.Content = gl_grids_panel
+    gl_grd_br = Border(); gl_grd_br.BorderBrush = _hex_brush(_HEX_BORDER); gl_grd_br.BorderThickness = Thickness(1, 0, 1, 1)
+    gl_grd_br.Margin = Thickness(0, 0, 0, 4); gl_grd_br.Child = gl_grids_scroll
+    sp_g.Children.Add(gl_grd_br)
+    txt_g_bubbles = _lbl("Click 'Analyze PDF Study' to run checksum & 3D intersection audit.", fg=_hex_brush(_HEX_MUTED), size=10.2)
+    txt_g_bubbles.TextWrapping = TextWrapping.Wrap; txt_g_bubbles.Margin = Thickness(0, 0, 0, 4); sp_g.Children.Add(txt_g_bubbles)
+    lbl_g_unit = _lbl("Units: " + str(state.get("revitUnitsLabel") or "ft"), bold=True, fg=_hex_brush(_HEX_GREEN), size=10.2)
+    lbl_g_unit.Margin = Thickness(0, 0, 0, 6); sp_g.Children.Add(lbl_g_unit)
+
+    # Background Input Study Context (supporting non-plan PDFs running in background)
+    sp_g.Children.Add(_lbl("Background Input Study Context (NOT imported as underlays — kept active to guide modeling):", bold=True, size=11.0))
+    gl_ctx_box = TextBox(); gl_ctx_box.IsReadOnly = True; gl_ctx_box.TextWrapping = TextWrapping.Wrap
+    gl_ctx_box.Height = 110; gl_ctx_box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    gl_ctx_box.Background = _hex_brush("#F8F8F8"); gl_ctx_box.BorderBrush = _hex_brush(_HEX_BORDER)
+    gl_ctx_box.FontSize = 10.4; gl_ctx_box.Margin = Thickness(0, 3, 0, 0)
+    gl_ctx_box.Text = "No background study sheets analyzed yet."
+    sp_g.Children.Add(gl_ctx_box)
+
+    sp_grids.Children.Add(gb_g)
+    page_map["w_grids"] = pg_grids
+
+    # ---------------------------------------------------------------
+    # PAGE 4 — OVERLAY (Simple 1-Click Direct PDF Placement in Revit Views)
     # ---------------------------------------------------------------
     pg_overlay, sp_overlay = _new_page()
-    sp_overlay.Children.Add(_lbl("Step 3 — Overlay: calibrate the underlay, check the plan overlay, approve once.", bold=True, size=13.0))
-    hint3 = _lbl("Set the scale on the underlay image. Check the overlay diff heatmap. Click Approve Once when the overlay looks right.",
-                 fg=_hex_brush(_HEX_MUTED)); hint3.TextWrapping = TextWrapping.Wrap; hint3.Margin = Thickness(0, 2, 0, 8)
+    sp_overlay.Children.Add(_lbl("Step 4 — Overlay: place each floor plan PDF directly into its Revit view.", bold=True, size=13.0))
+    hint3 = _lbl("Pivot comes from the in-memory CSV bus. Click 'Place PDFs in Views' to place every floor-plan PDF as a faint halftone underlay in its matching Revit view.",
+                 fg=_hex_brush(_HEX_MUTED)); hint3.TextWrapping = TextWrapping.Wrap; hint3.Margin = Thickness(0, 2, 0, 6)
     sp_overlay.Children.Add(hint3)
-    gb_o, sp_o = _group("3 — Underlay overlay, scale calibration, and diff heatmap")
-    row_o_top = WrapPanel(); sp_o.Children.Add(row_o_top)
-    btn_o_zoom_out = _small("-", "Zoom out"); btn_o_zoom_in = _small("+", "Zoom in"); btn_o_zoom_fit = _small("Fit", "Fit to view")
-    lbl_o_zoom = _lbl("100%", fg=_hex_brush(_HEX_MUTED), mr=8)
-    chk_o_heat = CheckBox(); chk_o_heat.Content = "Show diff heatmap (planned vs verified vs QA)"
-    chk_o_heat.VerticalAlignment = VerticalAlignment.Center; chk_o_heat.Margin = Thickness(0, 0, 10, 4); chk_o_heat.FontSize = 11.0
-    chk_o_heat.ToolTip = "Red = QA issue cell, green = BF_ID verified cell, amber = planned only cell."
-    btn_o_heat = _big("Refresh Heatmap", "Load the overlay diff heatmap from the backend.")
-    for w in (btn_o_zoom_out, lbl_o_zoom, btn_o_zoom_in, btn_o_zoom_fit, chk_o_heat, btn_o_heat):
-        row_o_top.Children.Add(w)
-    wiz_canvas = Canvas(); wiz_canvas.Width = 840; wiz_canvas.Height = 300
-    wiz_canvas.Background = Brushes.WhiteSmoke; wiz_canvas.ClipToBounds = True
-    wiz_canvas.ToolTip = "Underlay overlay. Use 2-Point Scale, then click two points and type the real distance."
-    cscroll = ScrollViewer(); cscroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
-    cscroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; cscroll.Content = wiz_canvas
-    cborder = Border(); cborder.BorderBrush = _hex_brush(_HEX_BORDER); cborder.BorderThickness = Thickness(1)
-    cborder.Child = cscroll; sp_o.Children.Add(cborder)
-    lbl_o_status = _lbl("Overlay not calibrated yet.", fg=_hex_brush(_HEX_MUTED))
-    lbl_o_status.TextWrapping = TextWrapping.Wrap; lbl_o_status.Margin = Thickness(0, 6, 0, 4); sp_o.Children.Add(lbl_o_status)
-    row_o_cal = WrapPanel(); sp_o.Children.Add(row_o_cal)
-    txt_o_ox = TextBox(); txt_o_ox.Width = 60; txt_o_ox.Height = 24; txt_o_ox.Margin = Thickness(0, 0, 8, 4)
-    txt_o_ox.ToolTip = "Origin X on the image in pixels."
-    txt_o_oy = TextBox(); txt_o_oy.Width = 60; txt_o_oy.Height = 24; txt_o_oy.Margin = Thickness(0, 0, 8, 4)
-    txt_o_oy.ToolTip = "Origin Y on the image in pixels."
-    txt_o_ppf = TextBox(); txt_o_ppf.Width = 60; txt_o_ppf.Height = 24; txt_o_ppf.Margin = Thickness(0, 0, 8, 4)
-    txt_o_ppf.ToolTip = "Scale in pixels per foot."
-    btn_o_save = _big("Save Scale Calibration", "Save the origin and pixels-per-foot scale for this floor.")
-    btn_o_two_pt = _big("2-Point Scale", "Click two points on the underlay and type the real distance in feet.")
-    btn_o_sync = _big("Reload Floor Data", "Reload calibration, elements, and heatmap for the selected floor.")
-    for w in (_lbl("Origin X:", mr=4), txt_o_ox, _lbl("Y:", mr=4), txt_o_oy, _lbl("px/ft:", mr=4), txt_o_ppf,
-              btn_o_save, btn_o_two_pt, btn_o_sync):
-        row_o_cal.Children.Add(w)
-    row_o_act = WrapPanel(); sp_o.Children.Add(row_o_act)
-    btn_o_approve = _big("Approve Once & Go to Validate  >", "Approve this overlay one time and continue to the validate step.")
-    btn_o_next = _big("Next: 4 Validate  >", "Go to the constructability check.")
-    btn_o_back = _big("< Back: 2 Assign", "Go back to page assignment.")
-    for w in (btn_o_approve, btn_o_next, btn_o_back):
+    gb_o, sp_o = _group("4 — Floor plan PDF placement (pivot from CSV, halftone underlay)")
+
+    # Single compact control bar (zero OX / OY / px/ft / 2-point scale clutter!)
+    row_o_act = WrapPanel(); row_o_act.Margin = Thickness(0, 0, 0, 6); sp_o.Children.Add(row_o_act)
+    cmb_o_pivot = ComboBox(); cmb_o_pivot.Width = 68; cmb_o_pivot.Height = 26; cmb_o_pivot.Margin = Thickness(0, 0, 10, 4)
+    cmb_o_pivot.Items.Add("7F"); cmb_o_pivot.Items.Add("1F"); cmb_o_pivot.Items.Add("0,0")
+    cmb_o_pivot.SelectedIndex = 0
+    cmb_o_pivot.ToolTip = "Shared grid intersection pivot read from the in-memory CSV bus."
+    txt_o_trans = TextBox(); txt_o_trans.Text = "60"; txt_o_trans.Width = 38; txt_o_trans.Height = 26; txt_o_trans.Margin = Thickness(0, 0, 8, 4)
+    txt_o_trans.ToolTip = "Underlay transparency in Revit VG (0–100%). Default 60%."
+    chk_o_half = CheckBox(); chk_o_half.Content = "Halftone"; chk_o_half.IsChecked = True
+    chk_o_half.VerticalAlignment = VerticalAlignment.Center; chk_o_half.Margin = Thickness(0, 0, 12, 4); chk_o_half.FontSize = 11.0
+    btn_o_push_stack = _big("Place PDFs in Views", "Rename Level 0/1 to PDF names, align at the CSV pivot, and place each PDF into its matching Revit Floor Plan view.")
+    btn_o_approve = _big("Approve & Next: 5 Validate  >", "Approve this overlay once and continue to constructability validation.")
+    btn_o_back = _big("< Back: 3 Grids", "Go back to Grids & Levels study.")
+    for w in (_lbl("Pivot:", mr=4), cmb_o_pivot, _lbl("Transp %:", mr=4), txt_o_trans, chk_o_half,
+              btn_o_push_stack, btn_o_approve, btn_o_back):
         row_o_act.Children.Add(w)
+
+    lbl_o_status = _lbl("Ready — review floor-plan PDF mapping below and click 'Place PDFs in Views'.", fg=_hex_brush(_HEX_MUTED))
+    lbl_o_status.TextWrapping = TextWrapping.Wrap; lbl_o_status.Margin = Thickness(0, 0, 0, 6); sp_o.Children.Add(lbl_o_status)
+
+    # Simple Floor Plan <-> PDF Mapping Table (clickable preview thumbnails!)
+    ov_hdr = Border(); ov_hdr.Background = _hex_brush("#EAEAEA")
+    ov_hdr.BorderBrush = _hex_brush(_HEX_BORDER); ov_hdr.BorderThickness = Thickness(1, 1, 1, 0)
+    ov_hdr.Padding = Thickness(6, 4, 6, 4)
+    ovhg = Grid()
+    for _ow in (32, 76, 220, 170, 68, 120):
+        _ocd = ColumnDefinition()
+        _ocd.Width = GridLength(_ow, GridUnitType.Pixel) if _ow != 120 else GridLength(1, GridUnitType.Star)
+        ovhg.ColumnDefinitions.Add(_ocd)
+    for _oci, _ohl in enumerate(("#", "Preview", "Revit Floor Plan View", "PDF Sheet", "Pivot", "Status")):
+        _oht = TextBlock(); _oht.Text = _ohl; _oht.FontWeight = FontWeights.SemiBold; _oht.FontSize = 10.6
+        Grid.SetColumn(_oht, _oci); ovhg.Children.Add(_oht)
+    ov_hdr.Child = ovhg; sp_o.Children.Add(ov_hdr)
+    ov_map_panel = StackPanel(); ov_map_panel.Background = Brushes.White
+    ov_map_scroll = ScrollViewer(); ov_map_scroll.MaxHeight = 290; ov_map_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    ov_map_scroll.Content = ov_map_panel
+    ov_br = Border(); ov_br.BorderBrush = _hex_brush(_HEX_BORDER); ov_br.BorderThickness = Thickness(1, 0, 1, 1)
+    ov_br.Child = ov_map_scroll; sp_o.Children.Add(ov_br)
+
+    # Hidden compatibility stubs so legacy shared helpers never throw AttributeError
+    txt_o_ox = TextBox(); txt_o_ox.Text = "0"
+    txt_o_oy = TextBox(); txt_o_oy.Text = "0"
+    txt_o_ppf = TextBox(); txt_o_ppf.Text = "1"
+    chk_o_heat = CheckBox(); chk_o_heat.IsChecked = False
+    lbl_o_zoom = TextBlock()
+    wiz_canvas = Canvas(); wiz_canvas.Width = 10; wiz_canvas.Height = 10
+
     sp_overlay.Children.Add(gb_o)
     page_map["w_overlay"] = pg_overlay
 
@@ -238,7 +370,7 @@ def build_wizard(ctx):
     # PAGE 4 — VALIDATE
     # ---------------------------------------------------------------
     pg_validate, sp_validate = _new_page()
-    sp_validate.Children.Add(_lbl("Step 4 — Validate: constructability check, clashes, and revision clouds.", bold=True, size=13.0))
+    sp_validate.Children.Add(_lbl("Step 5 — Validate: constructability check, clashes, and revision clouds.", bold=True, size=13.0))
     hint4 = _lbl("Offline rules check column jamb clearance (>= 0.90 ft), joined-wall clearance (>= 0.35 ft), window sills, host walls, opening fit, MEP clearance, and equipment access. Missing data is reported and never invented.",
                  fg=_hex_brush(_HEX_MUTED)); hint4.TextWrapping = TextWrapping.Wrap; hint4.Margin = Thickness(0, 2, 0, 8)
     sp_validate.Children.Add(hint4)
@@ -247,7 +379,7 @@ def build_wizard(ctx):
     row_v = WrapPanel(); sp_v.Children.Add(row_v)
     btn_v_run = _big("Run Constructability Check", "Run the offline constructability and clash rules for the selected floor.")
     btn_v_clouds = _big("Create Revision Clouds in Revit", "Create red revision clouds, text notes, and RFI entries for the selected issue list.")
-    btn_v_next = _big("Next: 5 Build  >", "Go to the serial build step.")
+    btn_v_next = _big("Next: 6 Build  >", "Go to the serial build step.")
     for w in (btn_v_run, btn_v_clouds, btn_v_next):
         row_v.Children.Add(w)
     lbl_v_status = _lbl("No check run yet. Click Run Constructability Check.", fg=_hex_brush(_HEX_MUTED))
@@ -263,7 +395,7 @@ def build_wizard(ctx):
     # PAGE 5 — BUILD
     # ---------------------------------------------------------------
     pg_build, sp_build = _new_page()
-    sp_build.Children.Add(_lbl("Step 5 — Build: serial build in Revit, structure first, BF_ID read-back.", bold=True, size=13.0))
+    sp_build.Children.Add(_lbl("Step 6 — Build: serial build in Revit, structure first, BF_ID read-back.", bold=True, size=13.0))
     hint5 = _lbl("Build one floor at a time in a fixed order: footings, columns, walls, slabs, openings. Read back every BF_ID and require zero disconnected elements.",
                  fg=_hex_brush(_HEX_MUTED)); hint5.TextWrapping = TextWrapping.Wrap; hint5.Margin = Thickness(0, 2, 0, 8)
     sp_build.Children.Add(hint5)
@@ -271,7 +403,7 @@ def build_wizard(ctx):
     row_b = WrapPanel(); sp_b.Children.Add(row_b)
     btn_b_build = _big("Build Serially — Structure First", "Plan agents if needed, approve all, and run the serial single-threaded Revit build.")
     btn_b_auto = _big("Auto-Run All Floors", "Use the existing Auto-Run flow with one plan preview confirmation.")
-    btn_b_next = _big("Next: 6 QA  >", "Go to the QA, counters, and save step.")
+    btn_b_next = _big("Next: 7 QA  >", "Go to the QA, counters, and save step.")
     for w in (btn_b_build, btn_b_auto, btn_b_next):
         row_b.Children.Add(w)
     lbl_b_status = _lbl("Ready for serial build after Overlay is approved and Validate has no blocking errors.", fg=_hex_brush(_HEX_MUTED))
@@ -285,7 +417,7 @@ def build_wizard(ctx):
     # PAGE 6 — QA
     # ---------------------------------------------------------------
     pg_qa, sp_qa = _new_page()
-    sp_qa.Children.Add(_lbl("Step 6 — QA: filters, views, sheets, revision clouds; save and rerun.", bold=True, size=13.0))
+    sp_qa.Children.Add(_lbl("Step 7 — QA: filters, views, sheets, revision clouds; save and rerun.", bold=True, size=13.0))
     hint6 = _lbl("Apply QA filters, views, and sheets. Save the draft. Rerun the build to prove idempotency: new elements must be 0.",
                  fg=_hex_brush(_HEX_MUTED)); hint6.TextWrapping = TextWrapping.Wrap; hint6.Margin = Thickness(0, 2, 0, 8)
     sp_qa.Children.Add(hint6)
@@ -352,13 +484,26 @@ def build_wizard(ctx):
                 _push_undo("register", json.loads(json.dumps(rows)))
                 rows[idx], rows[ni] = rows[ni], rows[idx]
                 refresh_reg_ui()
+        def _del(idx):
+            rows = state.get("regRows") or []
+            if 0 <= idx < len(rows):
+                _push_undo("register", json.loads(json.dumps(rows)))
+                removed = rows.pop(idx)
+                lbl_a_count.Text = "Removed page: {0}".format(removed.get("fileName") or removed.get("displayName") or idx + 1)
+                refresh_reg_ui()
         def _chg():
             b_cnt = len([r for r in (state.get("regRows") or [])
                          if r.get("selected") and r.get("role") in ctx["buildable_roles"]])
             lbl_a_count.Text = "{0} page(s) loaded  |  {1} buildable floor plan(s) assigned.".format(
                 len(state.get("regRows") or []), b_cnt)
-        render_register_rows(wiz_reg_rows_panel, state.get("regRows") or [], _chg, _mv)
+        render_register_rows(wiz_reg_rows_panel, state.get("regRows") or [], _chg, _mv, _del)
         _chg()
+        try:
+            rep = state.get("pdfStudyReport") or {}
+            if rep.get("summaryText"):
+                txt_a_study_box.Text = rep["summaryText"]
+        except Exception:
+            pass
 
     def _render_issues(panel, issues, status_lbl):
         panel.Children.Clear()
@@ -626,11 +771,18 @@ def build_wizard(ctx):
         flr_id = state.get("floorId")
         if not flr_id:
             lbl_o_status.Text = "No floor selected yet. Finish Intake and Assign first."; return
+        raw_ppf = str(txt_o_ppf.Text or "").strip()
+        raw_ox = str(txt_o_ox.Text or "").strip()
+        raw_oy = str(txt_o_oy.Text or "").strip()
+        if not raw_ppf:
+            lbl_o_status.Text = "Enter px/ft scale (or use 2-Point Scale) before clicking Save Scale."
+            log("Calibration: missing px/ft value."); return
         try:
-            ppf = float(str(txt_o_ppf.Text).strip())
-            ox = float(str(txt_o_ox.Text).strip()); oy = float(str(txt_o_oy.Text).strip())
+            ppf = float(raw_ppf)
+            ox = float(raw_ox) if raw_ox else 0.0
+            oy = float(raw_oy) if raw_oy else 0.0
             if ppf <= 0:
-                raise ValueError("pixels per foot must be greater than zero")
+                raise ValueError("px/ft must be greater than zero.")
             _push_undo("calibration", state.get("calibration"))
             pl = {"pixelsPerFoot": ppf, "originXPx": ox, "originYPx": oy,
                   "imageWPx": state.get("imageWPx") or 709, "imageHPx": state.get("imageHPx") or 1050,
@@ -860,42 +1012,551 @@ def build_wizard(ctx):
         except Exception:
             pass
 
+    def _sync_revit_ctx(proj_name, unit_label, unit_sys):
+        try:
+            lbl_i_revit_ctx.Text = "Revit Project: {0}   |   Input Units: {1} ({2})".format(
+                proj_name or "—", unit_label or "ft", unit_sys or "imperial")
+            lbl_g_unit.Text = "Units: " + str(unit_label or "ft")
+        except Exception:
+            pass
+
+    def _parse_axis_list(text_val, unit_label):
+        from beamforge import pdf_stack_setup
+        out = []
+        raw = str(text_val or "").strip()
+        if not raw:
+            return out
+        for part in raw.replace(";", ",").split(","):
+            s = part.strip()
+            if not s:
+                continue
+            out.append(pdf_stack_setup.unit_to_ft(float(s), unit_label))
+        return out
+
+    def _analyze_grids_levels():
+        try:
+            from beamforge import pdf_stack_setup
+            u_lbl = str(state.get("revitUnitsLabel") or "ft")
+            study = pdf_stack_setup.build_input_study_summary(
+                state.get("regRows") or [], ctx["buildable_roles"], unit_label=u_lbl)
+            wiz["studyContext"] = study
+            state["studyContext"] = study
+
+            from beamforge import datum_csv_bus, pdf_input_study
+            gl_levels_panel.Children.Clear()
+            study_rep = state.get("pdfStudyReport") or {}
+            # Single source of truth: unpack from in-memory CSV bus if present
+            csv_levels, csv_xg, csv_yg = datum_csv_bus.unpack_csv_bus(state.get("datumCsv"))
+            if csv_levels:
+                study_rep["datumLevels"] = csv_levels
+                z_r = (round(min(d["elevationFt"] for d in csv_levels) - 3.0, 2), round(max(d["elevationFt"] for d in csv_levels) + 3.0, 2))
+                study_rep["gridZRangeFt"] = z_r
+                study_rep["levelAudit"] = pdf_input_study.compute_level_audit(csv_levels, grid_z_range=z_r)
+            level_audit = study_rep.get("levelAudit") or []
+            datum_levels = study_rep.get("datumLevels") or []
+            fps = study.get("floorPlans") or []
+            if level_audit:
+                for i, la in enumerate(level_audit):
+                    br = Border()
+                    br.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+                    br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
+                    br.Padding = Thickness(6, 3, 6, 3)
+                    rg = Grid()
+                    for _lw in (28, 220, 82, 76, 86, 62, 70):
+                        _lcd = ColumnDefinition()
+                        _lcd.Width = GridLength(_lw, GridUnitType.Pixel) if _lw != 220 else GridLength(1, GridUnitType.Star)
+                        rg.ColumnDefinitions.Add(_lcd)
+                    ev_u = pdf_input_study.ft_to_unit(la["elevationFt"], u_lbl)
+                    d_u = pdf_input_study.ft_to_unit(la["storyHeightFt"], u_lbl)
+                    vals = (
+                        str(la["index"]),
+                        la["name"],
+                        "{0:+.1f} {1}".format(ev_u, u_lbl),
+                        "-" if i == 0 else "{0:+.1f} {1}".format(d_u, u_lbl),
+                        "Story" if la["isBuildingStory"] else "Datum",
+                        "BLUE" if la["markerColor"] == "blue" else "BLACK",
+                        "OK" if la["gridIntersectsAllLevels"] else "MISS",
+                    )
+                    for ci, v in enumerate(vals):
+                        tb = TextBlock(); tb.Text = v; tb.FontSize = 10.2
+                        tb.Foreground = _hex_brush(_HEX_GREEN if v in ("OK", "BLUE") else (_HEX_RED if v == "MISS" else _HEX_TEXT))
+                        if v in ("BLUE", "OK", "MISS"):
+                            tb.FontWeight = FontWeights.SemiBold
+                        Grid.SetColumn(tb, ci); rg.Children.Add(tb)
+                    br.Child = rg; gl_levels_panel.Children.Add(br)
+            elif not datum_levels and not fps:
+                tb = TextBlock(); tb.Text = "No buildable floor plans checked yet. Upload a PDF in Step 1 and review Step 2."
+                tb.Foreground = _hex_brush(_HEX_MUTED); tb.Margin = Thickness(6); gl_levels_panel.Children.Add(tb)
+            else:
+                for i, fp in enumerate(fps):
+                    br = Border()
+                    br.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+                    br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
+                    br.Padding = Thickness(6, 3, 6, 3)
+                    t = TextBlock()
+                    t.Text = "{0}.  {1}   |   Elev: {2:g} {3} ({4:.2f} ft)".format(
+                        i + 1, fp.get("name"), fp.get("elevation"), u_lbl, fp.get("elevation_ft"))
+                    t.FontSize = 10.4; t.Foreground = _hex_brush(_HEX_TEXT)
+                    br.Child = t; gl_levels_panel.Children.Add(br)
+
+            ctx_lines = study.get("contextLines") or []
+            if ctx_lines:
+                gl_ctx_box.Text = "\n".join(ctx_lines)
+            else:
+                gl_ctx_box.Text = "No supporting background sheets found (all pages are either assigned as floor plans or ignored)."
+
+            gl_grids_panel.Children.Clear()
+            gs = (state.get("pdfStudyReport") or {}).get("gridStudy") or {}
+            if csv_xg or csv_yg:
+                ga = pdf_input_study.compute_grid_audit(csv_xg, csv_yg)
+                gs["xGrids"] = csv_xg; gs["yGrids"] = csv_yg; gs["audit"] = ga
+            ga = gs.get("audit") or {}
+            x_rows = ga.get("xRows") or []
+            y_rows = list(reversed(ga.get("yRows") or []))
+            # Auto-pull live Revit grids whenever OCR snippet didn't contain a full bubble chain
+            if (not x_rows and not y_rows) and ctx.get("read_revit_grids"):
+                try:
+                    rvt_g = ctx["read_revit_grids"]() or []
+                    xs_live = [g for g in rvt_g if g.get("orientation") == "vertical"]
+                    ys_live = [g for g in rvt_g if g.get("orientation") == "horizontal"]
+                    if xs_live or ys_live:
+                        ga = pdf_input_study.compute_grid_audit(xs_live, ys_live)
+                        x_rows = ga.get("xRows") or []
+                        y_rows = list(reversed(ga.get("yRows") or []))
+                        xs_lbl = ", ".join(r["name"] for r in x_rows)
+                        ys_lbl = ", ".join(r["name"] for r in y_rows)
+                        gs = {
+                            "xGrids": [{"name": r["name"], "posFt": r["posFt"]} for r in x_rows],
+                            "yGrids": [{"name": r["name"], "posFt": r["posFt"]} for r in (ga.get("yRows") or [])],
+                            "audit": ga,
+                            "summary": (
+                                "Live Revit Grids — X=[{0}] ({1} lines, span={2:.2f} ft, checksum={3}) | "
+                                "Y=[{4}] ({5} lines, span={6:.2f} ft, checksum={7}) | "
+                                "Close-bay elbows (<3ft): {8}"
+                            ).format(
+                                xs_lbl, len(x_rows), ga["xTotalFt"], "OK" if ga["xChecksumOk"] else "FAIL",
+                                ys_lbl, len(y_rows), ga["yTotalFt"], "OK" if ga["yChecksumOk"] else "FAIL",
+                                len(ga["closeBayWarnings"]),
+                            ),
+                        }
+                        state.setdefault("pdfStudyReport", {})["gridStudy"] = gs
+                except Exception:
+                    pass
+            all_g = [("X (Vert)", r) for r in x_rows] + [("Y (Horiz)", r) for r in y_rows]
+            if not all_g:
+                tb = TextBlock(); tb.Text = "No grid bubbles detected yet in OCR snippet."
+                tb.Foreground = _hex_brush(_HEX_MUTED); tb.Margin = Thickness(6); gl_grids_panel.Children.Add(tb)
+            else:
+                for i, (ax, gr) in enumerate(all_g):
+                    br = Border()
+                    br.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+                    br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
+                    br.Padding = Thickness(6, 2, 6, 2)
+                    gg = Grid()
+                    for _gw in (62, 62, 108, 108, 140):
+                        _gcd = ColumnDefinition()
+                        _gcd.Width = GridLength(_gw, GridUnitType.Pixel) if _gw != 140 else GridLength(1, GridUnitType.Star)
+                        gg.ColumnDefinitions.Add(_gcd)
+                    bay_s = gr["bayLabel"] if gr.get("bayLabel") else "{0:.2f} {1}".format(pdf_input_study.ft_to_unit(gr["bayFt"], u_lbl), u_lbl)
+                    cum_s = "{0:.2f} {1}".format(pdf_input_study.ft_to_unit(gr["cumOffsetFt"], u_lbl), u_lbl)
+                    elb_s = "Elbow (<3ft)!" if gr.get("elbowFlag") else "Circle Bubble"
+                    vals = (ax, gr["name"], bay_s if gr["bayFt"] > 0 or gr["name"] in ("1", "F") else "-", cum_s, elb_s)
+                    for ci, v in enumerate(vals):
+                        tb = TextBlock(); tb.Text = v; tb.FontSize = 10.1
+                        if v == "Elbow (<3ft)!":
+                            tb.Foreground = _hex_brush(_HEX_AMBER); tb.FontWeight = FontWeights.SemiBold
+                        else:
+                            tb.Foreground = _hex_brush(_HEX_TEXT)
+                        Grid.SetColumn(tb, ci); gg.Children.Add(tb)
+                    br.Child = gg; gl_grids_panel.Children.Add(br)
+
+            z_rng = study_rep.get("gridZRangeFt")
+            z_txt = "  |  3D Grid Z: [{0:+.1f} ft, {1:+.1f} ft]".format(z_rng[0], z_rng[1]) if z_rng else ""
+            d_notes = "  |  ".join(study_rep.get("datumNotes") or [])
+            d_txt = ("  |  " + d_notes) if d_notes else ""
+            txt_g_bubbles.Text = str(gs.get("summary") or "No grid bubbles detected yet.") + z_txt + d_txt
+            lbl_g_unit.Text = "Units: " + u_lbl
+            lbl_g_status.Text = study.get("studyNote") or "Study complete."
+            log("PDF Study: " + lbl_g_status.Text)
+        except Exception as ex:
+            msg = plain_error(ex); lbl_g_status.Text = msg; log("PDF Study error: " + msg)
+
+    def _create_grids_and_levels():
+        try:
+            from beamforge import datum_csv_bus, pdf_stack_setup
+            u_lbl = str(state.get("revitUnitsLabel") or "ft")
+            # Primary source of truth: read straight from in-memory CSV bus (zero lost data between layers!)
+            csv_levels, csv_xg, csv_yg = datum_csv_bus.unpack_csv_bus(state.get("datumCsv"))
+            study_rep = state.get("pdfStudyReport") or {}
+            study = wiz.get("studyContext") or pdf_stack_setup.build_input_study_summary(
+                state.get("regRows") or [], ctx["buildable_roles"], unit_label=u_lbl)
+            fps = study.get("floorPlans") or []
+
+            if csv_levels:
+                level_specs = [{"name": dl["name"], "elevation_ft": dl["elevationFt"], "create_plan": bool(dl.get("createPlan", True))} for dl in csv_levels]
+            else:
+                datum_levels = study_rep.get("datumLevels") or []
+                if datum_levels:
+                    level_specs = [{"name": dl["name"], "elevation_ft": dl["elevationFt"], "create_plan": bool(dl.get("createPlan", True))} for dl in datum_levels]
+                elif fps:
+                    level_specs = [{"name": fp["name"], "elevation_ft": fp["elevation_ft"], "create_plan": True} for fp in fps]
+                else:
+                    msg = "No Levels loaded yet. Click 'Read Sheets via Vision' first."
+                    lbl_g_status.Text = msg; log("GRIDS & LEVELS: " + msg); return
+
+            gs = study_rep.get("gridStudy") or {}
+            named_x = csv_xg if csv_xg else (gs.get("xGrids") or [])
+            named_y = csv_yg if csv_yg else (gs.get("yGrids") or [])
+            lib_dir = env.get("REVIT_LIBRARY_DIR") or ""
+            log("GRIDS & LEVELS queued: {0} level(s), {1} X-grid(s), {2} Y-grid(s) (CSV bus={3}).".format(
+                len(level_specs), len(named_x), len(named_y), "YES" if (csv_levels or csv_xg or csv_yg) else "fallback"))
+
+            def _job_gl(uiapp):
+                try:
+                    ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else ctx.get("doc")
+                    if ad is None:
+                        _ui_invoke(lambda: (setattr(lbl_g_status, "Text", "Open a Revit 2024 project before creating Grids & Levels."), log("GRIDS & LEVELS: no active doc.")))
+                        return
+                    res = pdf_stack_setup.run_grids_and_levels_only(
+                        ad, level_specs, [], [], named_x_grids=named_x, named_y_grids=named_y, library_dir=lib_dir)
+                    g = res.get("grids") or {}
+                    gh = (" | Grid Head: " + str(g.get("grid_head"))) if g.get("grid_head") else ""
+                    msg = "Created {0} level(s) (updated {1}, plans +{2}) and {3} grid(s) ({4} skipped){5}.".format(
+                        res.get("levels_created", 0), res.get("levels_updated", 0),
+                        res.get("plan_views_created", 0), g.get("created", 0), g.get("skipped", 0), gh)
+                    _ui_invoke(lambda: (setattr(lbl_g_status, "Text", msg), log("GRIDS & LEVELS OK: " + msg)))
+                except Exception as ex_j:
+                    import traceback as _tb
+                    em = plain_error(ex_j)
+                    det = _tb.format_exc()
+                    _ui_invoke(lambda: (setattr(lbl_g_status, "Text", em), log("GRIDS & LEVELS FAILED: " + em + "\n" + det[:400])))
+            runner = ctx.get("run_in_revit")
+            if runner is not None and not headless:
+                lbl_g_status.Text = "Creating {0} Level(s) & {1} Grid(s) in Revit...".format(len(level_specs), len(named_x) + len(named_y))
+                runner(_job_gl)
+            else:
+                _job_gl(None)
+        except Exception as ex:
+            msg = plain_error(ex); lbl_g_status.Text = msg; log("Grids & Levels error: " + msg)
+
+    def _ui_invoke(fn):
+        disp = ctx.get("dispatcher")
+        if disp is not None:
+            try:
+                from System import Action
+                disp.BeginInvoke(Action(fn))
+                return
+            except Exception:
+                pass
+        fn()
+
+    def _on_apply_revit_unit(s, a):
+        new_u = str(cmb_i_units.SelectedItem or "ft")
+        def _finish(ok, msg):
+            lbl_i_status.Text = msg
+            log(msg)
+            if ok:
+                state["revitUnitsLabel"] = new_u
+                state["revitUnitSystem"] = "metric" if new_u in ("mm", "cm", "m") else "imperial"
+                _sync_revit_ctx(state.get("projectName") or "—", new_u, state["revitUnitSystem"])
+                try:
+                    from beamforge import pdf_input_study
+                    rvt_lvs = ctx["read_revit_levels"]() if ctx.get("read_revit_levels") else []
+                    state["pdfStudyReport"] = pdf_input_study.study_and_normalize_register_rows(
+                        state.get("regRows") or [], unit_label=new_u, revit_levels=rvt_lvs)
+                    refresh_reg_ui()
+                    _analyze_grids_levels()
+                except Exception:
+                    pass
+                try:
+                    ctx["refresh_health"]()
+                except Exception:
+                    pass
+
+        async_fn = ctx.get("set_revit_unit_async")
+        if async_fn is not None and not headless:
+            lbl_i_status.Text = "Updating Revit Length units to {0}...".format(new_u)
+            async_fn(new_u, _finish)
+            return
+        fn = ctx.get("set_revit_unit")
+        if fn is None:
+            lbl_i_status.Text = "Unit switcher unavailable outside Revit."
+            return
+        ok, msg = fn(new_u)
+        _finish(ok, msg)
+
+    btn_i_apply_unit.Click += _on_apply_revit_unit
+
     # ---------------------------------------------------------------
     # WIRING
     # ---------------------------------------------------------------
-    btn_new_proj.Click += lambda s, a: ctx["new_project"]()
     btn_pdf.Click += lambda s, a: ctx["open_pdf"]()
-    btn_folder.Click += lambda s, a: ctx["open_folder"]()
-    btn_files.Click += lambda s, a: ctx["open_files"]()
-    btn_pdf.ToolTip = "Pick a PDF. It is split into pages, OCR text is read, and roles are suggested."
-    btn_a_pdf.Click += lambda s, a: ctx["open_pdf"]()
-    btn_a_folder.Click += lambda s, a: ctx["open_folder"]()
-    btn_a_files.Click += lambda s, a: ctx["open_files"]()
+    btn_pdf.ToolTip = "Pick a PDF. It is split into pages, OCR text is read, and roles & view names are auto-imported."
+    btn_a_pdf.Click += lambda s, a: (ctx["open_pdf_append"]() if ctx.get("open_pdf_append") else ctx["open_pdf"]())
     btn_a_save.Click += lambda s, a: save_register(env, state, log, apply_ar_snap)
-    btn_a_next.Click += lambda s, a: (_sync_floor(), switch_page("w_overlay"))
+    btn_a_next.Click += lambda s, a: (_analyze_grids_levels(), switch_page("w_grids"))
+    def _run_vision_datum_study():
+        rows = state.get("regRows") or []
+        if not rows:
+            lbl_g_status.Text = "No PDF sheets loaded yet. Upload a PDF in Step 1 first."
+            return
+        u_lbl = str(state.get("revitUnitsLabel") or "ft")
+        lbl_g_status.Text = "Reading Floor Plan & Elevation sheet images via Gemini Vision (TLS 1.2 strict JSON schema)..."
+        log("Vision Datum Study started on {0} sheet(s)...".format(len(rows)))
+        def _bg_vis():
+            try:
+                from beamforge import pdf_datum_extractor
+                rep = pdf_datum_extractor.extract_datums_with_gemini_vision(rows, env, unit_label=u_lbl, timeout_sec=60)
+                def _done_vis():
+                    if rep and (rep.get("datumLevels") or (rep.get("gridStudy") or {}).get("xGrids")):
+                        state["pdfStudyReport"] = rep
+                        if rep.get("datumCsv"):
+                            state["datumCsv"] = rep["datumCsv"]
+                        _analyze_grids_levels()
+                        refresh_reg_ui()
+                        lbl_g_status.Text = rep.get("summaryText") or "Vision Datum Study complete."
+                        log("VISION STUDY OK (CSV bus packed in memory): " + lbl_g_status.Text)
+                    else:
+                        lbl_g_status.Text = "Vision returned no datums (check GEMINI_API_KEY / GEMINI_MODEL / sheet PNGs). Using offline study."
+                        log(lbl_g_status.Text)
+                        _analyze_grids_levels()
+                _ui_invoke(_done_vis)
+            except Exception as ex_v:
+                em = plain_error(ex_v)
+                _ui_invoke(lambda: (setattr(lbl_g_status, "Text", "Vision error: " + em), log("Vision error: " + em)))
+        import threading as _thv
+        tv = _thv.Thread(target=_bg_vis)
+        tv.daemon = True
+        tv.start()
+
+    btn_g_analyze.Click += lambda s, a: _analyze_grids_levels()
+    btn_g_vision.Click += lambda s, a: _run_vision_datum_study()
+    btn_g_create.Click += lambda s, a: _create_grids_and_levels()
+    btn_g_next.Click += lambda s, a: (_refresh_overlay_map(), switch_page("w_overlay"))
+    btn_g_back.Click += lambda s, a: switch_page("w_assign")
     btn_domain.Click += lambda s, a: _domain_check()
     btn_load_draft.Click += lambda s, a: _load_draft()
     btn_i_next.Click += lambda s, a: (update_gates(), switch_page("w_assign"))
-    btn_o_zoom_out.Click += lambda s, a: (state.__setitem__("zoom", max(0.5, float(state.get("zoom") or 1.0) - 0.25)), _redraw_overlay())
-    btn_o_zoom_in.Click += lambda s, a: (state.__setitem__("zoom", min(4.0, float(state.get("zoom") or 1.0) + 0.25)), _redraw_overlay())
-    btn_o_zoom_fit.Click += lambda s, a: (state.__setitem__("zoom", 1.0), _redraw_overlay())
-    chk_o_heat.Click += lambda s, a: _redraw_overlay()
-    btn_o_heat.Click += lambda s, a: _load_heatmap(True)
-    btn_o_sync.Click += lambda s, a: _sync_floor()
-    btn_o_save.Click += lambda s, a: _save_calibration()
-    def _on_two_pt(s, a):
-        wiz["twoPtActive"] = True
-        wiz["twoPtFirstPx"] = None
-        lbl_o_status.Text = "2-Point Scale active: click Point 1, then Point 2 on the underlay."
-    btn_o_two_pt.Click += _on_two_pt
+    # Removed complex zoom/heatmap/save-scale button wiring — Step 4 Overlay is now 1-click Place PDFs in Views
     wiz_canvas.MouseLeftButtonDown += _two_pt_click
+    def _refresh_overlay_map(status_override=None):
+        try:
+            ov_map_panel.Children.Clear()
+            pv_lbl = str(cmb_o_pivot.SelectedItem or "7F")
+            rows = [r for r in (state.get("regRows") or []) if r.get("role") in ctx["buildable_roles"]]
+            if not rows:
+                tb = TextBlock(); tb.Text = "No floor plan sheets assigned yet. Go back to Step 2 Assign."
+                tb.Foreground = _hex_brush(_HEX_MUTED); tb.Margin = Thickness(8); ov_map_panel.Children.Add(tb)
+                return
+            for i, r in enumerate(rows):
+                br = Border()
+                br.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+                br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
+                br.Padding = Thickness(6, 4, 6, 4)
+                rg = Grid()
+                for _ow in (32, 76, 220, 170, 68, 120):
+                    _ocd = ColumnDefinition()
+                    _ocd.Width = GridLength(_ow, GridUnitType.Pixel) if _ow != 120 else GridLength(1, GridUnitType.Star)
+                    rg.ColumnDefinitions.Add(_ocd)
+                sno = TextBlock(); sno.Text = str(i + 1); sno.FontSize = 11.0; sno.Foreground = _hex_brush(_HEX_MUTED)
+                sno.HorizontalAlignment = HorizontalAlignment.Center; sno.VerticalAlignment = VerticalAlignment.Center
+                Grid.SetColumn(sno, 0); rg.Children.Add(sno)
+
+                # Clickable PDF thumbnail preview
+                bp = Button(); bp.Width = 66; bp.Height = 46; bp.Padding = Thickness(1); bp.Margin = Thickness(0, 0, 6, 0)
+                bp.Background = Brushes.White; bp.BorderBrush = _hex_brush("#C8C8C8"); bp.BorderThickness = Thickness(1)
+                bp.ToolTip = "Click to preview this floor plan PDF."
+                tp = r.get("thumbnailPath") or r.get("imagePath") or r.get("renderedPath") or ""
+                if tp and os.path.isfile(str(tp)):
+                    try:
+                        from System.Windows.Controls import Image as _WpImg
+                        bi = BitmapImage()
+                        bi.BeginInit(); bi.UriSource = Uri(str(tp), UriKind.Absolute)
+                        bi.DecodePixelWidth = 128; bi.CacheOption = BitmapCacheOption.OnLoad; bi.EndInit(); bi.Freeze()
+                        im = _WpImg(); im.Source = bi; im.MaxWidth = 62; im.MaxHeight = 42
+                        bp.Content = im
+                    except Exception:
+                        bp.Content = _lbl("PDF", size=10.0)
+                else:
+                    bp.Content = _lbl("PDF", size=10.0)
+                def _mk_ov_prev(row_ref):
+                    return lambda s, a: ctx["preview_pdf"](row_ref) if ctx.get("preview_pdf") else None
+                bp.Click += _mk_ov_prev(r)
+                Grid.SetColumn(bp, 1); rg.Children.Add(bp)
+
+                vn = TextBlock(); vn.Text = str(r.get("suggestedFloorName") or r.get("floorName") or "Floor {0}".format(i + 1))
+                vn.FontSize = 11.0; vn.FontWeight = FontWeights.SemiBold; vn.VerticalAlignment = VerticalAlignment.Center
+                vn.TextWrapping = TextWrapping.Wrap; Grid.SetColumn(vn, 2); rg.Children.Add(vn)
+
+                fn = TextBlock(); fn.Text = str(r.get("fileName") or ""); fn.FontSize = 10.6; fn.VerticalAlignment = VerticalAlignment.Center
+                fn.Foreground = _hex_brush(_HEX_MUTED); Grid.SetColumn(fn, 3); rg.Children.Add(fn)
+
+                pv = TextBlock(); pv.Text = pv_lbl; pv.FontSize = 10.8; pv.FontWeight = FontWeights.SemiBold
+                pv.Foreground = _hex_brush(_HEX_GREEN); pv.VerticalAlignment = VerticalAlignment.Center
+                Grid.SetColumn(pv, 4); rg.Children.Add(pv)
+
+                st = TextBlock(); st.Text = status_override or str(r.get("overlayStatus") or "Ready to place")
+                st.FontSize = 10.4; st.VerticalAlignment = VerticalAlignment.Center
+                st.Foreground = _hex_brush(_HEX_GREEN if "Placed" in st.Text else _HEX_MUTED)
+                Grid.SetColumn(st, 5); rg.Children.Add(st)
+
+                br.Child = rg; ov_map_panel.Children.Add(br)
+        except Exception as ex_m:
+            log("Overlay map warning: " + str(ex_m))
+
+    def _on_push_stacked_pdfs(s, a):
+        rows = [r for r in (state.get("regRows") or []) if r.get("role") in ctx["buildable_roles"]]
+        if not rows:
+            lbl_o_status.Text = "No floor plan sheets assigned. Assign floor plans in Step 2 first."
+            return
+        from beamforge import datum_csv_bus, pdf_stack_setup
+        csv_lv, csv_xg, csv_yg = datum_csv_bus.unpack_csv_bus(state.get("datumCsv"))
+        pv_lbl = str(cmb_o_pivot.SelectedItem or "7F").strip().upper()
+        px_nm = pv_lbl[:-1] if len(pv_lbl) >= 2 and pv_lbl[-1].isalpha() else "7"
+        py_nm = pv_lbl[-1] if len(pv_lbl) >= 2 and pv_lbl[-1].isalpha() else "F"
+        pv_info = pdf_stack_setup.find_common_grid_pivot(csv_xg, csv_yg, preferred_x=px_nm, preferred_y=py_nm)
+        target_origin = pv_info["pivot_ft"]
+        try:
+            transp_pct = max(0, min(100, int(float(txt_o_trans.Text or 60))))
+        except Exception:
+            transp_pct = 60
+        use_half = bool(chk_o_half.IsChecked)
+
+        # Estimate display width cleanly from X-grid span (no manual px/ft needed!)
+        x_span_ft = 120.0
+        if csv_xg:
+            xs_p = [float(g["posFt"]) for g in csv_xg]
+            sp = max(xs_p) - min(xs_p)
+            if sp > 10.0:
+                x_span_ft = sp + 40.0
+
+        level_specs = []
+        raw_entries = []
+        for idx, r in enumerate(rows):
+            lname = str(r.get("suggestedFloorName") or r.get("floorName") or ("Level {0}".format(idx + 1))).strip()
+            matched_lv = next((d for d in csv_lv if d["name"].strip().lower() == lname.lower()), None)
+            elev = float(matched_lv["elevationFt"]) if matched_lv else float(idx * 10.0)
+            level_specs.append({"name": lname, "elevation_ft": elev, "create_plan": True})
+            img_p = str(r.get("fullImagePath") or r.get("imagePath") or r.get("renderedPath") or r.get("thumbnailPath") or "")
+            if not img_p or not os.path.isfile(img_p):
+                continue
+            iw = 2200.0; ih = 1467.0
+            try:
+                from System.Drawing import Bitmap as _NetBmp
+                bmp = _NetBmp(img_p)
+                iw = float(bmp.Width); ih = float(bmp.Height)
+                bmp.Dispose()
+            except Exception:
+                pass
+            raw_entries.append({
+                "level_name": lname,
+                "image_path": img_p,
+                "image_w_px": iw,
+                "image_h_px": ih,
+                "row_ref": r,
+            })
+
+        if not raw_entries:
+            lbl_o_status.Text = "No rendered PNG images found on assigned floor plans. Upload PDF in Step 1 first."
+            return
+
+        lbl_o_status.Text = "Auto-aligning {0} floor plan PDF(s) to Revit Grids (1..10, A..F)...".format(len(raw_entries))
+        log("OVERLAY: auto-aligning {0} floor plan PDF(s) to native Revit Grids via Vision anchors...".format(len(raw_entries)))
+
+        def _bg_align_and_place():
+            from beamforge import pdf_datum_extractor
+            underlays = []
+            for entry in raw_entries:
+                anc = pdf_datum_extractor.detect_sheet_grid_alignment(
+                    entry["image_path"], entry["image_w_px"], entry["image_h_px"],
+                    csv_xg, csv_yg, env, timeout_sec=35,
+                )
+                underlays.append({
+                    "level_name": entry["level_name"],
+                    "image_path": entry["image_path"],
+                    "image_w_px": entry["image_w_px"],
+                    "image_h_px": entry["image_h_px"],
+                    "origin_px": anc["origin_px"],
+                    "pixels_per_foot": anc["pixels_per_foot"],
+                    "target_ft": anc.get("target_ft") or (0.0, 0.0),
+                    "align_src": anc.get("source") or "fallback",
+                    "row_ref": entry["row_ref"],
+                })
+
+            def _job_stack(uiapp):
+                try:
+                    ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else ctx.get("doc")
+                    if ad is None:
+                        _ui_invoke(lambda: setattr(lbl_o_status, "Text", "Open a Revit 2024 project before placing PDFs."))
+                        return
+                    from Autodesk.Revit.DB import Transaction as _Tx
+                    tx = _Tx(ad, "Beamforge: Place Grid-Aligned PDF Underlays")
+                    tx.Start()
+                    placed_ok = []
+                    errs = []
+                    first_view = None
+                    try:
+                        lvl_res = pdf_stack_setup.ensure_named_levels(ad, level_specs)
+                        views = lvl_res["views"]
+                        for entry in underlays:
+                            v = views.get(entry["level_name"])
+                            if v is None:
+                                errs.append("Missing view: " + entry["level_name"]); continue
+                            if first_view is None:
+                                first_view = v
+                            pl = pdf_stack_setup.compute_origin_aligned_placement(
+                                entry["image_w_px"], entry["image_h_px"],
+                                entry["origin_px"], entry["pixels_per_foot"],
+                                target_origin_ft=entry["target_ft"],
+                            )
+                            pdf_stack_setup.place_sheet_in_floor_view(
+                                ad, v, entry["image_path"], pl,
+                                draw_layer_bg=True, halftone=use_half, transparency=transp_pct,
+                            )
+                            entry["row_ref"]["overlayStatus"] = "Aligned ({0:.2f} px/ft)".format(entry["pixels_per_foot"])
+                            placed_ok.append("{0} [{1}]".format(entry["level_name"], entry["align_src"]))
+                        tx.Commit()
+                    except Exception:
+                        if tx.HasStarted() and not tx.HasEnded():
+                            tx.RollBack()
+                        raise
+                    if first_view is not None and uiapp is not None and uiapp.ActiveUIDocument is not None:
+                        try:
+                            uiapp.ActiveUIDocument.ActiveView = first_view
+                        except Exception:
+                            pass
+                    msg = "Placed {0} grid-aligned PDF underlay(s) (Halftone={1}, Transp={2}%).".format(
+                        len(placed_ok), use_half, transp_pct)
+                    _ui_invoke(lambda: (
+                        setattr(lbl_o_status, "Text", msg),
+                        _refresh_overlay_map(),
+                        log("OVERLAY OK: " + msg + " | " + ", ".join(placed_ok)),
+                        log("Overlay warnings: " + "; ".join(errs)) if errs else None,
+                    ))
+                except Exception as ex_s:
+                    em = plain_error(ex_s)
+                    _ui_invoke(lambda: (setattr(lbl_o_status, "Text", em), log("Place PDFs failed: " + em)))
+
+            runner = ctx.get("run_in_revit")
+            if runner is not None and not headless:
+                runner(_job_stack)
+            else:
+                _job_stack(None)
+
+        import threading as _tha
+        ta = _tha.Thread(target=_bg_align_and_place)
+        ta.daemon = True
+        ta.start()
+
+    btn_o_push_stack.Click += _on_push_stacked_pdfs
+    cmb_o_pivot.SelectionChanged += lambda s, a: _refresh_overlay_map()
+    _refresh_overlay_map()
     def _on_approve_click(s, a):
         _approve_once()
         if state.get("approved"):
             switch_page("w_validate")
     btn_o_approve.Click += _on_approve_click
-    btn_o_next.Click += lambda s, a: (update_gates(), switch_page("w_validate"))
-    btn_o_back.Click += lambda s, a: switch_page("w_assign")
+    btn_o_back.Click += lambda s, a: (_analyze_grids_levels(), switch_page("w_grids"))
     btn_v_run.Click += lambda s, a: _run_constructability()
     btn_v_clouds.Click += lambda s, a: _create_clouds()
     btn_v_next.Click += lambda s, a: switch_page("w_build")
@@ -918,7 +1579,10 @@ def build_wizard(ctx):
         "undo": _undo_last,
         "save_draft": _save_draft,
         "refresh_assign": _refresh_assign,
+        "refresh_overlay_map": _refresh_overlay_map,
+        "sync_revit_ctx": _sync_revit_ctx,
+        "analyze_grids": _analyze_grids_levels,
         "on_key": _on_key,
-        "sync_floor": _sync_floor,
+        "sync_floor": _refresh_overlay_map,
         "redraw_overlay": _redraw_overlay,
     }

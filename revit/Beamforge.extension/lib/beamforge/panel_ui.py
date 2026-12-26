@@ -279,18 +279,59 @@ def _resolve_repo_or_app_file(env, rel_path):
 
 def _start_backend_process(env):
     root = env.get("BEAMFORGE_ROOT") or ""
+    local_app = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Beamforge")
     candidates = [
+        os.path.join(root, "Beamforge.exe"),
         os.path.join(root, "Beamforge.Backend.exe"),
-        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Beamforge", "Beamforge.Backend.exe"),
+        os.path.join(local_app, "Beamforge.exe"),
+        os.path.join(local_app, "Beamforge.Backend.exe"),
     ]
     if env.get("REVIT_LIBRARY_DIR"):
         repo_root = os.path.dirname(os.path.abspath(env["REVIT_LIBRARY_DIR"]))
+        candidates.append(os.path.join(repo_root, "dist", "beamforge-win-x64", "app", "Beamforge.exe"))
         candidates.append(os.path.join(repo_root, "dist", "beamforge-win-x64", "app", "Beamforge.Backend.exe"))
     exe = next((p for p in candidates if p and os.path.isfile(p)), None)
     if not exe:
-        return False, "Beamforge.Backend.exe not found. Run scripts/build-release.ps1 first."
-    subprocess.Popen([exe], cwd=os.path.dirname(exe))
-    return True, "Started " + exe
+        return False, "Beamforge.exe / Beamforge.Backend.exe not found. Run scripts/build-release.ps1 first."
+    exe_dir = os.path.dirname(exe)
+    try:
+        from System.Diagnostics import Process, ProcessStartInfo
+        psi = ProcessStartInfo()
+        psi.FileName = exe
+        psi.WorkingDirectory = exe_dir
+        psi.UseShellExecute = False
+        psi.CreateNoWindow = True
+        Process.Start(psi)
+        return True, "Started " + exe
+    except Exception:
+        try:
+            subprocess.Popen([exe], cwd=exe_dir)
+            return True, "Started " + exe
+        except Exception as ex:
+            return False, "Failed to start backend: " + str(ex)
+
+
+def _is_backend_alive(env, timeout_sec=1.5):
+    try:
+        _backend_request(env, "GET", "/api/licence/status", timeout_sec=timeout_sec)
+        return True
+    except Exception:
+        return False
+
+
+def _ensure_backend_running(env, wait_sec=8.0):
+    """Ensure local Beamforge backend is running; start it automatically if offline."""
+    if _is_backend_alive(env, timeout_sec=1.5):
+        return True, "Backend already running."
+    ok, msg = _start_backend_process(env)
+    if not ok:
+        return False, msg
+    deadline = _time.time() + float(wait_sec or 8.0)
+    while _time.time() < deadline:
+        _time.sleep(0.4)
+        if _is_backend_alive(env, timeout_sec=1.5):
+            return True, msg + " (ready)"
+    return True, msg + " (starting...)"
 
 
 def extraction_to_elements(extraction, ext_in=10.0, int_in=5.0, col_in=10.0, floor_ht_ft=10.0, keep_fixture_widths=False):
@@ -906,12 +947,305 @@ def _ar_resolve_selector_impl(dctx):
                                  pp["floorElevFt"], pp["isUpper"], pp["elems"], pp["pre"], _ui_call, _set_stop, _ff, _fc)
 
 
-def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn):
-    """Render editable Drawing Register rows (thumbnail, file, assign dropdown, order Up/Down, elev, include, suggest)."""
+def _read_revit_project_context(active_doc):
+    """Read active Revit document title and length units safely (IronPython 2.7 / Revit 2024)."""
+    ctx = {
+        "name": "",
+        "unitLabel": "ft",
+        "unitSystem": "imperial",
+        "unitTypeId": "",
+    }
+    if active_doc is None:
+        return ctx
+    try:
+        raw_title = str(getattr(active_doc, "Title", "") or "").strip()
+        if raw_title.lower().endswith(".rvt"):
+            raw_title = raw_title[:-4].strip()
+        if not raw_title:
+            pi = getattr(active_doc, "ProjectInformation", None)
+            if pi is not None:
+                raw_title = str(getattr(pi, "Name", "") or "").strip()
+        ctx["name"] = raw_title
+    except Exception:
+        pass
+    try:
+        from Autodesk.Revit.DB import SpecTypeId
+        units = active_doc.GetUnits()
+        fo = units.GetFormatOptions(SpecTypeId.Length)
+        uid = fo.GetUnitTypeId()
+        tid = str(getattr(uid, "TypeId", "") or "").lower()
+        ctx["unitTypeId"] = tid
+        if "millimeter" in tid:
+            ctx["unitLabel"] = "mm"
+            ctx["unitSystem"] = "metric"
+        elif "centimeter" in tid:
+            ctx["unitLabel"] = "cm"
+            ctx["unitSystem"] = "metric"
+        elif "meter" in tid:
+            ctx["unitLabel"] = "m"
+            ctx["unitSystem"] = "metric"
+        elif "fractionalinches" in tid or "feetfractionalinches" in tid:
+            ctx["unitLabel"] = "ft-in"
+            ctx["unitSystem"] = "imperial"
+        elif "inch" in tid:
+            ctx["unitLabel"] = "in"
+            ctx["unitSystem"] = "imperial"
+        elif "feet" in tid:
+            ctx["unitLabel"] = "ft"
+            ctx["unitSystem"] = "imperial"
+    except Exception:
+        pass
+    return ctx
+
+
+def _read_revit_grids(active_doc):
+    """Return live Revit grids classified as vertical (X-axis) or horizontal (Y-axis)."""
+    out = []
+    if active_doc is None:
+        return out
+    try:
+        from Autodesk.Revit.DB import Element, FilteredElementCollector, Grid
+        for g in FilteredElementCollector(active_doc).OfClass(Grid):
+            try:
+                nm = str(Element.Name.__get__(g) or "").strip()
+                c = g.Curve
+                if c is None:
+                    continue
+                p0 = c.GetEndPoint(0)
+                p1 = c.GetEndPoint(1)
+                dx = abs(float(p1.X) - float(p0.X))
+                dy = abs(float(p1.Y) - float(p0.Y))
+                if dy >= dx:
+                    out.append({"name": nm, "orientation": "vertical", "posFt": round(float(p0.X), 4)})
+                else:
+                    out.append({"name": nm, "orientation": "horizontal", "posFt": round(float(p0.Y), 4)})
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return out
+
+
+def _read_revit_levels(active_doc):
+    """Return sorted list of live Revit levels: [{'name': str, 'elevationFt': float}]."""
+    out = []
+    if active_doc is None:
+        return out
+    try:
+        from Autodesk.Revit.DB import FilteredElementCollector, Level
+        lvs = list(FilteredElementCollector(active_doc).OfClass(Level))
+        lvs.sort(key=lambda l: float(l.Elevation))
+        for lv in lvs:
+            nm = ""
+            try:
+                from Autodesk.Revit.DB import Element
+                nm = str(Element.Name.__get__(lv) or "").strip()
+            except Exception:
+                pass
+            out.append({"name": nm, "elevationFt": float(lv.Elevation)})
+    except Exception:
+        pass
+    return out
+
+
+def _set_revit_length_unit(active_doc, unit_label):
+    """Change the active Revit document's Length display unit directly from Beamforge."""
+    if active_doc is None:
+        return False, "No active Revit document open."
+    u = str(unit_label or "").strip().lower()
+    try:
+        from Autodesk.Revit.DB import FormatOptions, SpecTypeId, Transaction, UnitTypeId
+        umap = {
+            "mm": (UnitTypeId.Millimeters, "metric"),
+            "cm": (UnitTypeId.Centimeters, "metric"),
+            "m": (UnitTypeId.Meters, "metric"),
+            "ft": (UnitTypeId.Feet, "imperial"),
+            "in": (UnitTypeId.Inches, "imperial"),
+            "ft-in": (UnitTypeId.FeetFractionalInches, "imperial"),
+        }
+        if u not in umap:
+            return False, "Unsupported unit: " + str(unit_label)
+        target_uid, unit_sys = umap[u]
+        tx = Transaction(active_doc, "Beamforge: Set Project Length Units ({0})".format(u))
+        tx.Start()
+        try:
+            units = active_doc.GetUnits()
+            fo = FormatOptions(target_uid)
+            units.SetFormatOptions(SpecTypeId.Length, fo)
+            active_doc.SetUnits(units)
+            tx.Commit()
+        except Exception:
+            if tx.HasStarted() and not tx.HasEnded():
+                tx.RollBack()
+            raise
+        return True, "Revit Length units changed to {0} ({1}).".format(u, unit_sys)
+    except Exception as ex:
+        return False, "Failed to change Revit units: " + str(ex)
+
+
+def _show_pdf_preview_dialog(row):
+    """Open a clean WPF preview popup for a single PDF sheet row."""
+    if not HAS_WPF or not row:
+        return
+    try:
+        fname = str(row.get("fileName") or row.get("sheetNumber") or "PDF Preview")
+        view_name = str(row.get("suggestedFloorName") or row.get("floorName") or "")
+        role_lbl = ROLE_TO_LABEL.get(row.get("role") or "reference", "Reference")
+        src_path = str(row.get("sourcePath") or row.get("filePath") or "")
+        thumb_path = row.get("thumbnailPath") or row.get("imagePath") or row.get("renderedPath") or ""
+
+        dlg = Window()
+        dlg.Title = "PDF Preview — " + fname
+        dlg.Width = 780
+        dlg.Height = 620
+        dlg.MinWidth = 520
+        dlg.MinHeight = 400
+        dlg.Background = Brushes.White
+
+        root = DockPanel()
+        root.Margin = Thickness(10)
+
+        # Header
+        hdr = Border()
+        hdr.Background = _hex_brush("#F5F5F5")
+        hdr.BorderBrush = _hex_brush("#DCDCDC")
+        hdr.BorderThickness = Thickness(1)
+        hdr.Padding = Thickness(10, 6, 10, 6)
+        hdr.Margin = Thickness(0, 0, 0, 8)
+        DockPanel.SetDock(hdr, Dock.Top)
+        hsp = StackPanel()
+        ht1 = TextBlock()
+        ht1.Text = fname
+        ht1.FontSize = 13.0
+        ht1.FontWeight = FontWeights.SemiBold
+        ht1.Foreground = _hex_brush(_HEX_TEXT)
+        meta_parts = ["Role: " + role_lbl]
+        if view_name:
+            meta_parts.append("Revit View: " + view_name)
+        if row.get("sheetNumber"):
+            meta_parts.append("Sheet: " + str(row.get("sheetNumber")))
+        if row.get("scaleHint"):
+            meta_parts.append("Scale: " + str(row.get("scaleHint")))
+        if row.get("unitHint"):
+            meta_parts.append("Units: " + str(row.get("unitHint")))
+        ht2 = TextBlock()
+        ht2.Text = "   |   ".join(meta_parts)
+        ht2.FontSize = 11.0
+        ht2.Foreground = _hex_brush(_HEX_MUTED)
+        ht2.TextWrapping = TextWrapping.Wrap
+        hsp.Children.Add(ht1)
+        hsp.Children.Add(ht2)
+        hdr.Child = hsp
+        root.Children.Add(hdr)
+
+        # Bottom buttons
+        btn_row = StackPanel()
+        btn_row.Orientation = Orientation.Horizontal
+        btn_row.HorizontalAlignment = HorizontalAlignment.Right
+        btn_row.Margin = Thickness(0, 8, 0, 0)
+        DockPanel.SetDock(btn_row, Dock.Bottom)
+        if src_path and os.path.isfile(src_path):
+            b_open = Button()
+            b_open.Content = "Open PDF File"
+            b_open.Height = 26
+            b_open.Padding = Thickness(12, 0, 12, 0)
+            b_open.Margin = Thickness(0, 0, 8, 0)
+            def _open_src(s, a):
+                try:
+                    os.startfile(src_path)
+                except Exception:
+                    pass
+            b_open.Click += _open_src
+            btn_row.Children.Add(b_open)
+        b_close = Button()
+        b_close.Content = "Close"
+        b_close.Height = 26
+        b_close.Padding = Thickness(14, 0, 14, 0)
+        b_close.Click += lambda s, a: dlg.Close()
+        btn_row.Children.Add(b_close)
+        root.Children.Add(btn_row)
+
+        # Preview body
+        body_border = Border()
+        body_border.BorderBrush = _hex_brush("#D0D0D0")
+        body_border.BorderThickness = Thickness(1)
+        body_border.Background = _hex_brush("#FAFAFA")
+        sc = ScrollViewer()
+        sc.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
+        sc.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        img = _load_frozen_thumb(thumb_path, 720, 460)
+        if img is not None:
+            img.Margin = Thickness(8)
+            img.HorizontalAlignment = HorizontalAlignment.Center
+            img.VerticalAlignment = VerticalAlignment.Center
+            sc.Content = img
+        else:
+            no_prev = TextBlock()
+            no_prev.Text = "No rendered preview image available for this page.\n\nPath: " + (src_path or "(none)")
+            no_prev.Foreground = _hex_brush(_HEX_MUTED)
+            no_prev.FontSize = 11.5
+            no_prev.Margin = Thickness(20)
+            no_prev.TextWrapping = TextWrapping.Wrap
+            sc.Content = no_prev
+        body_border.Child = sc
+        root.Children.Add(body_border)
+
+        dlg.Content = root
+        dlg.ShowDialog()
+    except Exception:
+        pass
+
+
+def _derive_default_view_name(row):
+    """Derive an editable Revit view name from the PDF sheet row."""
+    existing = str(row.get("suggestedFloorName") or "").strip()
+    if existing:
+        return existing
+    fname = str(row.get("fileName") or "").strip()
+    base = os.path.splitext(fname)[0] if fname else ""
+    sheet = str(row.get("sheetNumber") or "").strip()
+    if sheet and base and sheet.lower() not in base.lower():
+        return "{0} - {1}".format(sheet, base)
+    return base or ROLE_TO_LABEL.get(row.get("role") or "reference", "Sheet")
+
+
+def _short_sheet_description(row):
+    """Return a concise description of what parameters a PDF sheet provides for future modeling."""
+    role = str(row.get("role") or "reference")
+    src = str(row.get("classificationSource") or "")
+    sn = str(row.get("sheetNumber") or "").strip()
+    meta = []
+    if sn: meta.append(sn)
+    if row.get("scaleHint"): meta.append(str(row.get("scaleHint")))
+    if row.get("unitHint"): meta.append(str(row.get("unitHint")))
+    prefix = (" | ".join(meta) + " — ") if meta else ""
+    if role in ("ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan"):
+        return prefix + "Floor Plan: walls, rooms, openings, grid bubbles & bay spacings"
+    if role == "elevation":
+        return prefix + "Elevation: datum levels, story heights, parapet & openings"
+    if role == "section":
+        return prefix + "Section: slab depths, wall heights, stairs & vertical datums"
+    if role == "foundation":
+        return prefix + "Foundation: footings, retaining walls & below-grade datums"
+    if role == "schedule":
+        return prefix + "Schedule: door/window sizes, sills, lintels & equipment specs"
+    if "general_notes" in src or "notes" in str(row.get("suggestedFloorName") or "").lower():
+        return prefix + "General Notes: governing codes, concrete/framing & stair rules"
+    if "cover" in src or "cover" in str(row.get("suggestedFloorName") or "").lower():
+        return prefix + "Cover Sheet: project data, GFA, revision status & drawing index"
+    if "site" in src or "site" in str(row.get("suggestedFloorName") or "").lower():
+        return prefix + "Site Plan: lot boundaries, access roads, setbacks & existing footprint"
+    if "roof" in src or "roof" in str(row.get("suggestedFloorName") or "").lower():
+        return prefix + "Roof Plan: parapet line, drainage slopes & roof drains (RD)"
+    return prefix + "Reference sheet (kept active in background study context)"
+
+
+def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn=None, on_delete_fn=None):
+    """Render clutter-free Step 2 Assign rows: #, clickable PDF preview, sheet name, level/role, Revit view name, short description (Elev moved to Step 3!)."""
     panel.Children.Clear()
     if not reg_rows:
         tb = TextBlock()
-        tb.Text = "No drawings loaded yet. Click 'Select Folder', 'Upload PDF', or 'Select Files' to populate every sheet/page."
+        tb.Text = "No PDF sheets loaded yet. Click 'Upload PDF' in Step 1 or 'Upload More PDF' here."
         tb.Foreground = _hex_brush(_HEX_MUTED)
         tb.Margin = Thickness(8, 10, 8, 10)
         panel.Children.Add(tb)
@@ -922,119 +1256,104 @@ def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn):
     b_alt = _hex_brush("#F8F8F8")
     b_txt = _hex_brush(_HEX_TEXT)
     b_muted = _hex_brush(_HEX_MUTED)
-    b_amb = _hex_brush(_HEX_AMBER)
 
     for idx, row in enumerate(reg_rows):
+        row["selected"] = True
         wrap = Border()
         wrap.Background = b_white if idx % 2 == 0 else b_alt
         wrap.BorderBrush = b_border
         wrap.BorderThickness = Thickness(0, 0, 0, 1)
         wrap.Padding = Thickness(6, 4, 6, 4)
         g = Grid()
-        for w in (72, 200, 155, 68, 58, 48, 150):
+        for w in (32, 76, 155, 145, 190, 180):
             cd = ColumnDefinition()
-            cd.Width = GridLength(w, GridUnitType.Pixel) if w != 150 else GridLength(1, GridUnitType.Star)
+            cd.Width = GridLength(w, GridUnitType.Pixel) if w != 180 else GridLength(1, GridUnitType.Star)
             g.ColumnDefinitions.Add(cd)
 
-        # Col 0: Frozen thumbnail
-        th = _load_frozen_thumb(row.get("thumbnailPath"), 64, 46)
-        if th is not None:
-            Grid.SetColumn(th, 0)
-            g.Children.Add(th)
-        else:
-            ph = Border()
-            ph.Width = 64; ph.Height = 46; ph.Background = _hex_brush("#EAEAEA")
-            ph.BorderBrush = _hex_brush("#C8C8C8"); ph.BorderThickness = Thickness(1)
-            pt = TextBlock(); pt.Text = row.get("extension") or "IMG"; pt.FontSize = 10
-            pt.Foreground = b_muted; pt.HorizontalAlignment = HorizontalAlignment.Center; pt.VerticalAlignment = VerticalAlignment.Center
-            ph.Child = pt; Grid.SetColumn(ph, 0); g.Children.Add(ph)
+        # Col 0: Serial Number (#)
+        sno = TextBlock()
+        sno.Text = str(idx + 1)
+        sno.FontSize = 11.2; sno.FontWeight = FontWeights.SemiBold
+        sno.Foreground = b_muted
+        sno.HorizontalAlignment = HorizontalAlignment.Center
+        sno.VerticalAlignment = VerticalAlignment.Center
+        Grid.SetColumn(sno, 0); g.Children.Add(sno)
 
-        # Col 1: File / Page name
+        # Col 1: Clickable PDF Preview Thumbnail Button
+        btn_prev = Button()
+        btn_prev.Width = 68; btn_prev.Height = 48
+        btn_prev.Padding = Thickness(1); btn_prev.Margin = Thickness(0, 0, 6, 0)
+        btn_prev.Background = Brushes.White
+        btn_prev.BorderBrush = _hex_brush("#C8C8C8")
+        btn_prev.BorderThickness = Thickness(1)
+        btn_prev.ToolTip = "Click to preview this PDF sheet."
+        th = _load_frozen_thumb(row.get("thumbnailPath"), 64, 44)
+        if th is not None:
+            btn_prev.Content = th
+        else:
+            pt = TextBlock(); pt.Text = "PDF"; pt.FontSize = 10
+            pt.Foreground = b_muted; pt.HorizontalAlignment = HorizontalAlignment.Center; pt.VerticalAlignment = VerticalAlignment.Center
+            btn_prev.Content = pt
+        def _bind_prev(r_ref, b_ref):
+            b_ref.Click += lambda s, a: _show_pdf_preview_dialog(r_ref)
+        _bind_prev(row, btn_prev)
+        Grid.SetColumn(btn_prev, 1); g.Children.Add(btn_prev)
+
+        # Col 2: PDF Sheet / File Name
         nm = TextBlock()
         nm.Text = str(row.get("fileName") or "")
-        nm.FontSize = 11.5; nm.Foreground = b_txt; nm.VerticalAlignment = VerticalAlignment.Center
-        nm.TextWrapping = TextWrapping.Wrap; nm.Margin = Thickness(6, 0, 6, 0)
-        Grid.SetColumn(nm, 1); g.Children.Add(nm)
+        nm.FontSize = 11.2; nm.Foreground = b_txt; nm.VerticalAlignment = VerticalAlignment.Center
+        nm.TextWrapping = TextWrapping.Wrap; nm.Margin = Thickness(2, 0, 6, 0)
+        Grid.SetColumn(nm, 2); g.Children.Add(nm)
 
-        # Col 2: Editable Assign Type Dropdown
+        # Col 3: Assigned Level / Role Dropdown
         cmb = ComboBox()
-        cmb.Height = 24; cmb.FontSize = 11.0; cmb.VerticalAlignment = VerticalAlignment.Center; cmb.Margin = Thickness(0, 0, 6, 0)
+        cmb.Height = 24; cmb.FontSize = 10.8; cmb.VerticalAlignment = VerticalAlignment.Center; cmb.Margin = Thickness(0, 0, 6, 0)
         cur_lbl = ROLE_TO_LABEL.get(row.get("role") or "reference", "Reference")
         sel_idx = 0
         for r_i, (_, r_lbl) in enumerate(ROLE_OPTIONS):
             cmb.Items.Add(r_lbl)
             if r_lbl == cur_lbl: sel_idx = r_i
         cmb.SelectedIndex = sel_idx
-        def _bind_cmb(r_ref, c_ref):
+        Grid.SetColumn(cmb, 3); g.Children.Add(cmb)
+
+        # Col 4: Editable Revit View Name
+        vname_tb = TextBox()
+        vname_tb.Height = 24; vname_tb.FontSize = 10.8; vname_tb.VerticalAlignment = VerticalAlignment.Center
+        vname_tb.Margin = Thickness(0, 0, 6, 0)
+        vname_tb.ToolTip = "Revit view name created in Revit (FloorPlan for plans; Drafting View for notes/refs/elevations)."
+        init_vn = _derive_default_view_name(row)
+        if not row.get("suggestedFloorName"):
+            row["suggestedFloorName"] = init_vn
+        vname_tb.Text = init_vn
+        def _bind_vn(r_ref, t_ref):
+            def _vnc(s, a):
+                r_ref["suggestedFloorName"] = str(t_ref.Text or "").strip()
+            t_ref.TextChanged += _vnc
+        _bind_vn(row, vname_tb)
+        Grid.SetColumn(vname_tb, 4); g.Children.Add(vname_tb)
+
+        def _bind_cmb(r_ref, c_ref, vn_ref):
             def _chg(s, a):
                 lbl = str(c_ref.SelectedItem or "Reference")
                 new_role = LABEL_TO_ROLE.get(lbl, "reference")
                 r_ref["role"] = new_role
-                if new_role in BUILDABLE_ROLES:
-                    r_ref["selected"] = True
-                    r_ref["suggestedFloorName"] = ROLE_TO_LABEL.get(new_role, "").replace(" Plan", "")
-                elif new_role == "ignore":
-                    r_ref["selected"] = False
+                r_ref["selected"] = True
+                if not str(vn_ref.Text or "").strip():
+                    auto_vn = _derive_default_view_name(r_ref)
+                    r_ref["suggestedFloorName"] = auto_vn
+                    vn_ref.Text = auto_vn
                 on_changed_fn()
             c_ref.SelectionChanged += _chg
-        _bind_cmb(row, cmb)
-        Grid.SetColumn(cmb, 2); g.Children.Add(cmb)
+        _bind_cmb(row, cmb, vname_tb)
 
-        # Col 3: Floor Order Up/Down
-        ord_sp = StackPanel(); ord_sp.Orientation = Orientation.Horizontal; ord_sp.VerticalAlignment = VerticalAlignment.Center
-        b_up = Button(); b_up.Content = "▲"; b_up.Width = 26; b_up.Height = 22; b_up.Padding = Thickness(0); b_up.Margin = Thickness(0, 0, 2, 0)
-        b_dn = Button(); b_dn.Content = "▼"; b_dn.Width = 26; b_dn.Height = 22; b_dn.Padding = Thickness(0)
-        def _bind_mv(i_val, delta, btn_ref):
-            btn_ref.Click += lambda s, a: on_move_fn(i_val, delta)
-        _bind_mv(idx, -1, b_up)
-        _bind_mv(idx, 1, b_dn)
-        ord_sp.Children.Add(b_up); ord_sp.Children.Add(b_dn)
-        Grid.SetColumn(ord_sp, 3); g.Children.Add(ord_sp)
-
-        # Col 4: Elevation (ft)
-        elev_tb = TextBox()
-        elev_tb.Height = 22; elev_tb.FontSize = 11.0; elev_tb.VerticalAlignment = VerticalAlignment.Center
-        elev_tb.Margin = Thickness(0, 0, 6, 0)
-        fo = int(row.get("floorOrder") if row.get("floorOrder") is not None else -1)
-        elev_val = row.get("elevationFt") if row.get("elevationFt") is not None else (max(0, fo) * 10 if row.get("role") in BUILDABLE_ROLES else 0)
-        elev_tb.Text = str(elev_val)
-        def _bind_elev(r_ref, t_ref):
-            def _lc(s, a):
-                try: r_ref["elevationFt"] = float(t_ref.Text)
-                except Exception: pass
-            t_ref.TextChanged += _lc
-        _bind_elev(row, elev_tb)
-        Grid.SetColumn(elev_tb, 4); g.Children.Add(elev_tb)
-
-        # Col 5: Include CheckBox
-        chk = CheckBox()
-        chk.IsChecked = bool(row.get("selected"))
-        chk.HorizontalAlignment = HorizontalAlignment.Center; chk.VerticalAlignment = VerticalAlignment.Center
-        def _bind_chk(r_ref, k_ref):
-            k_ref.Click += lambda s, a: r_ref.__setitem__("selected", bool(k_ref.IsChecked))
-        _bind_chk(row, chk)
-        Grid.SetColumn(chk, 5); g.Children.Add(chk)
-
-        # Col 6: Auto-read classification + detected scale/units/confidence
-        conf_pct = int(round(float(row.get("confidence") or 0.0) * 100.0))
-        src_txt = str(row.get("classificationSource") or "")
-        meta_bits = []
-        if row.get("sheetNumber"): meta_bits.append(str(row.get("sheetNumber")))
-        if row.get("scaleHint"): meta_bits.append(str(row.get("scaleHint")))
-        if row.get("unitHint"): meta_bits.append(str(row.get("unitHint")))
-        meta_s = (" · " + " ".join(meta_bits)) if meta_bits else ""
-        amb = bool(row.get("needsVisionTieBreak"))
-        sg = TextBlock()
-        if amb:
-            sg.Text = "Review ({0}%){1}".format(conf_pct, meta_s)
-        elif row.get("shouldReadForContext"):
-            sg.Text = "Context · {0} ({1}%){2}".format(src_txt, conf_pct, meta_s)
-        else:
-            sg.Text = "Auto: {0} ({1}%){2}".format(src_txt, conf_pct, meta_s)
-        sg.FontSize = 10.5; sg.Foreground = b_amb if amb else b_muted
-        sg.VerticalAlignment = VerticalAlignment.Center; sg.Margin = Thickness(6, 0, 0, 0)
-        sg.TextWrapping = TextWrapping.Wrap
-        Grid.SetColumn(sg, 6); g.Children.Add(sg)
+        # Col 5: Short description & key parameters for future modeling
+        desc = TextBlock()
+        desc.Text = _short_sheet_description(row)
+        desc.FontSize = 10.2; desc.Foreground = b_muted
+        desc.VerticalAlignment = VerticalAlignment.Center; desc.Margin = Thickness(4, 0, 2, 0)
+        desc.TextWrapping = TextWrapping.Wrap
+        Grid.SetColumn(desc, 5); g.Children.Add(desc)
 
         wrap.Child = g
         panel.Children.Add(wrap)
@@ -1779,8 +2098,12 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "muted": _hex_brush(_HEX_MUTED), "text": _hex_brush(_HEX_TEXT),
     }
 
+    revit_ctx = _read_revit_project_context(doc)
     state = {
-        "projectId": None, "projectName": "No project", "floorId": floor_id, "floorName": "Ground Floor",
+        "projectId": None, "projectName": revit_ctx.get("name") or "No project",
+        "revitUnitsLabel": revit_ctx.get("unitLabel") or "ft",
+        "revitUnitSystem": revit_ctx.get("unitSystem") or "imperial",
+        "floorId": floor_id, "floorName": "Ground Floor",
         "planId": None, "planPath": None, "runId": run_id, "projects": [], "floors": [],
         "calibration": None, "extraction": None, "elements": [], "approved": False,
         "levelElevationFt": 0.0, "floorHeightFt": 10.0, "imageWPx": 0, "imageHPx": 0,
@@ -1854,8 +2177,8 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     badge_border.Child = lbl_standalone_badge
     lbl_serial_status = _lbl("Serial: checking...", fg=pal["muted"], size=10.5, mr=10)
     lbl_serial_status.ToolTip = "Serial status is read from the local .env only. No online licence check is made."
-    lbl_top_proj = _lbl("Project: —", fg=pal["muted"], mr=10, size=10.5)
-    lbl_top_proj.MaxWidth = 300; lbl_top_proj.TextTrimming = TextTrimming.CharacterEllipsis
+    lbl_top_proj = _lbl("Project: —", fg=pal["muted"], mr=8, size=10.5)
+    lbl_top_proj.MaxWidth = 230; lbl_top_proj.TextTrimming = TextTrimming.CharacterEllipsis
     lbl_team_line = _lbl("AI: checking...", fg=pal["muted"], size=10.5)
     lbl_team_line.TextTrimming = TextTrimming.CharacterEllipsis; lbl_team_line.Margin = Thickness(0, 3, 0, 0)
     for c in (health_lbl, badge_border, lbl_serial_status, lbl_top_proj):
@@ -1896,14 +2219,16 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         b.FontWeight = FontWeights.SemiBold; b.HorizontalContentAlignment = HorizontalAlignment.Left
         b.Padding = Thickness(8, 0, 6, 0); b.ToolTip = tip
         return b
-    btn_nav_w_intake = _wiz_nav_btn("1  Intake", "Step 1: load drawings and run the domain guard (Ctrl+1)")
-    btn_nav_w_assign = _wiz_nav_btn("2  Assign", "Step 2: assign every page a role (Ctrl+2)")
-    btn_nav_w_overlay = _wiz_nav_btn("3  Overlay", "Step 3: calibrate the underlay, check the overlay, approve once (Ctrl+3)")
-    btn_nav_w_validate = _wiz_nav_btn("4  Validate", "Step 4: constructability check, clashes, revision clouds (Ctrl+4)")
-    btn_nav_w_build = _wiz_nav_btn("5  Build", "Step 5: serial build, structure first, BF_ID read-back (Ctrl+5)")
-    btn_nav_w_qa = _wiz_nav_btn("6  QA", "Step 6: QA filters, views, sheets, counters, save and rerun (Ctrl+6)")
-    for wk, wb in (("w_intake", btn_nav_w_intake), ("w_assign", btn_nav_w_assign), ("w_overlay", btn_nav_w_overlay),
-                   ("w_validate", btn_nav_w_validate), ("w_build", btn_nav_w_build), ("w_qa", btn_nav_w_qa)):
+    btn_nav_w_intake = _wiz_nav_btn("1  Intake", "Step 1: load PDF and auto-bind Revit project & units (Ctrl+1)")
+    btn_nav_w_assign = _wiz_nav_btn("2  Assign", "Step 2: preview PDFs, assign roles & Revit view names (Ctrl+2)")
+    btn_nav_w_grids = _wiz_nav_btn("3  Grids", "Step 3: study PDF context, Levels & Grids before Overlay")
+    btn_nav_w_overlay = _wiz_nav_btn("4  Overlay", "Step 4: place PDFs at corner origin over Grids & Levels (Ctrl+3)")
+    btn_nav_w_validate = _wiz_nav_btn("5  Validate", "Step 5: constructability check, clashes, revision clouds (Ctrl+4)")
+    btn_nav_w_build = _wiz_nav_btn("6  Build", "Step 6: serial build, structure first, BF_ID read-back (Ctrl+5)")
+    btn_nav_w_qa = _wiz_nav_btn("7  QA", "Step 7: QA filters, views, sheets, counters, save and rerun (Ctrl+6)")
+    for wk, wb in (("w_intake", btn_nav_w_intake), ("w_assign", btn_nav_w_assign), ("w_grids", btn_nav_w_grids),
+                   ("w_overlay", btn_nav_w_overlay), ("w_validate", btn_nav_w_validate),
+                   ("w_build", btn_nav_w_build), ("w_qa", btn_nav_w_qa)):
         wiz_nav_map[wk] = wb; nav_sp.Children.Add(wb)
     lbl_more_nav = TextBlock(); lbl_more_nav.Text = "Tools"; lbl_more_nav.FontSize = 10.0; lbl_more_nav.Foreground = _hex_brush(_HEX_MUTED)
     lbl_more_nav.Margin = Thickness(2, 6, 0, 4); nav_sp.Children.Add(lbl_more_nav)
@@ -2339,17 +2664,37 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             tm.Tick += _on_tick; _ar_ui["timer"] = tm; tm.Start()
         except Exception: pass
 
-    def _do_intake(payload):
+    def _do_intake(payload, append=False):
         if state.get("projectId"): payload["projectId"] = state["projectId"]
         try:
             res = _backend_request(env, "POST", "/api/autorun/intake", payload, timeout_sec=120)
             reg = res.get("register") or {}; snap = res.get("run") or {}
-            state["autoRunId"] = (snap.get("job") or {}).get("runId")
-            state["regRows"] = list(reg.get("items") or [])
-            _apply_ar_snap(snap); _refresh_reg_ui(); _update_gates()
-            exp_ar_more.IsExpanded = True
-            _log("Intake indexed {0} sheet(s) ({1} auto-suggested, {2} ready for dropdown assignment).".format(
-                len(state["regRows"]), reg.get("planCount", 0), reg.get("ambiguousCount", 0)))
+            new_items = list(reg.get("items") or [])
+            if append and state.get("regRows"):
+                existing = list(state.get("regRows") or [])
+                state["regRows"] = existing + new_items
+                if not state.get("autoRunId"):
+                    state["autoRunId"] = (snap.get("job") or {}).get("runId")
+            else:
+                state["autoRunId"] = (snap.get("job") or {}).get("runId")
+                state["regRows"] = new_items
+                _apply_ar_snap(snap)
+                exp_ar_more.IsExpanded = True
+            # Title-Block-First verification & elevation derivation from Elevation sheets / live Revit Levels
+            try:
+                from beamforge import pdf_input_study
+                rvt_levels = _read_revit_levels(doc)
+                rvt_grids = _read_revit_grids(doc)
+                study_rep = pdf_input_study.study_and_normalize_register_rows(
+                    state["regRows"], unit_label=state.get("revitUnitsLabel") or "ft",
+                    revit_levels=rvt_levels, revit_grids=rvt_grids)
+                state["pdfStudyReport"] = study_rep
+                if study_rep.get("correctedCount"):
+                    _log("Title-Block Study: corrected {0} mislabeled sheet(s).".format(study_rep["correctedCount"]))
+            except Exception as ex_st:
+                _log("PDF Input Study note: " + str(ex_st))
+            _refresh_reg_ui(); _update_gates()
+            _log("Intake indexed {0} sheet(s) (total active: {1}).".format(len(new_items), len(state["regRows"])))
         except Exception as ex: _log("Intake failed: " + str(ex))
 
     def _on_ar_folder(s, a):
@@ -2362,9 +2707,16 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         except Exception as ex: _log("Select Folder failed: " + str(ex))
 
     def _on_ar_pdf(s, a):
-        dlg = OpenFileDialog(); dlg.Filter = "PDF Drawings|*.pdf|All Files|*.*"
+        dlg = OpenFileDialog(); dlg.Filter = "PDF Drawings|*.pdf"
         if dlg.ShowDialog():
-            state["intakePath"] = str(dlg.FileName); _do_intake({"filePaths": [state["intakePath"]]})
+            state["intakePath"] = str(dlg.FileName); _do_intake({"filePaths": [state["intakePath"]]}, append=False)
+
+    def _on_ar_pdf_append(s, a):
+        dlg = OpenFileDialog(); dlg.Multiselect = True; dlg.Filter = "PDF Drawings|*.pdf"
+        if dlg.ShowDialog():
+            paths = [str(f) for f in dlg.FileNames]
+            if paths:
+                _do_intake({"filePaths": paths}, append=True)
 
     def _on_ar_files(s, a):
         dlg = OpenFileDialog(); dlg.Multiselect = True; dlg.Filter = "Drawings|*.pdf;*.png;*.jpg;*.jpeg;*.webp;*.dxf;*.dwg|All Files|*.*"
@@ -2586,6 +2938,15 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
 
     def _check_health_and_load():
         if headless: return
+        # Always refresh active Revit project name & input units directly from the Revit environment
+        rctx = _read_revit_project_context(doc)
+        r_name = rctx.get("name") or ""
+        r_unit = rctx.get("unitLabel") or "ft"
+        r_sys = rctx.get("unitSystem") or "imperial"
+        state["revitUnitsLabel"] = r_unit
+        state["revitUnitSystem"] = r_sys
+        if r_name:
+            state["projectName"] = r_name
         try:
             projs = _backend_request(env, "GET", "/api/projects", timeout_sec=5)
             health_lbl.Text = "Backend OK"; health_lbl.Foreground = pal["green"]
@@ -2593,20 +2954,48 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
                 _apply_status_badges(_backend_request(env, "GET", "/api/licence/status", timeout_sec=5))
             except Exception as ex_h:
                 _log("Status badge error: " + str(ex_h))
+            # Auto-bind (or create) project matching active Revit document name + units
+            active_proj = None
+            if r_name:
+                active_proj = next((p for p in (projs or []) if str(p.get("name") or "").strip().lower() == r_name.lower()), None)
+                if active_proj is None:
+                    try:
+                        tpl = "Metric" if r_sys == "metric" else "US Imperial"
+                        active_proj = _backend_request(env, "POST", "/api/projects", {
+                            "name": r_name, "templateName": tpl, "revitVersion": 2024
+                        }, timeout_sec=5)
+                        if active_proj:
+                            projs = list(projs or []) + [active_proj]
+                            _log("Auto-linked project '{0}' ({1} / {2}) from Revit.".format(r_name, r_sys, r_unit))
+                    except Exception as ex_cp:
+                        _log("Auto-project link warning: " + str(ex_cp))
             state["projects"] = projs; cmb_proj.Items.Clear()
-            for p in projs: cmb_proj.Items.Add(p.get("name") or p.get("id"))
-            if projs: cmb_proj.SelectedIndex = 0; lbl_top_proj.Text = "Project: " + str(projs[0].get("name") or projs[0].get("id"))
+            sel_i = 0
+            for pi, p in enumerate(projs or []):
+                cmb_proj.Items.Add(p.get("name") or p.get("id"))
+                if active_proj is not None and p.get("id") == active_proj.get("id"):
+                    sel_i = pi
+            if projs:
+                cmb_proj.SelectedIndex = sel_i
+                chosen = projs[sel_i]
+                state["projectId"] = chosen.get("id")
+                state["projectName"] = chosen.get("name") or r_name or chosen.get("id")
+            lbl_top_proj.Text = "Project: {0}  |  Units: {1}".format(state.get("projectName") or "—", r_unit)
+            if wiz_handles_ref.get("sync_revit_ctx"):
+                try: wiz_handles_ref["sync_revit_ctx"](state.get("projectName") or "—", r_unit, r_sys)
+                except Exception: pass
             _refresh_team()
             sb = _backend_request(env, "GET", "/api/learning/scoreboard", timeout_sec=4)
             rows = sb.get("providers") or []
             lbl_scoreboard.Text = " | ".join(["{0}: {1:.1f}% ({2}v)".format(r.get("provider"), float(r.get("accuracy") or 0) * 100, r.get("totalVotes") or 0) for r in rows[:6]]) if rows else "No scoreboard rows yet."
         except Exception as ex:
             health_lbl.Text = "Backend OFFLINE"; health_lbl.Foreground = pal["red"]
+            lbl_top_proj.Text = "Project: {0}  |  Units: {1}".format(state.get("projectName") or "—", r_unit)
             _log("Backend offline (" + str(ex) + ").")
 
     btn_probe.Click += _on_probe
     btn_refresh.Click += lambda s, a: _check_health_and_load()
-    btn_start_backend.Click += lambda s, a: (_log(_start_backend_process(env)[1]), _check_health_and_load())
+    btn_start_backend.Click += lambda s, a: (_log(_ensure_backend_running(env, wait_sec=8.0)[1]), _check_health_and_load())
 
     # Manual Run core handlers (unchanged proven logic, sharing _execute_floor_build_in_revit!)
     def _redraw():
@@ -2825,6 +3214,19 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     btn_del_refs.Click += _on_del_refs
     chk_refs.Click += lambda s, a: _redraw()
 
+    def _set_revit_unit_async(new_u, on_done):
+        def _job(uiapp):
+            ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else doc
+            ok, msg = _set_revit_length_unit(ad, new_u)
+            def _ui():
+                on_done(ok, msg)
+            try:
+                from System import Action
+                win.Dispatcher.BeginInvoke(Action(_ui))
+            except Exception:
+                _ui()
+        _run_in_revit(_job)
+
     wiz_handles = wizard_ui.build_wizard({
         "env": env, "state": state, "log": _log, "pal": pal,
         "plain_error": _plain_error,
@@ -2834,12 +3236,21 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "update_gates": _update_gates,
         "refresh_reg_ui": _refresh_reg_ui,
         "render_register_rows": _render_register_rows_panel,
+        "preview_pdf": _show_pdf_preview_dialog,
         "save_register_to_backend": _save_register_to_backend,
         "apply_ar_snap": _apply_ar_snap,
         "open_pdf": lambda: _on_ar_pdf(None, None),
+        "open_pdf_append": lambda: _on_ar_pdf_append(None, None),
         "open_folder": lambda: _on_ar_folder(None, None),
         "open_files": lambda: _on_ar_files(None, None),
-        "new_project": lambda: (setattr(lbl_top_proj, "Text", "Project: creating..."), _check_health_and_load(), _backend_request(env, "POST", "/api/projects", {"name": "Beamforge Project", "templateName": "Default-Multi-discipline", "revitVersion": 2024}), _check_health_and_load()),
+        "set_revit_unit": lambda u: _set_revit_length_unit(doc, u),
+        "set_revit_unit_async": _set_revit_unit_async,
+        "run_in_revit": _run_in_revit,
+        "dispatcher": win.Dispatcher,
+        "read_revit_levels": lambda: _read_revit_levels(doc),
+        "read_revit_grids": lambda: _read_revit_grids(doc),
+        "doc": doc,
+        "new_project": lambda: (setattr(lbl_top_proj, "Text", "Project: creating..."), _check_health_and_load(), _backend_request(env, "POST", "/api/projects", {"name": state.get("projectName") or "Beamforge Project", "templateName": "Default-Multi-discipline", "revitVersion": 2024}), _check_health_and_load()),
         "start_autorun": lambda: _on_ar_start(None, None),
         "refresh_health": _check_health_and_load,
         "render_overlay": render_elements_to_wpf_canvas,
@@ -2847,10 +3258,11 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "wiz_page_map": wiz_page_map,
         "headless": headless,
     })
-    for wk in ("w_intake", "w_assign", "w_overlay", "w_validate", "w_build", "w_qa"):
+    for wk in ("w_intake", "w_assign", "w_grids", "w_overlay", "w_validate", "w_build", "w_qa"):
         if wk in wiz_page_map:
             pages_host.Children.Add(wiz_page_map[wk])
     wiz_handles_ref["refresh"] = wiz_handles.get("refresh_assign")
+    wiz_handles_ref["sync_revit_ctx"] = wiz_handles.get("sync_revit_ctx")
     if wiz_handles:
         btn_undo.Click += lambda s, a: wiz_handles["undo"]()
         btn_save_draft.Click += lambda s, a: wiz_handles["save_draft"]()
@@ -2862,7 +3274,12 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         for wk, wb in wiz_nav_map.items():
             def _mk_wiz_nav(page_key):
                 def _h(s, a):
-                    if page_key == "w_overlay":
+                    if page_key == "w_grids":
+                        try:
+                            wiz_handles["analyze_grids"]()
+                        except Exception:
+                            pass
+                    elif page_key == "w_overlay":
                         try:
                             wiz_handles["sync_floor"]()
                         except Exception:
@@ -2885,7 +3302,12 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
 
 
 def show_panel(doc=None, floor_id=None, run_id=None):
-    """Open the classic Revit 2024 legacy Beamforge panel."""
+    """Open the classic Revit 2024 legacy Beamforge panel and auto-start the backend if offline."""
+    env = config.load_env()
+    try:
+        _ensure_backend_running(env, wait_sec=8.0)
+    except Exception:
+        pass
     win, handles = build_panel_window(doc=doc, floor_id=floor_id, run_id=run_id, headless=False, return_handles=True)
     win.Show()
     try: handles["check_health_and_load"]()
