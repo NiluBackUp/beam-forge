@@ -38,7 +38,9 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
     {
         if (string.IsNullOrWhiteSpace(env.GeminiApiKey))
             throw new InvalidOperationException("GEMINI_API_KEY is not configured in .env.");
+        var guideDigest = AutonomousGuideLoader.LoadDefault().BuildTaskDigest("instruction");
         var prompt =
+            guideDigest + "\n\n" +
             "Translate this structural parameter instruction into a strict JSON array patch (never Python code). " +
             "Each item: {scope,target,parameter,oldValue,newValue}. Current defaults:\n" +
             currentDefaults.ToJsonString(JsonDefaults.Options) + "\n\nInstruction:\n" + instruction;
@@ -557,7 +559,8 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
 
         var model = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel;
         var maxRetries = Math.Max(1, env.GeminiMaxRetries);
-        var prompt = """
+        var guideDigest = AutonomousGuideLoader.LoadDefault().BuildTaskDigest("repair");
+        var prompt = guideDigest + "\n\n" + """
             You are Beamforge's repair advisor. Never emit Revit Python code.
             Given the generated Dynamo .dyn JSON and Revit build errors below, propose a strict JSON patch
             listing element bfId, suggested coordinate or parameter adjustments, and explanation for human approval.
@@ -591,14 +594,16 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
             return """{"approvedForBuild":true,"confidence":0.85,"thinkingSteps":["No GEMINI_API_KEY configured — ran deterministic geometry, column/wall, door/window, and Revit library verification only."],"warnings":["Configure GEMINI_API_KEY in Settings for live AI reasoning before build."],"recommendations":[]}""";
 
         var model = string.IsNullOrWhiteSpace(env.GeminiModel) ? "gemini-2.5-flash" : env.GeminiModel;
-        var prompt = """
+        var guideDigest = AutonomousGuideLoader.LoadDefault().BuildTaskDigest("verification");
+        var prompt = guideDigest + "\n\n" + """
             You are Beamforge's pre-build structural & architectural verifier for Autodesk Revit 2024.
             Review the floor summary JSON below carefully BEFORE Revit builds anything.
             Verify in this exact order:
             1. Columns first: square matching exterior wall width, placed at 2-3 wall intersections, floor-to-floor.
             2. Walls second: single solid walls (no dual/overlapping walls), interior thickness = half of exterior thickness, trimmed flush to column faces (no crossing corners).
-            3. Doors & windows third: windows hosted on exterior walls only, interior doors connecting enclosed rooms, zero dangling host walls or generic wall-gap openings.
-            4. Revit family library links ready for D1-D3, W1-W3, COL.
+            3. Openings third: verify wall-hosted only, jamb clearance >= 0.90 ft, no exterior doors above ground without balcony slab overhang.
+            4. Revit family library links ready (never mix metric and imperial).
+            5. Engineering RFI rule: never invent missing concrete grade, steel grade, rebar, stirrups, cover, or anchorage.
             Return ONLY valid JSON:
             {
               "approvedForBuild": true/false,
@@ -648,8 +653,10 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
         return text.Trim();
     }
 
-    public static string BuildExtractionPrompt(string floorName, JsonObject defaults, bool isSecondPass)
+    public static string BuildExtractionPrompt(string floorName, JsonObject defaults, bool isSecondPass, AutonomousGuideLoader? guides = null)
     {
+        var activeGuides = guides ?? AutonomousGuideLoader.LoadDefault();
+        var guideDigest = activeGuides.BuildTaskDigest("extraction");
         var passIntro = isSecondPass
             ? "INDEPENDENT PASS 2 RE-READ: Independently verify every dimension, wall note, door/window tag, stair note, room boundary, and fixture from the plan image without assuming defaults blindly."
             : "PASS 1 EXTRACTION: Read this architectural floor plan thoroughly into the Beamforge strict JSON contract.";
@@ -664,6 +671,8 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
         }
 
         return $$"""
+            {{guideDigest}}
+
             {{passIntro}}
             Floor name: {{floorName}}
             Rules:
@@ -673,7 +682,7 @@ public sealed class HttpGeminiClient(EnvConfig env, HttpClient? httpClient = nul
             - Extract all doors (kind="door"), windows (kind="window"), and any visible wall openings/archways (kind="opening") hosted on walls.
             - Place structural columns (COL) at wall intersections where 2 to 3 walls meet, spanning from current floor level to next floor level.
             - Include confidence (0..1) and exact plan evidence string on every item.
-            - Never write Revit API code.{{priorContextSection}}
+            - Never write Revit API code. Never invent missing concrete grade, rebar, stirrups, cover, or anchorage (emit RFI note instead).{{priorContextSection}}
             - Default parameter reference (use plan values when specified, otherwise reference defaults):
             {{cleanDefaults.ToJsonString()}}
             """;

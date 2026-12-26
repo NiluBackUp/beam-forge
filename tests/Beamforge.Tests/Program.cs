@@ -4532,7 +4532,39 @@ static Task TestBrandNewDeviceAutonomousGuideAsync(string root)
     }
 
     var digest = loader.BuildPromptDigest();
-    Assert(digest.Length > 100 && digest.Length < 4000, $"Prompt digest should be compact, got {digest.Length} chars");
+    Assert(digest.Length > 200 && digest.Length < 4000, $"Prompt digest should be compact, got {digest.Length} chars");
+    Assert(loader.Summary.LoadedAssetCount >= 10, $"Expected >=10 live engineering assets loaded, got {loader.Summary.LoadedAssetCount}");
+    Assert(!string.IsNullOrWhiteSpace(loader.Summary.KnowledgeSha256), "KnowledgeSha256 must be computed.");
+
+    // Verify extraction prompt ACTUALLY injects live civil-engineering glossary, AIA/NCS layers, GLRS/LLRS/FD, and RFI rule
+    var promptText = HttpGeminiClient.BuildExtractionPrompt("Level 1", new System.Text.Json.Nodes.JsonObject(), isSecondPass: false, guides: loader);
+    foreach (var token in new[] { "TOS=", "TOC=", "FFL=", "S-COLS", "S-BEAM", "GLRS", "LLRS", "IS456", "RFI" })
+        Assert(promptText.Contains(token, StringComparison.OrdinalIgnoreCase), $"BuildExtractionPrompt missing live guideline token '{token}'");
+
+    // Verify RFI member validation stops detailing when required data (stirrups/cover/grade) is missing
+    var badBeam = System.Text.Json.Nodes.JsonNode.Parse("""{"mark":"B1","type":"beam","source":"S102","concrete_grade":"M25","steel_grade":"Fe500","top_bars":"2-16","bottom_bars":"3-16"}""")!.AsObject();
+    var rfiRes = loader.ValidateMemberRecord(badBeam);
+    Assert(!rfiRes.Ok && rfiRes.Validation == "revision_cloud_rfi" && rfiRes.MissingFields.Contains("stirrups") && rfiRes.MissingFields.Contains("cover"),
+        $"Expected RFI for missing stirrups/cover/anchorage, got ok={rfiRes.Ok} val={rfiRes.Validation} missing={string.Join(",", rfiRes.MissingFields)}");
+
+    // Verify editing a guide file changes KnowledgeSha256 (proving dynamic disk reading, zero hardcoded fake)
+    var tmpGuideRoot = Path.Combine(Path.GetTempPath(), $"bf_guide_dyn_{Guid.NewGuid():N}");
+    try
+    {
+        Directory.CreateDirectory(Path.Combine(tmpGuideRoot, "docs", "guides"));
+        Directory.CreateDirectory(Path.Combine(tmpGuideRoot, "config"));
+        File.Copy(Path.Combine(root, "config", "phase-rules.json"), Path.Combine(tmpGuideRoot, "config", "phase-rules.json"));
+        File.Copy(Path.Combine(root, "docs", "guides", "guide.md"), Path.Combine(tmpGuideRoot, "docs", "guides", "guide.md"));
+        var loaderA = new AutonomousGuideLoader(tmpGuideRoot);
+        File.AppendAllText(Path.Combine(tmpGuideRoot, "docs", "guides", "guide.md"), "\n## Dynamic Probe Heading\nLive edit check.\n");
+        var loaderB = new AutonomousGuideLoader(tmpGuideRoot);
+        Assert(loaderA.Summary.KnowledgeSha256 != loaderB.Summary.KnowledgeSha256, "Editing guide.md must change KnowledgeSha256!");
+        Assert(loaderB.BuildPromptDigest().Contains("Dynamic Probe Heading"), "Prompt digest must reflect live guide edits!");
+    }
+    finally
+    {
+        try { Directory.Delete(tmpGuideRoot, true); } catch { }
+    }
 
     // Verify explicit calibration formula rejects non-positive values (never guesses defaults!)
     Assert(!AutonomousGuideLoader.ComputeExplicitCalibration(0, 10).Ok, "Zero px must fail calibration");
@@ -4576,7 +4608,7 @@ static Task TestBrandNewDeviceAutonomousGuideAsync(string root)
     Assert(repClean.Ok && repClean.ErrorCount == 0 && repClean.WarningCount == 0,
         $"Clean floor should have 0 errors/warnings, got {repClean.ErrorCount}E/{repClean.WarningCount}W");
 
-    Console.WriteLine($"    [Guide47] loaded=OK portableClean=OK digestChars={digest.Length} unseenCatch=1E/3W cleanPass=OK");
+    Console.WriteLine($"    [Guide47] loaded=OK assets={loader.Summary.LoadedAssetCount} sha={loader.Summary.KnowledgeSha256} portableClean=OK digestChars={digest.Length} promptGrounded=OK rfiGate=OK liveEdit=OK unseenCatch=2E/3W cleanPass=OK");
     return Task.CompletedTask;
 }
 
@@ -5899,12 +5931,12 @@ static async Task TestWizardUxAndBenchmarksAsync(string root)
     var wizPyPath = Path.Combine(root, "revit", "Beamforge.extension", "lib", "beamforge", "wizard_ui.py");
     Assert(File.Exists(wizPyPath), "wizard_ui.py must exist.");
     var wizPy = await File.ReadAllTextAsync(wizPyPath);
-    foreach (var step in new[] { "1  Intake", "2  Assign", "3  Overlay", "4  Validate", "5  Build", "6  QA" })
+    foreach (var step in new[] { "1  Intake", "2  Assign", "3  Grids", "4  Structure" })
         Assert(panelPy.Contains(step) || wizPy.Contains(step), $"Wizard missing step label '{step}'");
     Assert(panelPy.Contains("STANDALONE OFFLINE") && panelPy.Contains("Serial: not set"),
         "Top bar must show standalone offline badge and serial status.");
-    Assert(wizPy.Contains("Save Scale Calibration") && wizPy.Contains("2-Point Scale") && wizPy.Contains("Show diff heatmap"),
-        "Overlay step must include underlay scale calibration and diff heatmap controls.");
+    Assert(wizPy.Contains("Extract Elements (Vision)") && wizPy.Contains("Build Structure in Revit") && wizPy.Contains("engineering_knowledge"),
+        "Structure step must include Extract Elements (Vision), Build Structure in Revit, and live engineering_knowledge grounding.");
     Assert(wizPy.Contains("Revision cloud list") && wizPy.Contains("Selected cloud") && wizPy.Contains("sectionRef"),
         "Validate/QA must show clickable revision cloud list with problem text and section.");
     Assert(wizPy.Contains("Planned") && wizPy.Contains("Verified (BF_ID)") && wizPy.Contains("Derived checks") && wizPy.Contains("New last build"),
