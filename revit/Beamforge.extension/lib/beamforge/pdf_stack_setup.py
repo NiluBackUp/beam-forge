@@ -602,10 +602,11 @@ def create_named_datum_grids(doc, x_grids, y_grids, extent_margin_ft=6.0, librar
 
     x_list = sorted(list(x_grids or []), key=lambda item: float(item.get("posFt", 0.0)))
     y_list = list(y_grids or [])
-    # Enforce canonical Revit plan orientation: Grid 'A' at TOP (+Y), Grid 'F' at BOTTOM (0)
+    # Enforce canonical Revit plan orientation: first letter (e.g. 'A') at TOP (+Y), last letter (e.g. 'F'/'G') at BOTTOM (0)
     if len(y_list) >= 2:
         by_nm = dict((str(it.get("name") or "").strip().upper(), float(it.get("posFt", 0.0))) for it in y_list)
-        if "A" in by_nm and "F" in by_nm and by_nm["A"] < by_nm["F"]:
+        alpha_keys = sorted([k for k in by_nm.keys() if k.isalpha()])
+        if len(alpha_keys) >= 2 and by_nm[alpha_keys[0]] < by_nm[alpha_keys[-1]]:
             max_y = max(float(it.get("posFt", 0.0)) for it in y_list)
             y_list = [dict(it, posFt=round(max_y - float(it.get("posFt", 0.0)), 4)) for it in y_list]
     y_list = sorted(y_list, key=lambda item: float(item.get("posFt", 0.0)))

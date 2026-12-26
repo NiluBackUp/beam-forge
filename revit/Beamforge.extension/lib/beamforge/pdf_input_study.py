@@ -9,7 +9,7 @@ import os
 import re
 
 _RE_IMPERIAL = re.compile(r"(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?(?:\s+\d+/\d+)?)?\s*\"?")
-_RE_SHEET_NO = re.compile(r"\b([ASMEPGCT]\s*-?\s*\d{3,4}[A-Z]?)\b", re.IGNORECASE)
+_RE_SHEET_NO = re.compile(r"\b([ASMEPGCT]\s*-?\s*\d{3}[A-Z]?)\b", re.IGNORECASE)
 _RE_LEVEL_NUM = re.compile(r"\blevel\s*(\d+)\b", re.IGNORECASE)
 _RE_CLG_HT = re.compile(r"\b(\d{1,2}\s*'\s*-?\s*\d{0,2}(?:\s+\d+/\d+)?\"?)\s*CLG\.?\s*HT", re.IGNORECASE)
 _RE_DRAWING_LIST_ROW = re.compile(
@@ -101,6 +101,77 @@ def _parse_cover_drawing_list(rows):
     return dmap
 
 
+_RE_TB_NAMED_LEVEL = re.compile(
+    r"\b("
+    r"foundation(?:\s+plan)?|"
+    r"parking(?:\s+level|\s+plan)?|"
+    r"basement(?:\s+plan)?|"
+    r"main\s+level(?:\s+plan)?|"
+    r"ground\s+(?:level|floor)(?:\s+plan)?|"
+    r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth)\s+(?:level|floor)(?:\s+plan)?|"
+    r"level\s+\d+(?:\s*[-–]\s*[a-z0-9 &/]+)?|"
+    r"mezzanine(?:\s+level|\s+plan)?|"
+    r"penthouse(?:\s+level|\s+plan)?|"
+    r"stair\s+towers?(?:\s+plan)?|"
+    r"roof(?:\s+plan|\s+framing(?:\s+plan)?)?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_title_block_name(row, sheet_no=""):
+    """Extract the verbatim sheet title from title-block OCR text (project-agnostic).
+
+    Works on Autodesk Sample House, Snowdon Towers, winery sets, and arbitrary CAD/Revit PDFs
+    even when the cover sheet has no drawing index table.
+    """
+    txt = _row_text(row)
+    if not txt:
+        return ""
+    # 1. Explicit "DWG. TITLE:" / "SHEET NAME:" / "SHEET TITLE:" marker
+    m_lbl = re.search(
+        r"(?:dwg\.?\s*title|sheet\s*(?:name|title))\s*[:\-]\s*([^\r\n]{3,60})",
+        txt,
+        re.IGNORECASE,
+    )
+    if m_lbl:
+        cand = " ".join(m_lbl.group(1).strip().split())
+        if len(cand) >= 3:
+            return cand
+
+    # 2. Text right after the common title-block "Description <Project Name> <Sheet Title>" pattern
+    #    (stops before sheet-number/date/digit runs like "7765328-33-s")
+    m_desc = re.search(
+        r"\bdescription\s+(?:autodesk\s+)?(?:[A-Za-z&']+\s+){1,4}?("
+        r"foundation|parking|basement|main\s+level|ground\s+(?:level|floor)|"
+        r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth)\s+(?:level|floor)|"
+        r"level\s+\d+|mezzanine|penthouse|stair\s+towers?|roof(?:\s+plan|\s+framing)?|"
+        r"[A-Za-z]+\s+sections?|[A-Za-z]+\s+elevations?|general\s+notes|cover\s+sheet"
+        r")\b",
+        txt,
+        re.IGNORECASE,
+    )
+    if m_desc:
+        return " ".join(m_desc.group(1).strip().split())
+
+    # 3. Any explicit named level/sheet title in the snippet
+    m_lv = _RE_TB_NAMED_LEVEL.search(txt)
+    if m_lv:
+        return " ".join(m_lv.group(1).strip().split())
+    return ""
+
+
+def _format_view_name(sheet_no, title):
+    """Format clean Revit view name aligned with title block (e.g., 'S102 - Main Level')."""
+    t = " ".join(str(title or "").strip().split())
+    sn = str(sheet_no or "").strip().upper()
+    if not t:
+        return sn
+    if sn and not t.upper().startswith(sn):
+        return "{0} - {1}".format(sn, t)
+    return t
+
+
 def classify_sheet_strict(row, cover_map=None):
     """Classify a single PDF sheet strictly by title block / sheet number / cover list.
 
@@ -112,9 +183,11 @@ def classify_sheet_strict(row, cover_map=None):
     scale_h = str(row.get("scaleHint") or "").strip().upper()
     sheet_no = _extract_sheet_no(row)
     cover_title = cover_map.get(sheet_no, "")
+    tb_title = _extract_title_block_name(row, sheet_no)
+    best_title = cover_title or tb_title
 
-    # Prefer cover sheet title + sheet number + explicit title clues (never raw body notes alone)
-    title_blob = " ".join([cover_title, sheet_no, fname]).lower()
+    # Prefer cover sheet title + extracted title-block name + sheet number + filename
+    title_blob = " ".join([cover_title, tb_title, sheet_no, fname]).lower()
     snip_low = snippet.lower()
     typo_note = ""
 
@@ -127,28 +200,29 @@ def classify_sheet_strict(row, cover_map=None):
         or (re.search(r"\bnotes\b", snip_low[:220]) and scale_h == "NTS")
         or (sheet_no in ("A003", "A004", "A005") and "floor plan" not in title_blob)
     ):
-        vn = cover_title or ("{0} - General Notes".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
+        vn = _format_view_name(sheet_no, best_title or "General Notes")
         return {"role": "reference", "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_general_notes", "confidence": 0.96, "typoNote": ""}
 
     if ("cover sheet" in title_blob) or ("title sheet" in title_blob) or ("drawing set list" in snip_low) or (sheet_no == "A001"):
-        vn = cover_title or ("{0} - Cover Sheet".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
+        vn = _format_view_name(sheet_no, best_title or "Cover Sheet")
         return {"role": "reference", "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_cover_sheet", "confidence": 0.97, "typoNote": ""}
 
     if ("site plan" in title_blob) or (re.search(r"\bsite\s+plan\b", snip_low) and "floor plan" not in title_blob):
-        vn = cover_title or ("{0} - Site Plan".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
+        vn = _format_view_name(sheet_no, best_title or "Site Plan")
         return {"role": "reference", "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_site_plan", "confidence": 0.95, "typoNote": ""}
 
-    if ("roof plan" in title_blob) or (re.search(r"\b1\s*roof\s+plan\b|\broof\s+plan\b", snip_low) and "floor plan" not in title_blob):
-        vn = cover_title or ("{0} - Roof Plan".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
-        return {"role": "reference", "selected": True, "viewName": vn, "sheetNo": sheet_no,
-                "reason": "title_block_roof_plan", "confidence": 0.93, "typoNote": ""}
-
-    # 2. Elevations (A2xx or explicit elevation title) + architect typo detection
-    if ("elevation" in title_blob) or (sheet_no.startswith("A2") and sheet_no[1:].isdigit()):
-        vn = cover_title or ("{0} - Elevation".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
+    # 2. Elevations (preserve backend OCR elevation role, A2xx, or explicit elevation title — check BEFORE 'roof'!)
+    existing_role = str(row.get("role") or "reference")
+    if (
+        (existing_role == "elevation")
+        or ("elevation" in title_blob)
+        or (sheet_no.startswith("A2") and sheet_no[1:].isdigit())
+    ):
+        el_title = best_title if (best_title and best_title.lower() != "roof") else "Elevation"
+        vn = _format_view_name(sheet_no, el_title)
         if ("west elevation" in title_blob or "west elevation" in snip_low) and ("east elevation" in snip_low and "rear" in title_blob):
             typo_note = "{0}: callout says West Elevation, title block says East Elevation.".format(sheet_no or fname)
         elif "north elevation" in title_blob and "norht" in snip_low:
@@ -156,42 +230,100 @@ def classify_sheet_strict(row, cover_map=None):
         return {"role": "elevation", "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_elevation", "confidence": 0.95, "typoNote": typo_note}
 
+    if (
+        ("roof plan" in title_blob)
+        or (re.search(r"\broof(?:\s+plan|\s+framing)?\b", title_blob) and "roof line" not in snip_low)
+        or (re.search(r"\b1\s*roof\s+plan\b|\broof\s+plan\b", snip_low) and "floor plan" not in title_blob)
+    ):
+        vn = _format_view_name(sheet_no, best_title or "Roof Plan")
+        return {"role": "reference", "selected": True, "viewName": vn, "sheetNo": sheet_no,
+                "reason": "title_block_roof_plan", "confidence": 0.93, "typoNote": ""}
+
     # 3. Sections & Schedules
-    if ("section" in title_blob) or (sheet_no.startswith("A3") and sheet_no[1:].isdigit()):
-        vn = cover_title or ("{0} - Section".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
+    if (existing_role == "section") or ("section" in title_blob) or (sheet_no.startswith("A3") and sheet_no[1:].isdigit()):
+        vn = _format_view_name(sheet_no, best_title or "Section")
         return {"role": "section", "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_section", "confidence": 0.92, "typoNote": ""}
 
-    if "schedule" in title_blob:
-        vn = cover_title or ("{0} - Schedule".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
+    if (existing_role == "schedule") or ("schedule" in title_blob):
+        vn = _format_view_name(sheet_no, best_title or "Schedule")
         return {"role": "schedule", "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_schedule", "confidence": 0.92, "typoNote": ""}
 
     if "foundation" in title_blob or "footing plan" in title_blob:
-        vn = cover_title or ("{0} - Foundation Plan".format(sheet_no) if sheet_no else os.path.splitext(fname)[0])
+        vn = _format_view_name(sheet_no, best_title or "Foundation Plan")
         return {"role": "foundation", "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_foundation", "confidence": 0.92, "typoNote": ""}
 
-    # 4. Real Floor Plans (explicit "FLOOR PLAN" or Level N + floor plan hint)
-    has_fp_signal = ("floor plan" in title_blob) or ("floor plan" in snip_low)
-    existing_role = str(row.get("role") or "reference")
-    if has_fp_signal or (existing_role in ("ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan") and "general notes" not in snip_low and scale_h != "NTS"):
-        ml = _RE_LEVEL_NUM.search(cover_title or snippet or fname)
-        lvl_num = int(ml.group(1)) if ml else 1
-        if lvl_num <= 1 or "ground" in title_blob:
-            role = "ground_plan"
-        elif lvl_num == 2 or "first" in title_blob:
-            role = "first_floor_plan"
+    # 4. Real Floor Plans (explicit "FLOOR PLAN" or named level title from title block!)
+    has_named_level = bool(re.search(
+        r"\b(?:parking|basement|cellar|sub[\s\-]?level|lower\s+level|main\s+level|ground\s+(?:level|floor)|"
+        r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth)\s+(?:level|floor)|"
+        r"mezzanine|penthouse|stair\s+towers?)\b",
+        title_blob,
+    ))
+    has_fp_signal = ("floor plan" in title_blob) or ("floor plan" in snip_low) or has_named_level
+    if has_fp_signal or (existing_role in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "upper_plan") and "general notes" not in snip_low and scale_h != "NTS"):
+        ord_map = {"first": 1, "main": 1, "ground": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6}
+        # Strict Basement separation: NEVER merge Basement / Sub-Level / Cellar into Ground Floor Plan!
+        is_basement = bool(re.search(r"\b(?:basement|cellar|sub[\s\-]?level|lower\s+level)\b", title_blob))
+        if is_basement:
+            role = "basement_plan"
+            lvl_num = -1
         else:
-            role = "second_floor_plan"
-        vn = cover_title or (str(row.get("suggestedFloorName") or "").strip()) or ("Level {0}".format(lvl_num))
+            ml = _RE_LEVEL_NUM.search(best_title or snippet or fname)
+            if ml:
+                lvl_num = int(ml.group(1))
+            else:
+                m_ord = re.search(r"\b(first|main|ground|second|third|fourth|fifth|sixth)\b", title_blob)
+                lvl_num = ord_map.get(m_ord.group(1), 1) if m_ord else (0 if "parking" in title_blob else 1)
+            if "second level" in title_blob or "2nd floor" in title_blob or "second floor" in title_blob:
+                role = "second_floor_plan"
+            elif "1st floor" in title_blob or "first floor" in title_blob or "first level" in title_blob:
+                role = "first_floor_plan"
+            elif lvl_num <= 1 or "ground" in title_blob or "main level" in title_blob or "parking" in title_blob:
+                role = "ground_plan"
+            elif lvl_num == 2:
+                role = "first_floor_plan"
+            else:
+                role = "second_floor_plan"
+        raw_name = best_title or (str(row.get("suggestedFloorName") or "").strip()) or ("Basement" if is_basement else "Level {0}".format(lvl_num))
+        vn = _format_view_name(sheet_no, raw_name)
         return {"role": role, "selected": True, "viewName": vn, "sheetNo": sheet_no,
                 "reason": "title_block_floor_plan", "confidence": 0.94, "typoNote": ""}
 
     # 5. Safe fallback: NEVER default unknown text sheets to Ground Floor Plan!
     return {"role": "reference", "selected": True,
-            "viewName": cover_title or os.path.splitext(fname)[0],
+            "viewName": _format_view_name(sheet_no, best_title) or os.path.splitext(fname)[0],
             "sheetNo": sheet_no, "reason": "safe_default_reference", "confidence": 0.70, "typoNote": ""}
+
+
+ROLE_SEQUENCE_ORDER = {
+    "foundation": 0,
+    "basement_plan": 1,
+    "ground_plan": 2,
+    "ground_floor_plan": 2,
+    "first_floor_plan": 3,
+    "second_floor_plan": 4,
+    "upper_plan": 4,
+    "elevation": 5,
+    "section": 6,
+    "schedule": 7,
+    "reference": 8,
+    "ignore": 9,
+}
+
+
+def sort_rows_sequentially(rows):
+    """Order categorized PDF rows cleanly: Foundation -> Basement -> Ground -> 1st -> 2nd -> Elev -> Sect -> Sched -> Ref."""
+    indexed = list(enumerate(rows or []))
+    indexed.sort(key=lambda pair: (
+        ROLE_SEQUENCE_ORDER.get(str(pair[1].get("role") or "reference"), 8),
+        int(pair[1].get("pageNumber") or 0),
+        int(pair[1].get("subViewIndex") or 0),
+        pair[0],
+    ))
+    return [r for _, r in indexed]
 
 
 def _extract_datum_elevations_from_rows(rows):
@@ -310,7 +442,7 @@ def extract_grids_from_floor_plans(rows):
     for r in (rows or []):
         role = str(r.get("role") or "")
         # Floor plans are primary; elevation sheets provide secondary cross-check if floor OCR is truncated
-        if role in ("ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "elevation"):
+        if role in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "elevation"):
             t = _row_text(r)
             if t:
                 fp_texts.append(t)
@@ -560,7 +692,7 @@ def study_and_normalize_register_rows(rows, unit_label="ft", revit_levels=None, 
 
     floor_seq = 0
     for r in rows:
-        if r.get("role") in ("ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan"):
+        if r.get("role") in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan"):
             floor_seq += 1
             ml = _RE_LEVEL_NUM.search(str(r.get("suggestedFloorName") or "") + " " + str(r.get("fileName") or ""))
             lvl_idx = int(ml.group(1)) if ml else floor_seq

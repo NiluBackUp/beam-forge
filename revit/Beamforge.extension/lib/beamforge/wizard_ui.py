@@ -190,6 +190,7 @@ def build_wizard(ctx):
     gb_a, sp_a = _group("2 — PDF assignment & view names")
     row_a = WrapPanel(); sp_a.Children.Add(row_a)
     btn_a_pdf = _big("Upload More PDF", "Add one or more extra PDFs to this assignment list without clearing existing sheets."); row_a.Children.Add(btn_a_pdf)
+    btn_a_split = _big("Split Multi-View Sheets", "Detect sheets containing 2+ drawings (e.g., Floor Plan 1 + 2 on one sheet, or Elevation + Section), auto-crop each viewport, and assign individual roles & view names."); row_a.Children.Add(btn_a_split)
     btn_a_save = _big("Save Register", "Save the assigned levels, roles, and Revit view names to the backend."); row_a.Children.Add(btn_a_save)
     btn_a_next = _big("Next: 3 Grids & Levels  >", "Study Grids, Levels & background PDF context before Overlay."); row_a.Children.Add(btn_a_next)
     lbl_a_count = _lbl("0 page(s) loaded.", fg=_hex_brush(_HEX_MUTED)); lbl_a_count.Margin = Thickness(0, 2, 0, 4); sp_a.Children.Add(lbl_a_count)
@@ -240,7 +241,7 @@ def build_wizard(ctx):
     btn_g_analyze = _big("Analyze PDF Study", "Study all assigned floor plans and background reference sheets to prepare Levels & Grids.")
     btn_g_vision = _big("Read Sheets via Vision", "Send actual Floor Plan & Elevation sheet images to Gemini Vision (strict schema, temp=0) to extract real Levels & Grids from ANY PDF.")
     btn_g_create = _big("Create Grids & Levels in Revit", "Create/rename Levels and orthogonal datum Grids FIRST inside Revit before placing PDF underlays.")
-    btn_g_next = _big("Next: 4 Overlay  >", "Proceed to Overlay PDFs onto the laid-out Grids & Levels.")
+    btn_g_next = _big("Next: 4 Structure  >", "Proceed to grid-anchored Walls, Columns, Beams & Foundations.")
     btn_g_back = _big("< Back: 2 Assign", "Return to Step 2 Assign.")
     for w in (btn_g_analyze, btn_g_vision, btn_g_create, btn_g_next, btn_g_back):
         row_g_act.Children.Add(w)
@@ -305,6 +306,64 @@ def build_wizard(ctx):
 
     sp_grids.Children.Add(gb_g)
     page_map["w_grids"] = pg_grids
+
+    # ---------------------------------------------------------------
+    # PAGE 4 — STRUCTURE (NEW! Grid-Anchored W1/W2 Walls, Columns, Beams, Foundations & Auto-Tags)
+    # ---------------------------------------------------------------
+    pg_struct, sp_struct = _new_page()
+    sp_struct.Children.Add(_lbl("Step 4 — Structure: build Walls, Columns, Beams & Foundations on locked Grids.", bold=True, size=13.0))
+    hint_st = _lbl(
+        "Reads floor-plan PNGs relative to locked Grids (1..N, A..Z) and Levels into an in-memory CSV bus. "
+        "Exterior walls (W1) use Core Face: Exterior; interior partitions (W2) use Core Face: Interior.",
+        fg=_hex_brush(_HEX_MUTED))
+    hint_st.TextWrapping = TextWrapping.Wrap; hint_st.Margin = Thickness(0, 2, 0, 6)
+    sp_struct.Children.Add(hint_st)
+
+    gb_st, sp_stg = _group("4 — Grid-anchored structural elements (in-memory CSV bus)")
+    row_st_act = WrapPanel(); row_st_act.Margin = Thickness(0, 0, 0, 4); sp_stg.Children.Add(row_st_act)
+    btn_st_extract = _big("Extract Elements (Vision)", "Read W1 exterior walls, W2 interior partitions, and openings relative to locked Grids via Gemini Vision.")
+    btn_st_build = _big("Build Structure in Revit", "Create selected W1/W2 wall types and Door/Window cutouts in Revit via ExternalEvent.")
+    chk_st_tags = CheckBox(); chk_st_tags.Content = "Auto-tag created elements"; chk_st_tags.IsChecked = True
+    chk_st_tags.VerticalAlignment = VerticalAlignment.Center; chk_st_tags.Margin = Thickness(6, 0, 10, 4); chk_st_tags.FontSize = 11.0
+    btn_st_back = _big("< Back: 3 Grids", "Return to Step 3 Grids & Levels.")
+    for w in (btn_st_extract, btn_st_build, chk_st_tags, btn_st_back):
+        row_st_act.Children.Add(w)
+
+    # 0-100% Progress Loader Bar (locks controls while running so users cannot double-click!)
+    row_st_prog = StackPanel(); row_st_prog.Orientation = Orientation.Horizontal; row_st_prog.Margin = Thickness(0, 0, 0, 6)
+    st_prog = ProgressBar(); st_prog.Width = 320; st_prog.Height = 14; st_prog.Minimum = 0; st_prog.Maximum = 100; st_prog.Value = 0
+    lbl_st_pct = _lbl("0% — Ready", fg=_hex_brush(_HEX_MUTED), size=10.4)
+    lbl_st_pct.Margin = Thickness(8, 0, 0, 0)
+    row_st_prog.Children.Add(st_prog); row_st_prog.Children.Add(lbl_st_pct)
+    sp_stg.Children.Add(row_st_prog)
+
+    lbl_st_status = _lbl("Ready — click 'Extract Elements (Vision)' to populate walls, openings & per-row Type / Family dropdowns on your locked Grids.", fg=_hex_brush(_HEX_MUTED))
+    lbl_st_status.TextWrapping = TextWrapping.Wrap; lbl_st_status.Margin = Thickness(0, 0, 0, 6)
+    sp_stg.Children.Add(lbl_st_status)
+
+    _st_col_widths = (84, 48, 68, 56, 62, 86, 120, 200)
+    st_row_combos = []
+
+    st_hdr = Border(); st_hdr.Background = _hex_brush("#EAEAEA")
+    st_hdr.BorderBrush = _hex_brush(_HEX_BORDER); st_hdr.BorderThickness = Thickness(1, 1, 1, 0)
+    st_hdr.Padding = Thickness(6, 3, 6, 3)
+    sthg = Grid()
+    for _sw in _st_col_widths:
+        _scd = ColumnDefinition()
+        _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 120 else GridLength(_sw, GridUnitType.Pixel)
+        sthg.ColumnDefinitions.Add(_scd)
+    for _sci, _shl in enumerate(("BF_ID", "Code", "Start / Grid", "End", "Size", "Location Line", "Levels", "Type / Family")):
+        _sht = TextBlock(); _sht.Text = _shl; _sht.FontWeight = FontWeights.SemiBold; _sht.FontSize = 10.3
+        Grid.SetColumn(_sht, _sci); sthg.Children.Add(_sht)
+    st_hdr.Child = sthg; sp_stg.Children.Add(st_hdr)
+
+    st_rows_panel = StackPanel(); st_rows_panel.Background = Brushes.White
+    st_scroll = ScrollViewer(); st_scroll.MaxHeight = 290; st_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    st_scroll.Content = st_rows_panel
+    st_br = Border(); st_br.BorderBrush = _hex_brush(_HEX_BORDER); st_br.BorderThickness = Thickness(1, 0, 1, 1)
+    st_br.Child = st_scroll; sp_stg.Children.Add(st_br)
+    sp_struct.Children.Add(gb_st)
+    page_map["w_structure"] = pg_struct
 
     # ---------------------------------------------------------------
     # PAGE 4 — OVERLAY (Simple 1-Click Direct PDF Placement in Revit Views)
@@ -502,6 +561,16 @@ def build_wizard(ctx):
             rep = state.get("pdfStudyReport") or {}
             if rep.get("summaryText"):
                 txt_a_study_box.Text = rep["summaryText"]
+        except Exception:
+            pass
+        # Automatically split multi-view sheets (e.g., Basement + Ground on p1, 1st + 2nd on p2) ONCE per new upload!
+        try:
+            cur_rows = state.get("regRows") or []
+            if cur_rows and not any(r.get("parentItemId") for r in cur_rows):
+                run_sig = "|".join(str(r.get("itemId") or "") for r in cur_rows)
+                if run_sig and state.get("_autoSplitSig") != run_sig and env.get("GEMINI_API_KEY") and env.get("GEMINI_MODEL"):
+                    state["_autoSplitSig"] = run_sig
+                    _split_multi_view_sheets()
         except Exception:
             pass
 
@@ -1221,7 +1290,7 @@ def build_wizard(ctx):
                         ad, level_specs, [], [], named_x_grids=named_x, named_y_grids=named_y, library_dir=lib_dir)
                     g = res.get("grids") or {}
                     gh = (" | Grid Head: " + str(g.get("grid_head"))) if g.get("grid_head") else ""
-                    msg = "Created {0} level(s) (updated {1}, plans +{2}) and {3} grid(s) ({4} skipped){5}.".format(
+                    msg = "Created {0} level(s) (updated {1}, plans +{2}) and {3} grid(s) ({4} already existed){5}.".format(
                         res.get("levels_created", 0), res.get("levels_updated", 0),
                         res.get("plan_views_created", 0), g.get("created", 0), g.get("skipped", 0), gh)
                     _ui_invoke(lambda: (setattr(lbl_g_status, "Text", msg), log("GRIDS & LEVELS OK: " + msg)))
@@ -1293,6 +1362,43 @@ def build_wizard(ctx):
     btn_pdf.Click += lambda s, a: ctx["open_pdf"]()
     btn_pdf.ToolTip = "Pick a PDF. It is split into pages, OCR text is read, and roles & view names are auto-imported."
     btn_a_pdf.Click += lambda s, a: (ctx["open_pdf_append"]() if ctx.get("open_pdf_append") else ctx["open_pdf"]())
+    def _split_multi_view_sheets():
+        rows = state.get("regRows") or []
+        if not rows:
+            lbl_a_count.Text = "No PDF sheets loaded yet. Upload a PDF first."
+            return
+        btn_a_split.IsEnabled = False
+        lbl_a_count.Text = "Scanning {0} sheet(s) for multiple floor plans / elevations / sections via Vision...".format(len(rows))
+        log("MULTI-VIEW SPLIT: scanning {0} sheet(s)...".format(len(rows)))
+
+        def _bg_split():
+            try:
+                from beamforge import pdf_sheet_splitter
+                new_rows, stats = pdf_sheet_splitter.split_multi_view_register_rows(
+                    rows, env, log_fn=lambda m: _ui_invoke(lambda _m=m: log(_m)))
+                def _done():
+                    state["regRows"] = new_rows
+                    refresh_reg_ui()
+                    btn_a_split.IsEnabled = True
+                    msg = "Multi-view split done: split {0} sheet(s) into {1} cropped sub-view(s) (total {2} row(s)).".format(
+                        stats["splitSheets"], stats["createdSubviews"], stats["totalRows"])
+                    lbl_a_count.Text = msg
+                    log("MULTI-VIEW SPLIT OK: " + msg)
+                    if stats.get("errors"):
+                        log("Multi-view warnings: " + "; ".join(stats["errors"][:5]))
+                _ui_invoke(_done)
+            except Exception as ex_sp:
+                em = plain_error(ex_sp)
+                _ui_invoke(lambda: (
+                    setattr(btn_a_split, "IsEnabled", True),
+                    setattr(lbl_a_count, "Text", "Multi-view split failed: " + em),
+                    log("MULTI-VIEW SPLIT ERR: " + em),
+                ))
+
+        import threading as _thsp
+        tsp = _thsp.Thread(target=_bg_split); tsp.daemon = True; tsp.start()
+
+    btn_a_split.Click += lambda s, a: _split_multi_view_sheets()
     btn_a_save.Click += lambda s, a: save_register(env, state, log, apply_ar_snap)
     btn_a_next.Click += lambda s, a: (_analyze_grids_levels(), switch_page("w_grids"))
     def _run_vision_datum_study():
@@ -1332,7 +1438,430 @@ def build_wizard(ctx):
     btn_g_analyze.Click += lambda s, a: _analyze_grids_levels()
     btn_g_vision.Click += lambda s, a: _run_vision_datum_study()
     btn_g_create.Click += lambda s, a: _create_grids_and_levels()
-    btn_g_next.Click += lambda s, a: (_refresh_overlay_map(), switch_page("w_overlay"))
+    def _set_st_busy(is_busy, pct=None, label=None):
+        def _upd():
+            ctrls = [btn_st_extract, btn_st_build, btn_st_back, chk_st_tags] + list(st_row_combos)
+            for ctrl in ctrls:
+                try:
+                    ctrl.IsEnabled = not is_busy
+                except Exception:
+                    pass
+            if pct is not None:
+                p = max(0, min(100, int(pct)))
+                st_prog.Value = p
+                lbl_st_pct.Text = "{0}% — {1}".format(p, label or ("Working..." if is_busy else "Done"))
+        _ui_invoke(_upd)
+
+    def _get_st_library_options():
+        opts = {"wall": ["Auto (Concrete)"], "door": ["Auto (Doors)"], "window": ["Auto (Windows)"]}
+        try:
+            ad = ctx.get("doc")
+            if ad is not None:
+                try:
+                    from Autodesk.Revit.DB import Element as _El, FilteredElementCollector as _FEC, WallKind as _WK, WallType as _WT
+                    conc = []; other = []
+                    for wt in _FEC(ad).OfClass(_WT):
+                        try:
+                            if wt.Kind != _WK.Basic:
+                                continue
+                            nm = str(_El.Name.__get__(wt) or "").strip()
+                            if not nm:
+                                continue
+                            if "concrete" in nm.lower():
+                                conc.append(nm)
+                            else:
+                                other.append(nm)
+                        except Exception:
+                            pass
+                    opts["wall"].extend(sorted(set(conc)))
+                    opts["wall"].extend(sorted(set(other)))
+                except Exception:
+                    pass
+            lib_dir = str(env.get("REVIT_LIBRARY_DIR") or "").strip()
+            for key, sub in (("door", "Doors"), ("window", "Windows")):
+                sub_dir = os.path.join(lib_dir, sub) if lib_dir else ""
+                if sub_dir and os.path.isdir(sub_dir):
+                    found = []
+                    for root, _, files in os.walk(sub_dir):
+                        for fn in files:
+                            if fn.lower().endswith(".rfa"):
+                                found.append(fn)
+                    opts[key].extend(sorted(set(found))[:60])
+        except Exception as ex_dd:
+            log("Dropdown options warning: " + str(ex_dd))
+        return opts
+
+    def _refresh_structure_table():
+        try:
+            from beamforge import elements_csv_bus
+            walls, cols, ops = elements_csv_bus.unpack_elements_csv(state.get("elementsCsv"))
+            st_rows_panel.Children.Clear()
+            del st_row_combos[:]
+            choices_map = state.setdefault("stRowChoices", {})
+            lib_opts = _get_st_library_options()
+
+            combined = []
+            for w in walls:
+                combined.append((
+                    (w["bf_id"], w["code"], w["start_grid"], w["end_grid"],
+                     "{0:g}\"".format(w["thickness_in"]), w["location_line"],
+                     "{0} -> {1}".format(w["base_level"], w["top_level"])),
+                    w["bf_id"], "wall",
+                ))
+            for c in cols:
+                combined.append((
+                    (c["bf_id"], c["code"], c["grid"], "-",
+                     "{0:g}x{1:g}\"".format(c["width_in"], c["depth_in"]), "Grid Center",
+                     "{0} -> {1}".format(c["base_level"], c["top_level"])),
+                    c["bf_id"], "col",
+                ))
+            for o in ops:
+                is_door = str(o.get("code") or "").upper().startswith("D")
+                combined.append((
+                    (o["bf_id"], o["code"], o["host_wall_bf_id"], "+{0:.1f}'".format(o["offset_ft"]),
+                     "{0:g}x{1:g}\"".format(o["width_in"], o["height_in"]), "Sill {0:g}\"".format(o["sill_in"]),
+                     "Hosted"),
+                    o["bf_id"], "door" if is_door else "window",
+                ))
+            if not combined:
+                tb = TextBlock(); tb.Text = "No structural elements extracted yet. Click 'Extract Elements (Vision)' above."
+                tb.Foreground = _hex_brush(_HEX_MUTED); tb.Margin = Thickness(8); st_rows_panel.Children.Add(tb)
+                return
+
+            for i, (vals, bf_id, kind) in enumerate(combined):
+                br = Border()
+                br.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+                br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
+                br.Padding = Thickness(6, 2, 6, 2)
+                rg = Grid()
+                for _sw in _st_col_widths:
+                    _scd = ColumnDefinition()
+                    _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 120 else GridLength(_sw, GridUnitType.Pixel)
+                    rg.ColumnDefinitions.Add(_scd)
+                for ci, v in enumerate(vals):
+                    tb = TextBlock(); tb.Text = str(v); tb.FontSize = 10.1
+                    tb.VerticalAlignment = VerticalAlignment.Center
+                    tb.Foreground = _hex_brush(_HEX_GREEN if v in ("CoreExterior", "W1") else _HEX_TEXT)
+                    if v in ("CoreExterior", "CoreInterior", "W1", "W2", "C1"):
+                        tb.FontWeight = FontWeights.SemiBold
+                    tb.TextWrapping = TextWrapping.Wrap
+                    Grid.SetColumn(tb, ci); rg.Children.Add(tb)
+
+                if kind in lib_opts:
+                    opts = lib_opts[kind]
+                    cb = ComboBox(); cb.Height = 22; cb.FontSize = 10.0
+                    cb.Margin = Thickness(2, 0, 2, 0); cb.VerticalAlignment = VerticalAlignment.Center
+                    saved = str(choices_map.get(bf_id) or "")
+                    sel_i = 0
+                    for oi, opt in enumerate(opts):
+                        cb.Items.Add(opt)
+                        if opt == saved:
+                            sel_i = oi
+                    cb.SelectedIndex = sel_i
+                    if not saved and opts:
+                        choices_map[bf_id] = opts[0]
+                    def _on_pick(s, a, _bid=bf_id, _cb=cb):
+                        if _cb.SelectedItem is not None:
+                            choices_map[_bid] = str(_cb.SelectedItem)
+                    cb.SelectionChanged += _on_pick
+                    Grid.SetColumn(cb, 7); rg.Children.Add(cb)
+                    st_row_combos.append(cb)
+                else:
+                    tb_na = TextBlock(); tb_na.Text = "-"; tb_na.FontSize = 10.1
+                    tb_na.Foreground = _hex_brush(_HEX_MUTED); tb_na.VerticalAlignment = VerticalAlignment.Center
+                    Grid.SetColumn(tb_na, 7); rg.Children.Add(tb_na)
+
+                br.Child = rg; st_rows_panel.Children.Add(br)
+        except Exception as ex_st:
+            log("Structure table warning: " + str(ex_st))
+
+    def _extract_structure_elements():
+        import base64 as _b64
+        from beamforge import datum_csv_bus, elements_csv_bus, pdf_datum_extractor
+        csv_lv, csv_xg, csv_yg = datum_csv_bus.unpack_csv_bus(state.get("datumCsv"))
+        if not csv_xg or not csv_yg:
+            lbl_st_status.Text = "Run Step 3 Grids & Levels ('Read Sheets via Vision') first so locked Grids are in memory."
+            return
+        fp_rows = [r for r in (state.get("regRows") or []) if r.get("role") in ctx["buildable_roles"]]
+        if not fp_rows:
+            lbl_st_status.Text = "No floor plan sheets assigned in Step 2."
+            return
+        api_key = str(env.get("GEMINI_API_KEY") or "").strip()
+        model = str(env.get("GEMINI_MODEL") or "").strip()
+        if not api_key or not model:
+            lbl_st_status.Text = "Missing GEMINI_API_KEY or GEMINI_MODEL in .env."
+            return
+
+        # Build sorted story levels preferring ACTUAL Revit Level names so Build never hits 'Missing base level'
+        story_lvs = [d for d in csv_lv if d.get("createPlan", True)]
+        if not story_lvs:
+            story_lvs = list(csv_lv)
+        story_lvs.sort(key=lambda d: float(d.get("elevationFt", 0.0)))
+        revit_lvs = []
+        ad_now = ctx.get("doc")
+        if ad_now is not None:
+            try:
+                from Autodesk.Revit.DB import Element as _ElLv, FilteredElementCollector as _FECLv, Level as _RvLv
+                for _lv in _FECLv(ad_now).OfClass(_RvLv):
+                    _nm = str(_ElLv.Name.__get__(_lv) or "").strip()
+                    if _nm:
+                        revit_lvs.append({"name": _nm, "elevationFt": float(_lv.Elevation)})
+                revit_lvs.sort(key=lambda d: d["elevationFt"])
+            except Exception:
+                revit_lvs = []
+        if revit_lvs:
+            # Map each Vision story level to the nearest/matching actual Revit Level name
+            mapped_lvs = []
+            rv_by_low = dict((d["name"].lower(), d) for d in revit_lvs)
+            for sl in story_lvs:
+                sl_nm = str(sl.get("name") or "").strip()
+                sl_low = sl_nm.lower()
+                if sl_low in rv_by_low:
+                    mapped_lvs.append(rv_by_low[sl_low])
+                else:
+                    # Match by closest elevation if available, else keep first unused
+                    sl_el = float(sl.get("elevationFt", 0.0))
+                    nearest = min(revit_lvs, key=lambda d: abs(d["elevationFt"] - sl_el))
+                    mapped_lvs.append(nearest)
+            story_lvs = mapped_lvs if mapped_lvs else revit_lvs
+
+        lbl_st_status.Text = "Extracting concrete W1/W2 walls & openings across ALL {0} floor plan(s) ({1})...".format(
+            len(fp_rows), model)
+        _set_st_busy(True, 5, "Starting extraction...")
+        log("STRUCTURE: Multi-floor Vision extraction started across {0} floor plan(s)...".format(len(fp_rows)))
+
+        def _bg():
+            try:
+                all_walls = []
+                all_cols = []
+                all_ops = []
+                skipped_bad_grids = []
+                skipped_wall_ids = set()
+                x_names = ", ".join(g["name"] for g in csv_xg)
+                y_names = ", ".join(g["name"] for g in reversed(csv_yg))
+                valid_x = set(str(g.get("name") or "").strip() for g in csv_xg)
+                valid_y = set(str(g.get("name") or "").strip().upper() for g in csv_yg)
+
+                def _grid_pt_ok(lbl):
+                    import re as _re_g
+                    s = str(lbl or "").strip()
+                    m1 = _re_g.match(r"^([0-9]+)\s*([A-Za-z]+)$", s)
+                    if m1:
+                        return (m1.group(1) in valid_x) and (m1.group(2).upper() in valid_y)
+                    m2 = _re_g.match(r"^([A-Za-z]+)\s*([0-9]+)$", s)
+                    if m2:
+                        return (m2.group(2) in valid_x) and (m2.group(1).upper() in valid_y)
+                    return False
+                schema = {
+                    "type": "OBJECT",
+                    "properties": {
+                        "walls": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "bf_id": {"type": "STRING"},
+                                    "code": {"type": "STRING"},
+                                    "start_grid": {"type": "STRING"},
+                                    "end_grid": {"type": "STRING"},
+                                    "thickness_in": {"type": "NUMBER"},
+                                },
+                                "required": ["bf_id", "code", "start_grid", "end_grid", "thickness_in"],
+                            },
+                        },
+                        "openings": {
+                            "type": "ARRAY",
+                            "items": {
+                                "type": "OBJECT",
+                                "properties": {
+                                    "bf_id": {"type": "STRING"},
+                                    "code": {"type": "STRING"},
+                                    "host_wall_bf_id": {"type": "STRING"},
+                                    "offset_ft": {"type": "NUMBER"},
+                                    "width_in": {"type": "NUMBER"},
+                                    "height_in": {"type": "NUMBER"},
+                                    "sill_in": {"type": "NUMBER"},
+                                },
+                                "required": ["bf_id", "code", "host_wall_bf_id", "offset_ft", "width_in", "height_in", "sill_in"],
+                            },
+                        },
+                    },
+                    "required": ["walls", "openings"],
+                }
+
+                for fi, fp_row in enumerate(fp_rows):
+                    pct_now = 10 + int((float(fi) / max(len(fp_rows), 1)) * 80.0)
+                    _set_st_busy(True, pct_now, "Reading floor {0}/{1}...".format(fi + 1, len(fp_rows)))
+                    img_p = str(fp_row.get("fullImagePath") or fp_row.get("imagePath") or fp_row.get("renderedPath") or fp_row.get("thumbnailPath") or "")
+                    if not img_p or not os.path.isfile(img_p):
+                        continue
+                    base_nm = story_lvs[fi]["name"] if fi < len(story_lvs) else (story_lvs[0]["name"] if story_lvs else "EAST GRADE HT.")
+                    top_nm = story_lvs[fi + 1]["name"] if (fi + 1) < len(story_lvs) else base_nm
+                    prefix = "L{0}".format(fi + 1)
+
+                    with open(img_p, "rb") as f:
+                        b64 = _b64.b64encode(f.read()).decode("ascii")
+                    prompt = (
+                        "Analyze this floor plan ({0}) and extract ALL structural concrete exterior walls (code='W1', 8-12 in), "
+                        "ALL concrete interior partition walls (code='W2', 5-8 in), AND ALL doors (code='D1'/'D2') and windows (code='WIN1'/'WIN2'). "
+                        "Reference EVERY wall strictly by grid intersection labels using ONLY exact X-grids [{1}] and Y-grids [{2}] "
+                        "(example: start_grid='3C', end_grid='3F'). "
+                        "Every start_grid/end_grid MUST combine one X label from [{1}] and one Y label from [{2}]. "
+                        "If a wall extends past the outermost grid, stop at the outermost valid grid — NEVER invent new grid letters or numbers. "
+                        "Prefix every bf_id with '{3}-' (e.g. '{3}-W1-01', '{3}-D1-01', '{3}-WIN1-01'). "
+                        "For doors set sill_in=0, height_in=84. For windows set sill_in=36-48. "
+                        "Return strict JSON matching the schema."
+                    ).format(str(fp_row.get("suggestedFloorName") or fp_row.get("fileName") or prefix), x_names, y_names, prefix)
+                    payload = {
+                        "contents": [{"role": "user", "parts": [
+                            {"text": prompt},
+                            {"inlineData": {"mimeType": "image/png", "data": b64}},
+                        ]}],
+                        "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": schema},
+                    }
+                    url = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}".format(model, api_key)
+                    raw = pdf_datum_extractor._http_post_json(url, payload, timeout_sec=60)
+                    parsed = json.loads(raw["candidates"][0]["content"]["parts"][0]["text"])
+                    for w in (parsed.get("walls") or []):
+                        cd = str(w.get("code") or "W1").upper()
+                        wid = str(w.get("bf_id") or "")
+                        if not wid.startswith(prefix + "-"):
+                            wid = prefix + "-" + wid
+                        sg = str(w.get("start_grid") or "").strip()
+                        eg = str(w.get("end_grid") or "").strip()
+                        if not _grid_pt_ok(sg) or not _grid_pt_ok(eg):
+                            skipped_bad_grids.append("{0} ({1}->{2})".format(wid, sg, eg))
+                            skipped_wall_ids.add(wid)
+                            continue
+                        all_walls.append({
+                            "bf_id": wid, "code": cd,
+                            "start_grid": sg, "end_grid": eg,
+                            "thickness_in": float(w.get("thickness_in") or (10.0 if cd == "W1" else 6.0)),
+                            "base_level": base_nm, "top_level": top_nm,
+                            "location_line": "CoreExterior" if cd == "W1" else "CoreInterior",
+                        })
+                    for op in (parsed.get("openings") or []):
+                        oid = str(op.get("bf_id") or "")
+                        if not oid.startswith(prefix + "-"):
+                            oid = prefix + "-" + oid
+                        hid = str(op.get("host_wall_bf_id") or "")
+                        if hid and not hid.startswith(prefix + "-"):
+                            hid = prefix + "-" + hid
+                        if hid in skipped_wall_ids:
+                            continue
+                        all_ops.append({
+                            "bf_id": oid,
+                            "code": str(op.get("code") or "WIN1").upper(),
+                            "host_wall_bf_id": hid,
+                            "offset_ft": float(op.get("offset_ft") or 4.0),
+                            "width_in": float(op.get("width_in") or 36.0),
+                            "height_in": float(op.get("height_in") or 48.0),
+                            "sill_in": float(op.get("sill_in") or 0.0),
+                        })
+
+                state["elementsCsv"] = elements_csv_bus.pack_elements_csv(all_walls, all_cols, all_ops)
+                def _done():
+                    _refresh_structure_table()
+                    msg = "Extracted {0} concrete wall(s) & {1} door/window opening(s) across {2} floor plan(s)!".format(
+                        len(all_walls), len(all_ops), len(fp_rows))
+                    if skipped_bad_grids:
+                        msg += " (Skipped {0} out-of-grid wall(s): {1})".format(
+                            len(skipped_bad_grids), ", ".join(skipped_bad_grids[:5]))
+                    lbl_st_status.Text = msg; log("STRUCTURE OK: " + msg)
+                    _set_st_busy(False, 100, "Extraction complete")
+                _ui_invoke(_done)
+            except Exception as ex_e:
+                em = plain_error(ex_e)
+                _ui_invoke(lambda: (setattr(lbl_st_status, "Text", "Extract failed: " + em), log("STRUCTURE ERR: " + em)))
+                _set_st_busy(False, 0, "Failed")
+
+        import threading as _ths
+        ts = _ths.Thread(target=_bg); ts.daemon = True; ts.start()
+
+    def _build_structure_in_revit():
+        from beamforge import datum_csv_bus, elements_csv_bus, grid_anchored_builder
+        walls, cols, ops = elements_csv_bus.unpack_elements_csv(state.get("elementsCsv"))
+        _, csv_xg, csv_yg = datum_csv_bus.unpack_csv_bus(state.get("datumCsv"))
+        if not walls:
+            lbl_st_status.Text = "No walls in CSV bus yet. Click 'Extract Elements (Vision)' first."
+            return
+        do_tag = bool(chk_st_tags.IsChecked)
+        lib_dir = env.get("REVIT_LIBRARY_DIR") or ""
+        choices_map = state.get("stRowChoices") or {}
+        walls_to_build = []
+        for w in walls:
+            wc = dict(w)
+            wc["type_name"] = str(choices_map.get(w["bf_id"]) or "Auto (Concrete)")
+            walls_to_build.append(wc)
+        ops_to_build = []
+        for o in ops:
+            oc = dict(o)
+            is_d = str(o.get("code") or "").upper().startswith("D")
+            oc["family_choice"] = str(choices_map.get(o["bf_id"]) or ("Auto (Doors)" if is_d else "Auto (Windows)"))
+            ops_to_build.append(oc)
+        _set_st_busy(True, 20, "Building in Revit...")
+
+        def _job(uiapp):
+            try:
+                ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else ctx.get("doc")
+                if ad is None:
+                    _ui_invoke(lambda: setattr(lbl_st_status, "Text", "Open a Revit 2024 project first."))
+                    _set_st_busy(False, 0, "No active document")
+                    return
+                from Autodesk.Revit.DB import Transaction as _Tx
+                tx = _Tx(ad, "Beamforge: Build Concrete Walls & Openings (All Floors)")
+                tx.Start()
+                try:
+                    _set_st_busy(True, 55, "Placing walls & cutouts...")
+                    w_res = grid_anchored_builder.build_walls_on_grids(
+                        ad, walls_to_build, csv_xg, csv_yg, beam_depth_ft=1.0,
+                        opening_specs=ops_to_build, library_dir=lib_dir)
+                    tagged = 0
+                    if do_tag and uiapp is not None and uiapp.ActiveUIDocument is not None:
+                        _set_st_busy(True, 85, "Auto-tagging elements...")
+                        av = uiapp.ActiveUIDocument.ActiveView
+                        el_objs = []
+                        from Autodesk.Revit.DB import ElementId as _Eid
+                        for item in (w_res.get("created") or []):
+                            try:
+                                el_objs.append(ad.GetElement(_Eid(int(item["element_id"]))))
+                            except Exception:
+                                pass
+                        t_res = grid_anchored_builder.auto_tag_elements_in_view(ad, av, el_objs)
+                        tagged = t_res.get("tagged", 0)
+                    tx.Commit()
+                except Exception:
+                    if tx.HasStarted() and not tx.HasEnded():
+                        tx.RollBack()
+                    raise
+                errs = w_res.get("errors") or []
+                oc = len(w_res.get("openings_created") or [])
+                msg = "Built {0} concrete wall(s) & {1} door/window cutout(s), tagged {2}.".format(
+                    len(w_res.get("created") or []), oc, tagged)
+                _ui_invoke(lambda: (
+                    setattr(lbl_st_status, "Text", msg),
+                    log("BUILD STRUCTURE OK: " + msg),
+                    log("Warnings: " + "; ".join(errs[:6])) if errs else None,
+                ))
+                _set_st_busy(False, 100, "Build complete")
+            except Exception as ex_b:
+                em = plain_error(ex_b)
+                _ui_invoke(lambda: (setattr(lbl_st_status, "Text", em), log("BUILD STRUCTURE ERR: " + em)))
+                _set_st_busy(False, 0, "Build failed")
+
+        runner = ctx.get("run_in_revit")
+        if runner is not None and not headless:
+            lbl_st_status.Text = "Building {0} concrete wall(s) & {1} opening(s) in Revit...".format(len(walls), len(ops))
+            runner(_job)
+        else:
+            _job(None)
+
+    btn_st_extract.Click += lambda s, a: _extract_structure_elements()
+    btn_st_build.Click += lambda s, a: _build_structure_in_revit()
+    btn_st_back.Click += lambda s, a: (_analyze_grids_levels(), switch_page("w_grids"))
+    _refresh_structure_table()
+
+    btn_g_next.Click += lambda s, a: (_refresh_structure_table(), switch_page("w_structure"))
     btn_g_back.Click += lambda s, a: switch_page("w_assign")
     btn_domain.Click += lambda s, a: _domain_check()
     btn_load_draft.Click += lambda s, a: _load_draft()
@@ -1579,6 +2108,7 @@ def build_wizard(ctx):
         "undo": _undo_last,
         "save_draft": _save_draft,
         "refresh_assign": _refresh_assign,
+        "refresh_structure": _refresh_structure_table,
         "refresh_overlay_map": _refresh_overlay_map,
         "sync_revit_ctx": _sync_revit_ctx,
         "analyze_grids": _analyze_grids_levels,

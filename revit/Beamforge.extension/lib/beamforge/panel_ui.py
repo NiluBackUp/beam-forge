@@ -139,6 +139,7 @@ LOCKED_BUILD_SEQUENCE = (
 
 # Assignable drawing roles for editable register dropdown
 ROLE_OPTIONS = (
+    ("basement_plan", "Basement Plan"),
     ("ground_plan", "Ground Floor Plan"),
     ("first_floor_plan", "First Floor Plan"),
     ("second_floor_plan", "Second Floor Plan"),
@@ -152,7 +153,7 @@ ROLE_OPTIONS = (
 ROLE_TO_LABEL = dict(ROLE_OPTIONS)
 LABEL_TO_ROLE = dict((lbl, key) for key, lbl in ROLE_OPTIONS)
 ROLE_TO_LABEL["upper_plan"] = "First Floor Plan"
-BUILDABLE_ROLES = set(["ground_plan", "first_floor_plan", "second_floor_plan", "upper_plan", "foundation"])
+BUILDABLE_ROLES = set(["basement_plan", "ground_plan", "first_floor_plan", "second_floor_plan", "upper_plan", "foundation"])
 
 # Classic Windows / Revit legacy light palette
 _HEX_BG_WIN = "#F0F0F0"
@@ -1219,7 +1220,7 @@ def _short_sheet_description(row):
     if row.get("scaleHint"): meta.append(str(row.get("scaleHint")))
     if row.get("unitHint"): meta.append(str(row.get("unitHint")))
     prefix = (" | ".join(meta) + " — ") if meta else ""
-    if role in ("ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan"):
+    if role in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan"):
         return prefix + "Floor Plan: walls, rooms, openings, grid bubbles & bay spacings"
     if role == "elevation":
         return prefix + "Elevation: datum levels, story heights, parapet & openings"
@@ -2221,14 +2222,10 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         return b
     btn_nav_w_intake = _wiz_nav_btn("1  Intake", "Step 1: load PDF and auto-bind Revit project & units (Ctrl+1)")
     btn_nav_w_assign = _wiz_nav_btn("2  Assign", "Step 2: preview PDFs, assign roles & Revit view names (Ctrl+2)")
-    btn_nav_w_grids = _wiz_nav_btn("3  Grids", "Step 3: study PDF context, Levels & Grids before Overlay")
-    btn_nav_w_overlay = _wiz_nav_btn("4  Overlay", "Step 4: place PDFs at corner origin over Grids & Levels (Ctrl+3)")
-    btn_nav_w_validate = _wiz_nav_btn("5  Validate", "Step 5: constructability check, clashes, revision clouds (Ctrl+4)")
-    btn_nav_w_build = _wiz_nav_btn("6  Build", "Step 6: serial build, structure first, BF_ID read-back (Ctrl+5)")
-    btn_nav_w_qa = _wiz_nav_btn("7  QA", "Step 7: QA filters, views, sheets, counters, save and rerun (Ctrl+6)")
-    for wk, wb in (("w_intake", btn_nav_w_intake), ("w_assign", btn_nav_w_assign), ("w_grids", btn_nav_w_grids),
-                   ("w_overlay", btn_nav_w_overlay), ("w_validate", btn_nav_w_validate),
-                   ("w_build", btn_nav_w_build), ("w_qa", btn_nav_w_qa)):
+    btn_nav_w_grids = _wiz_nav_btn("3  Grids", "Step 3: study PDF context, Levels & Grids (Ctrl+3)")
+    btn_nav_w_structure = _wiz_nav_btn("4  Structure", "Step 4: grid-anchored Walls (W1 CoreExt / W2 CoreInt), Columns, Beams & Foundations (Ctrl+4)")
+    for wk, wb in (("w_intake", btn_nav_w_intake), ("w_assign", btn_nav_w_assign),
+                   ("w_grids", btn_nav_w_grids), ("w_structure", btn_nav_w_structure)):
         wiz_nav_map[wk] = wb; nav_sp.Children.Add(wb)
     lbl_more_nav = TextBlock(); lbl_more_nav.Text = "Tools"; lbl_more_nav.FontSize = 10.0; lbl_more_nav.Foreground = _hex_brush(_HEX_MUTED)
     lbl_more_nav.Margin = Thickness(2, 6, 0, 4); nav_sp.Children.Add(lbl_more_nav)
@@ -3258,7 +3255,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "wiz_page_map": wiz_page_map,
         "headless": headless,
     })
-    for wk in ("w_intake", "w_assign", "w_grids", "w_overlay", "w_validate", "w_build", "w_qa"):
+    for wk in ("w_intake", "w_assign", "w_grids", "w_structure"):
         if wk in wiz_page_map:
             pages_host.Children.Add(wiz_page_map[wk])
     wiz_handles_ref["refresh"] = wiz_handles.get("refresh_assign")
@@ -3279,9 +3276,9 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
                             wiz_handles["analyze_grids"]()
                         except Exception:
                             pass
-                    elif page_key == "w_overlay":
+                    elif page_key == "w_structure":
                         try:
-                            wiz_handles["sync_floor"]()
+                            wiz_handles["refresh_structure"]()
                         except Exception:
                             pass
                     _switch_page(page_key)

@@ -48,7 +48,7 @@ public sealed record ConstructabilityReport(
 public static class ConstructabilityChecker
 {
     public const double MinWindowSillIn = 36.0;
-    public const double MinOpeningEdgeClearanceFt = 0.25;
+    public const double MinOpeningEdgeClearanceFt = 0.90;
     public const double HostingToleranceFt = 0.75;
     public const double MinMepClearanceFt = 0.5;
     public const double MinEquipmentWallClearanceFt = 0.5;
