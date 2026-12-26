@@ -166,6 +166,6 @@ def estimate_building_cost_inr(quantities, mep_pct=0.15, built_up_sqm=None):
 
 
 def get_sheet_set_workflow_summary():
-    """Quick 9-sheet construction workflow text for the Beamforge pyRevit panel UI."""
+    """Quick 10-sheet construction workflow text for the Beamforge pyRevit panel UI."""
     parts = [s["number"] + " " + s["title"] for s in CLIENT_SHEET_SET_BLUEPRINT]
-    return "A1 Construction Set (9 sheets): " + " | ".join(parts)
+    return "A1 Construction Set ({0} sheets): ".format(len(CLIENT_SHEET_SET_BLUEPRINT)) + " | ".join(parts)
