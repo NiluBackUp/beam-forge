@@ -22,6 +22,7 @@ from beamforge.transform import PlanTransform
 from beamforge.sketch2bim_pipeline import build_pipeline_summary
 from beamforge.architecture_phase import get_architecture_status_line, get_sheet_set_workflow_summary
 from beamforge.pdf_stack_setup import get_stack_workflow_summary
+from beamforge import engineering_knowledge
 
 try:
     import clr
@@ -337,11 +338,14 @@ def build_wizard(ctx):
     row_st_prog.Children.Add(st_prog); row_st_prog.Children.Add(lbl_st_pct)
     sp_stg.Children.Add(row_st_prog)
 
-    lbl_st_status = _lbl("Ready — click 'Extract Elements (Vision)' to populate walls, openings & per-row Type / Family dropdowns on your locked Grids.", fg=_hex_brush(_HEX_MUTED))
+    lbl_st_status = _lbl(
+        "GLRS/LLRS/FD Concept (Dual Path): S1 Slab → B1 Beams (col-to-col) → C1 Columns (-15% Z ext) → F1 Footings (top-center). "
+        "Click 'Extract Elements (Vision)' to populate rows & linked-Mark dropdowns.",
+        fg=_hex_brush(_HEX_MUTED))
     lbl_st_status.TextWrapping = TextWrapping.Wrap; lbl_st_status.Margin = Thickness(0, 0, 0, 6)
     sp_stg.Children.Add(lbl_st_status)
 
-    _st_col_widths = (84, 48, 68, 56, 62, 86, 120, 200)
+    _st_col_widths = (78, 56, 62, 62, 60, 82, 108, 178, 60)
     st_row_combos = []
 
     st_hdr = Border(); st_hdr.Background = _hex_brush("#EAEAEA")
@@ -350,9 +354,9 @@ def build_wizard(ctx):
     sthg = Grid()
     for _sw in _st_col_widths:
         _scd = ColumnDefinition()
-        _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 120 else GridLength(_sw, GridUnitType.Pixel)
+        _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 108 else GridLength(_sw, GridUnitType.Pixel)
         sthg.ColumnDefinitions.Add(_scd)
-    for _sci, _shl in enumerate(("BF_ID", "Code", "Start / Grid", "End", "Size", "Location Line", "Levels", "Type / Family")):
+    for _sci, _shl in enumerate(("BF_ID", "Mark", "Start / Grid", "End", "Size", "Location Line", "Levels", "Type / Family", "Inspect")):
         _sht = TextBlock(); _sht.Text = _shl; _sht.FontWeight = FontWeights.SemiBold; _sht.FontSize = 10.3
         Grid.SetColumn(_sht, _sci); sthg.Children.Add(_sht)
     st_hdr.Child = sthg; sp_stg.Children.Add(st_hdr)
@@ -364,6 +368,52 @@ def build_wizard(ctx):
     st_br.Child = st_scroll; sp_stg.Children.Add(st_br)
     sp_struct.Children.Add(gb_st)
     page_map["w_structure"] = pg_struct
+
+    # ---------------------------------------------------------------
+    # PAGE 5 — QC (Pure Structural Clash Check: Walls/Cols, Beams/Cols, Beams/Slabs, Footings/Footings)
+    # ---------------------------------------------------------------
+    pg_qc, sp_qc = _new_page()
+    sp_qc.Children.Add(_lbl("Step 5 — Structure QC: Solid Clash Check & Two-Element Isolation.", bold=True, size=13.0))
+    hint_qc = _lbl(
+        "Pure Structural Phase 1 QC (no doors/windows). Checks real 3D solid clashes for "
+        "Walls vs Columns, Beams vs Columns, Beams vs Slabs, and Footings vs Footings. "
+        "Select any 2 elements in Revit and click 'Isolate Selected 2' to inspect visually.",
+        fg=_hex_brush(_HEX_MUTED))
+    hint_qc.TextWrapping = TextWrapping.Wrap; hint_qc.Margin = Thickness(0, 2, 0, 8)
+    sp_qc.Children.Add(hint_qc)
+
+    gb_qc, sp_qcb = _group("5 — Structural Clash QC")
+    row_qc_act = WrapPanel(); row_qc_act.Margin = Thickness(0, 0, 0, 6); sp_qcb.Children.Add(row_qc_act)
+    btn_qc_audit = _big("Run Structure QC", "Scan real 3D solid clashes across Walls vs Columns, Beams vs Columns, Beams vs Slabs, and Foundations vs Foundations.")
+    btn_qc_resolve = _big("Resolve Clashes", "Auto-resolve clashes via JoinGeometry (column cuts wall/beam) & beam soffit drop, then re-run QC.")
+    for _wb_qc in (btn_qc_audit, btn_qc_resolve):
+        row_qc_act.Children.Add(_wb_qc)
+
+    lbl_qc_status = _lbl("Click 'Run Structure QC' to scan clashes, then 'Resolve Clashes' to auto-fix.", fg=_hex_brush(_HEX_MUTED))
+    lbl_qc_status.TextWrapping = TextWrapping.Wrap; lbl_qc_status.Margin = Thickness(0, 0, 0, 6)
+    sp_qcb.Children.Add(lbl_qc_status)
+
+    _qc_cols = (60, 82, 114, 122, 60, 82, 86, 52, 62)
+    qc_hdr = Border(); qc_hdr.Background = _hex_brush("#EAEAEA")
+    qc_hdr.BorderBrush = _hex_brush(_HEX_BORDER); qc_hdr.BorderThickness = Thickness(1, 1, 1, 0)
+    qc_hdr.Padding = Thickness(6, 3, 6, 3)
+    qchg = Grid()
+    for _qw in _qc_cols:
+        _qcd = ColumnDefinition()
+        _qcd.Width = GridLength(1, GridUnitType.Star) if _qw == 122 else GridLength(_qw, GridUnitType.Pixel)
+        qchg.ColumnDefinitions.Add(_qcd)
+    for _qci, _qhl in enumerate(("Elem A", "Cat A", "Clash XYZ (ft)", "Overlap / Status", "Elem B", "Cat B", "QC Status", "View", "OK")):
+        _qht = TextBlock(); _qht.Text = _qhl; _qht.FontWeight = FontWeights.SemiBold; _qht.FontSize = 10.1
+        Grid.SetColumn(_qht, _qci); qchg.Children.Add(_qht)
+    qc_hdr.Child = qchg; sp_qcb.Children.Add(qc_hdr)
+
+    qc_rows_panel = StackPanel(); qc_rows_panel.Background = Brushes.White
+    qc_scroll = ScrollViewer(); qc_scroll.MaxHeight = 290; qc_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    qc_scroll.Content = qc_rows_panel
+    qc_br = Border(); qc_br.BorderBrush = _hex_brush(_HEX_BORDER); qc_br.BorderThickness = Thickness(1, 0, 1, 1)
+    qc_br.Child = qc_scroll; sp_qcb.Children.Add(qc_br)
+    sp_qc.Children.Add(gb_qc)
+    page_map["w_qc"] = pg_qc
 
     # ---------------------------------------------------------------
     # PAGE 4 — OVERLAY (Simple 1-Click Direct PDF Placement in Revit Views)
@@ -1477,23 +1527,51 @@ def build_wizard(ctx):
                     opts["wall"].extend(sorted(set(other)))
                 except Exception:
                     pass
-            lib_dir = str(env.get("REVIT_LIBRARY_DIR") or "").strip()
-            for key, sub in (
-                ("door", "Doors"),
-                ("window", "Windows"),
-                ("col", "Structural Columns"),
-                ("beam", "Structural Framing"),
-                ("footing", "Structural Foundations"),
-            ):
-                opts[key] = ["Auto ({0})".format(sub.split()[-1])]
+            from beamforge import grid_anchored_builder as _gab
+            u_lbl = str(state.get("revitUnitsLabel") or "ft")
+            lib_dir = _gab.resolve_unit_library_dir(
+                env_lib_dir=str(env.get("REVIT_LIBRARY_DIR") or "").strip(),
+                unit_label=u_lbl,
+                libraries_root=str(env.get("REVIT_LIBRARIES_ROOT") or "").strip(),
+            )
+            cat_specs = (
+                ("door", "Doors", "OST_Doors"),
+                ("window", "Windows", "OST_Windows"),
+                ("col", "Structural Columns", "OST_StructuralColumns"),
+                ("beam", "Structural Framing", "OST_StructuralFraming"),
+                ("footing", "Structural Foundations", "OST_StructuralFoundation"),
+            )
+            for key, sub, bic_name in cat_specs:
+                found = []
+                # 1. Include already-loaded FamilySymbols from the active Revit document
+                if ad is not None:
+                    try:
+                        from Autodesk.Revit.DB import BuiltInCategory as _BIC, Element as _El, FamilySymbol as _FS, FilteredElementCollector as _FEC
+                        bic_val = getattr(_BIC, bic_name)
+                        for sym in _FEC(ad).OfCategory(bic_val).OfClass(_FS):
+                            try:
+                                fn = str(_El.Name.__get__(sym.Family) or "").strip()
+                                tn = str(_El.Name.__get__(sym) or "").strip()
+                                if fn and tn:
+                                    found.append("{0} : {1}".format(fn, tn))
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                # 2. Scan unit-matched official Revit Libraries (English\US for metric, English-Imperial\US for imperial)
                 sub_dir = os.path.join(lib_dir, sub) if lib_dir else ""
                 if sub_dir and os.path.isdir(sub_dir):
-                    found = []
                     for root, _, files in os.walk(sub_dir):
                         for fn in files:
                             if fn.lower().endswith(".rfa"):
                                 found.append(fn)
-                    opts[key].extend(sorted(set(found))[:60])
+                uniq = sorted(set(found))
+                if key == "footing":
+                    # Prioritize Footing-Rectangular.rfa right after Auto
+                    rect = [x for x in uniq if "footing-rectangular" in x.lower()]
+                    rest = [x for x in uniq if "footing-rectangular" not in x.lower()]
+                    uniq = rect + rest
+                opts[key] = ["Auto ({0})".format(sub.split()[-1])] + uniq[:80]
         except Exception as ex_dd:
             log("Dropdown options warning: " + str(ex_dd))
         return opts
@@ -1505,13 +1583,43 @@ def build_wizard(ctx):
             st_rows_panel.Children.Clear()
             del st_row_combos[:]
             choices_map = state.setdefault("stRowChoices", {})
+            marks_map = state.setdefault("stRowMarks", {})
+            built_ids_map = state.setdefault("stBuiltIds", {})
             lib_opts = _get_st_library_options()
+            _st_sync_guard = [False]
+            _st_row_registry = []
+
+            def _inspect_element(bf_id_key):
+                eid_val = built_ids_map.get(bf_id_key)
+                if not eid_val:
+                    lbl_st_status.Text = "'{0}' is not built in Revit yet. Click 'Build Structure in Revit' first.".format(bf_id_key)
+                    return
+                def _job_insp(uiapp):
+                    try:
+                        if uiapp is None or uiapp.ActiveUIDocument is None:
+                            return
+                        from Autodesk.Revit.DB import ElementId as _Eid
+                        from System.Collections.Generic import List as _NetList
+                        uidoc = uiapp.ActiveUIDocument
+                        eid = _Eid(int(eid_val))
+                        id_list = _NetList[_Eid]()
+                        id_list.Add(eid)
+                        uidoc.Selection.SetElementIds(id_list)
+                        uidoc.ShowElements(eid)
+                        _ui_invoke(lambda: setattr(lbl_st_status, "Text", "Zoomed to & selected {0} (Element ID {1}).".format(bf_id_key, eid_val)))
+                    except Exception as ex_ins:
+                        _ui_invoke(lambda: setattr(lbl_st_status, "Text", "Inspect failed: " + plain_error(ex_ins)))
+                runner = ctx.get("run_in_revit")
+                if runner is not None and not headless:
+                    runner(_job_insp)
+                else:
+                    _job_insp(None)
 
             combined = []
             for f in footings:
                 combined.append((
-                    (f["bf_id"], f["code"], f["grid"], "-",
-                     "{0:g}x{1:g}x{2:g}\"".format(f["width_in"], f["depth_in"], f["thickness_in"]), "Top of Ftg",
+                    (f["bf_id"], f["code"], f["grid"], "Col Bot (-15%)",
+                     "{0:g}x{1:g}x{2:g}\"".format(f["width_in"], f["depth_in"], f["thickness_in"]), "Top-Center @ Col End",
                      f["level"]),
                     f["bf_id"], "footing",
                 ))
@@ -1543,7 +1651,8 @@ def build_wizard(ctx):
                      sl["level"]),
                     sl["bf_id"], "slab",
                 ))
-            for o in ops:
+            # Structure Phase 1 ONLY: exclude Doors & Windows from the Structure tab!
+            for o in []:
                 is_door = str(o.get("code") or "").upper().startswith("D")
                 combined.append((
                     (o["bf_id"], o["code"], o["host_wall_bf_id"], "+{0:.1f}'".format(o["offset_ft"]),
@@ -1564,10 +1673,24 @@ def build_wizard(ctx):
                 rg = Grid()
                 for _sw in _st_col_widths:
                     _scd = ColumnDefinition()
-                    _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 120 else GridLength(_sw, GridUnitType.Pixel)
+                    _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 108 else GridLength(_sw, GridUnitType.Pixel)
                     rg.ColumnDefinitions.Add(_scd)
+                # Keep editable Mark synced strictly per (kind, bf_id) so a Footing mark (F1) can NEVER collide with a Column mark (C1)!
+                mark_key = "{0}:{1}".format(kind, bf_id)
+                cur_mark = str(marks_map.get(mark_key) or vals[1] or "").strip().upper()
+                marks_map[mark_key] = cur_mark
                 for ci, v in enumerate(vals):
-                    tb = TextBlock(); tb.Text = str(v); tb.FontSize = 10.1
+                    if ci == 1:
+                        tb_m = TextBox(); tb_m.Text = cur_mark; tb_m.Height = 22; tb_m.FontSize = 10.0
+                        tb_m.FontWeight = FontWeights.SemiBold; tb_m.VerticalAlignment = VerticalAlignment.Center
+                        tb_m.Margin = Thickness(1, 0, 2, 0)
+                        tb_m.ToolTip = "Editable Mark (e.g. F1/F2 for Footings, C1/C2 for Columns, W1/W2 for Walls, B1/B2 for Beams)."
+                        def _on_mark_chg(s, a, _mkey=mark_key, _tbm=tb_m):
+                            marks_map[_mkey] = str(_tbm.Text or "").strip().upper()
+                        tb_m.TextChanged += _on_mark_chg
+                        Grid.SetColumn(tb_m, 1); rg.Children.Add(tb_m)
+                        continue
+                    tb = TextBlock(); tb.Text = str(v); tb.FontSize = 10.0
                     tb.VerticalAlignment = VerticalAlignment.Center
                     tb.Foreground = _hex_brush(_HEX_GREEN if v in ("CoreExterior", "W1") else _HEX_TEXT)
                     if v in ("CoreExterior", "CoreInterior", "W1", "W2", "C1"):
@@ -1577,7 +1700,7 @@ def build_wizard(ctx):
 
                 if kind in lib_opts:
                     opts = lib_opts[kind]
-                    cb = ComboBox(); cb.Height = 22; cb.FontSize = 10.0
+                    cb = ComboBox(); cb.Height = 22; cb.FontSize = 9.9
                     cb.Margin = Thickness(2, 0, 2, 0); cb.VerticalAlignment = VerticalAlignment.Center
                     saved = str(choices_map.get(bf_id) or "")
                     sel_i = 0
@@ -1588,9 +1711,34 @@ def build_wizard(ctx):
                     cb.SelectedIndex = sel_i
                     if not saved and opts:
                         choices_map[bf_id] = opts[0]
-                    def _on_pick(s, a, _bid=bf_id, _cb=cb):
-                        if _cb.SelectedItem is not None:
-                            choices_map[_bid] = str(_cb.SelectedItem)
+                    _st_row_registry.append((mark_key, bf_id, kind, cb))
+                    def _on_pick(s, a, _mkey=mark_key, _bid=bf_id, _cb=cb, _kind=kind):
+                        if _st_sync_guard[0] or _cb.SelectedItem is None:
+                            return
+                        new_val = str(_cb.SelectedItem)
+                        choices_map[_bid] = new_val
+                        my_mark = str(marks_map.get(_mkey) or "").strip().upper()
+                        if not my_mark:
+                            return
+                        # Bulk Mark sync: propagate Type / Family ONLY to rows sharing the exact same category & Mark!
+                        _st_sync_guard[0] = True
+                        try:
+                            synced_cnt = 0
+                            for o_mkey, o_bid, o_kind, o_cb in _st_row_registry:
+                                if o_mkey == _mkey or o_kind != _kind:
+                                    continue
+                                if str(marks_map.get(o_mkey) or "").strip().upper() == my_mark:
+                                    choices_map[o_bid] = new_val
+                                    for _oi in range(o_cb.Items.Count):
+                                        if str(o_cb.Items[_oi]) == new_val:
+                                            o_cb.SelectedIndex = _oi
+                                            synced_cnt += 1
+                                            break
+                            if synced_cnt > 0:
+                                lbl_st_status.Text = "Synced '{0}' to all {1} {2} row(s) with Mark '{3}'.".format(
+                                    new_val, synced_cnt + 1, _kind, my_mark)
+                        finally:
+                            _st_sync_guard[0] = False
                     cb.SelectionChanged += _on_pick
                     Grid.SetColumn(cb, 7); rg.Children.Add(cb)
                     st_row_combos.append(cb)
@@ -1598,6 +1746,13 @@ def build_wizard(ctx):
                     tb_na = TextBlock(); tb_na.Text = "-"; tb_na.FontSize = 10.1
                     tb_na.Foreground = _hex_brush(_HEX_MUTED); tb_na.VerticalAlignment = VerticalAlignment.Center
                     Grid.SetColumn(tb_na, 7); rg.Children.Add(tb_na)
+
+                btn_ins = Button(); btn_ins.Content = "Inspect"; btn_ins.Height = 22; btn_ins.FontSize = 9.5
+                btn_ins.Margin = Thickness(2, 0, 1, 0); btn_ins.VerticalAlignment = VerticalAlignment.Center
+                btn_ins.IsEnabled = bool(built_ids_map.get(bf_id))
+                btn_ins.ToolTip = "Select & zoom directly to this element in Revit" if btn_ins.IsEnabled else "Build structure in Revit first"
+                btn_ins.Click += lambda s, a, _bid=bf_id: _inspect_element(_bid)
+                Grid.SetColumn(btn_ins, 8); rg.Children.Add(btn_ins)
 
                 br.Child = rg; st_rows_panel.Children.Add(br)
         except Exception as ex_st:
@@ -1620,7 +1775,8 @@ def build_wizard(ctx):
             lbl_st_status.Text = "Missing GEMINI_API_KEY or GEMINI_MODEL in .env."
             return
 
-        # Build sorted story levels preferring ACTUAL Revit Level names so Build never hits 'Missing base level'
+        # Deduplicate & match floor plans to ACTUAL Revit Levels BY NAME/ROLE (NEVER blind array index!)
+        # Filters out zoomed stair/section/callout detail crops that previously shifted upper floors into MUMTY!
         story_lvs = [d for d in csv_lv if d.get("createPlan", True)]
         if not story_lvs:
             story_lvs = list(csv_lv)
@@ -1637,21 +1793,59 @@ def build_wizard(ctx):
                 revit_lvs.sort(key=lambda d: d["elevationFt"])
             except Exception:
                 revit_lvs = []
-        if revit_lvs:
-            # Map each Vision story level to the nearest/matching actual Revit Level name
-            mapped_lvs = []
-            rv_by_low = dict((d["name"].lower(), d) for d in revit_lvs)
-            for sl in story_lvs:
-                sl_nm = str(sl.get("name") or "").strip()
-                sl_low = sl_nm.lower()
-                if sl_low in rv_by_low:
-                    mapped_lvs.append(rv_by_low[sl_low])
-                else:
-                    # Match by closest elevation if available, else keep first unused
-                    sl_el = float(sl.get("elevationFt", 0.0))
-                    nearest = min(revit_lvs, key=lambda d: abs(d["elevationFt"] - sl_el))
-                    mapped_lvs.append(nearest)
-            story_lvs = mapped_lvs if mapped_lvs else revit_lvs
+        all_target_lvs = revit_lvs if revit_lvs else story_lvs
+
+        def _match_row_to_level_idx(r):
+            txt = (str(r.get("suggestedFloorName") or "") + " " + str(r.get("role") or "")).lower()
+            role = str(r.get("role") or "").lower()
+            if not all_target_lvs:
+                return 0
+            # Explicit keyword -> Revit Level matching
+            if "mumty" in txt:
+                for i, l in enumerate(all_target_lvs):
+                    if "mumty" in l["name"].lower():
+                        return i
+            if "terrace" in txt or "roof" in txt:
+                for i, l in enumerate(all_target_lvs):
+                    if "terrace" in l["name"].lower() or "roof" in l["name"].lower():
+                        return i
+            if "2nd" in txt or "second" in txt or role == "second_floor_plan":
+                for i, l in enumerate(all_target_lvs):
+                    if "2nd" in l["name"].lower() or "second" in l["name"].lower():
+                        return i
+            if "1st" in txt or "first" in txt or role == "first_floor_plan":
+                for i, l in enumerate(all_target_lvs):
+                    if "1st" in l["name"].lower() or "first" in l["name"].lower():
+                        return i
+            if "ground" in txt or "f.f.l" in txt or "ffl" in txt or "plinth" in txt or role == "ground_plan":
+                # Prefer F.F.L (finished floor level, e.g. 1500 mm) FIRST so Ground Floor Plan sits F.F.L -> 1st Floor!
+                for i, l in enumerate(all_target_lvs):
+                    if "f.f.l" in l["name"].lower() or "ffl" in l["name"].lower():
+                        return i
+                for i, l in enumerate(all_target_lvs):
+                    if "ground" in l["name"].lower():
+                        return i
+            if "basement" in txt or role == "basement_plan":
+                return 0
+            return 0
+
+        # Filter out zoomed detail/staircase/callout crops and keep 1 best (largest) PNG per target Level
+        best_by_lv = {}
+        for r in fp_rows:
+            nm_low = (str(r.get("suggestedFloorName") or "") + " " + str(r.get("fileName") or "")).lower()
+            if any(tok in nm_low for tok in ("staircase", "step detail", "callout", "pipe detail", "section-")):
+                continue
+            img_c = str(r.get("fullImagePath") or r.get("imagePath") or r.get("renderedPath") or r.get("thumbnailPath") or "")
+            fsize = os.path.getsize(img_c) if (img_c and os.path.isfile(img_c)) else 0
+            li = _match_row_to_level_idx(r)
+            if li not in best_by_lv or fsize > best_by_lv[li][0]:
+                best_by_lv[li] = (fsize, r)
+        matched_pairs = [(li, best_by_lv[li][1]) for li in sorted(best_by_lv.keys())]
+        if not matched_pairs:
+            matched_pairs = [(min(i, max(len(all_target_lvs) - 1, 0)), r) for i, r in enumerate(fp_rows)]
+        fp_rows = [r for _, r in matched_pairs]
+        fp_lv_indices = [li for li, _ in matched_pairs]
+        story_lvs = all_target_lvs
 
         lbl_st_status.Text = "Extracting concrete W1/W2 walls & openings across ALL {0} floor plan(s) ({1})...".format(
             len(fp_rows), model)
@@ -1772,21 +1966,25 @@ def build_wizard(ctx):
                     img_p = str(fp_row.get("fullImagePath") or fp_row.get("imagePath") or fp_row.get("renderedPath") or fp_row.get("thumbnailPath") or "")
                     if not img_p or not os.path.isfile(img_p):
                         continue
-                    base_nm = story_lvs[fi]["name"] if fi < len(story_lvs) else (story_lvs[0]["name"] if story_lvs else "EAST GRADE HT.")
-                    base_elev_ft = float(story_lvs[fi].get("elevationFt", 0.0)) if fi < len(story_lvs) else 0.0
-                    top_nm = story_lvs[fi + 1]["name"] if (fi + 1) < len(story_lvs) else base_nm
-                    prefix = "L{0}".format(fi + 1)
+                    lv_idx = fp_lv_indices[fi] if fi < len(fp_lv_indices) else min(fi, max(len(story_lvs) - 1, 0))
+                    base_nm = story_lvs[lv_idx]["name"] if story_lvs else "GROUND LVL"
+                    base_elev_ft = float(story_lvs[lv_idx].get("elevationFt", 0.0)) if story_lvs else 0.0
+                    top_nm = story_lvs[lv_idx + 1]["name"] if (lv_idx + 1) < len(story_lvs) else base_nm
+                    prefix = "L{0}".format(lv_idx + 1)
 
                     with open(img_p, "rb") as f:
                         b64 = _b64.b64encode(f.read()).decode("ascii")
+                    guide_ctx = engineering_knowledge.build_structure_prompt_context()
                     prompt = (
-                        "Analyze this floor plan ({0}) using AIA/NCS architectural & structural drawing symbols and extract:\n"
-                        "1. ALL structural concrete exterior walls (code='W1', 8-12 in) & interior partitions (code='W2', 5-8 in).\n"
-                        "2. ALL structural columns/piers (code='C1', solid/hatched squares on grid intersections; keep uniform square size matching ext wall thickness, e.g. 10x10 or 12x12 in).\n"
-                        "3. Structural framing beams (code='B1', connecting supporting columns along grid lines with no abrupt stub ends, width matching column width, depth 12-18 in).\n"
-                        "4. Floor slab perimeter (slab.min_grid, slab.max_grid, thickness_in=5-8 in).\n"
-                        "5. ALL doors (code='D1'/'D2', arc swing symbol, sill_in=0, height_in=84) and windows (code='WIN1'/'WIN2', parallel glazing lines, sill_in=36-48).\n"
-                        "STRICT GRID RULE: Use ONLY exact X-grids [{1}] and Y-grids [{2}]. Every grid label MUST combine one X label from [{1}] and one Y label from [{2}] (e.g. '3C', '3F'). "
+                        guide_ctx + "\n\n"
+                        "Analyze this floor plan ({0}) using AIA/NCS architectural & structural drawing symbols (Structure Phase 1 ONLY — NO doors or windows) and extract:\n"
+                        "1. ALL structural concrete exterior walls (code='W1', 8-12 in, S-WALL / CoreExterior) strictly on perimeter grid lines.\n"
+                        "2. ALL interior partition walls (code='W2', 5-8 in, A-WALL / CoreInterior) dividing EVERY room, bedroom, bathroom, kitchen, lobby, corridor, and staircase core — DO NOT skip interior partitions!\n"
+                        "3. ALL structural columns/piers (code='C1', S-COLS, solid/hatched squares on grid intersections; uniform square size matching ext wall thickness).\n"
+                        "4. Structural framing beams (code='B1', S-BEAM, connecting supporting columns along grid lines with no abrupt stub ends, width matching column width, depth 12-18 in).\n"
+                        "5. Floor slab perimeter (S-SLAB, slab.min_grid, slab.max_grid, thickness_in=5-8 in). Frame staircase/lift openings on all 4 sides with beams.\n"
+                        "6. Do NOT invent missing concrete grade, steel grade, rebar, stirrups, cover, or anchorage (emit RFI note in evidence instead).\n"
+                        "STRICT GRID RULE: Use ONLY exact X-grids [{1}] and Y-grids [{2}]. Every grid label MUST combine one X label from [{1}] and one Y label from [{2}] (e.g. '3C', '3AB'). "
                         "If anything extends past the outermost grid, stop at the outermost valid grid — NEVER invent new grid labels. "
                         "Prefix every bf_id with '{3}-'. Return strict JSON matching the schema."
                     ).format(str(fp_row.get("suggestedFloorName") or fp_row.get("fileName") or prefix), x_names, y_names, prefix)
@@ -1807,6 +2005,8 @@ def build_wizard(ctx):
                             wid = prefix + "-" + wid
                         sg = str(w.get("start_grid") or "").strip()
                         eg = str(w.get("end_grid") or "").strip()
+                        if sg.upper() == eg.upper():
+                            continue
                         if not _grid_pt_ok(sg) or not _grid_pt_ok(eg):
                             skipped_bad_grids.append("{0} ({1}->{2})".format(wid, sg, eg))
                             skipped_wall_ids.add(wid)
@@ -1834,9 +2034,14 @@ def build_wizard(ctx):
                             "base_level": base_nm, "top_level": top_nm,
                         })
                         # Hard structural guideline: 1:1 F1 footing ONLY on lowest/ground level (never upper floors!)
+                        # Guarantee footing bf_id is strictly distinct from column bf_id (handles '-C-', '-C1-', '-C2-', etc.)
                         if base_elev_ft <= 0.1 or fi == 0:
+                            import re as _re_fid
+                            fid_val = _re_fid.sub(r"-C\d*-", "-F1-", cid)
+                            if fid_val == cid:
+                                fid_val = "{0}-F1-{1}".format(prefix, gl)
                             all_footings.append({
-                                "bf_id": cid.replace("-C1-", "-F1-"), "code": "F1", "grid": gl,
+                                "bf_id": fid_val, "code": "F1", "grid": gl,
                                 "width_in": 60.0, "depth_in": 60.0, "thickness_in": 18.0,
                                 "level": base_nm,
                             })
@@ -1885,14 +2090,20 @@ def build_wizard(ctx):
                             "sill_in": float(op.get("sill_in") or 0.0),
                         })
 
+                # Pure Structure Phase 1: keep openings empty (Doors & Windows handled in Architecture Phase later!)
+                all_ops = []
+                # Clear stale marks/choices from any previous extraction so marks always match fresh elements 1:1
+                state["stRowMarks"] = {}
+                state["stRowChoices"] = {}
+                state["stBuiltIds"] = {}
                 state["elementsCsv"] = elements_csv_bus.pack_elements_csv(
                     all_walls, all_cols, all_ops, beams=all_beams, slabs=all_slabs, footings=all_footings)
                 def _done():
                     _refresh_structure_table()
                     msg = (
                         "Extracted {0} F1 footing(s), {1} C1 column(s), {2} W1/W2 wall(s), "
-                        "{3} B1 beam(s), {4} S1 slab(s) & {5} opening(s) across {6} floor plan(s)!"
-                    ).format(len(all_footings), len(all_cols), len(all_walls), len(all_beams), len(all_slabs), len(all_ops), len(fp_rows))
+                        "{3} B1 beam(s), {4} S1 slab(s) across {5} floor plan(s)! (Structure Phase 1 — no doors/windows)"
+                    ).format(len(all_footings), len(all_cols), len(all_walls), len(all_beams), len(all_slabs), len(fp_rows))
                     if skipped_bad_grids:
                         msg += " (Skipped {0} out-of-grid item(s): {1})".format(
                             len(skipped_bad_grids), ", ".join(skipped_bad_grids[:5]))
@@ -1915,7 +2126,12 @@ def build_wizard(ctx):
             lbl_st_status.Text = "No structural elements in CSV bus yet. Click 'Extract Elements (Vision)' first."
             return
         do_tag = bool(chk_st_tags.IsChecked)
-        lib_dir = env.get("REVIT_LIBRARY_DIR") or ""
+        u_lbl = str(state.get("revitUnitsLabel") or "ft")
+        lib_dir = grid_anchored_builder.resolve_unit_library_dir(
+            env_lib_dir=str(env.get("REVIT_LIBRARY_DIR") or "").strip(),
+            unit_label=u_lbl,
+            libraries_root=str(env.get("REVIT_LIBRARIES_ROOT") or "").strip(),
+        )
         choices_map = state.get("stRowChoices") or {}
         ftgs_to_build = [dict(f, family_choice=str(choices_map.get(f["bf_id"]) or "Auto (Foundations)")) for f in footings]
         cols_to_build = [dict(c, family_choice=str(choices_map.get(c["bf_id"]) or "Auto (Columns)")) for c in cols]
@@ -1939,15 +2155,23 @@ def build_wizard(ctx):
                 tx.Start()
                 all_errs = []
                 try:
-                    _set_st_busy(True, 30, "Placing F1 footings & C1 columns...")
-                    f_res = grid_anchored_builder.build_footings_on_grids(ad, ftgs_to_build, csv_xg, csv_yg, library_dir=lib_dir)
-                    c_res = grid_anchored_builder.build_columns_on_grids(ad, cols_to_build, csv_xg, csv_yg, library_dir=lib_dir)
-                    _set_st_busy(True, 55, "Placing W1/W2 walls & cutouts...")
+                    # Permanent rule: build C1 columns FIRST (extended -15% underground) so F1 rectangular footings
+                    # snap flush top-center at each ground column's exact bottom center Z!
+                    _set_st_busy(True, 30, "Placing C1 columns (-15% ext) & F1 footings...")
+                    c_res = grid_anchored_builder.build_columns_on_grids(
+                        ad, cols_to_build, csv_xg, csv_yg, library_dir=lib_dir,
+                        extend_below_pct=0.15, slab_thk_ft=0.5, beam_depth_ft=1.0)
+                    f_res = grid_anchored_builder.build_footings_on_grids(
+                        ad, ftgs_to_build, csv_xg, csv_yg, library_dir=lib_dir,
+                        col_bottom_z_map=c_res.get("col_bottom_z_map"), extend_below_pct=0.15)
+                    _set_st_busy(True, 55, "Placing W1/W2 walls (column-face to column-face)...")
+                    # Pure Structure Phase 1: pass opening_specs=None (no doors/windows inside Structure!)
                     w_res = grid_anchored_builder.build_walls_on_grids(
                         ad, walls_to_build, csv_xg, csv_yg, beam_depth_ft=1.0,
-                        opening_specs=ops_to_build, library_dir=lib_dir)
-                    _set_st_busy(True, 75, "Placing B1 beams & S1 slabs...")
-                    b_res = grid_anchored_builder.build_beams_on_grids(ad, beams_to_build, csv_xg, csv_yg, library_dir=lib_dir)
+                        opening_specs=None, library_dir=lib_dir, slab_thk_ft=0.5)
+                    _set_st_busy(True, 75, "Placing B1 beams (under slab) & S1 slabs...")
+                    b_res = grid_anchored_builder.build_beams_on_grids(
+                        ad, beams_to_build, csv_xg, csv_yg, library_dir=lib_dir, col_half_w_ft=0.5, slab_thk_ft=0.5)
                     s_res = grid_anchored_builder.build_slabs_on_levels(ad, slabs, csv_xg, csv_yg)
                     for rr in (f_res, c_res, w_res, b_res, s_res):
                         all_errs.extend(rr.get("errors") or [])
@@ -1969,6 +2193,15 @@ def build_wizard(ctx):
                     if tx.HasStarted() and not tx.HasEnded():
                         tx.RollBack()
                     raise
+                # Record built ElementIds per bf_id so the 'Inspect' button selects & zooms straight to any element!
+                built_ids = state.setdefault("stBuiltIds", {})
+                for rr in (f_res, c_res, w_res, b_res, s_res):
+                    for item in (rr.get("created") or []):
+                        if item.get("bf_id") and item.get("element_id"):
+                            built_ids[str(item["bf_id"])] = int(item["element_id"])
+                for item in (w_res.get("openings_created") or []):
+                    if item.get("bf_id") and item.get("element_id"):
+                        built_ids[str(item["bf_id"])] = int(item["element_id"])
                 msg = (
                     "Built {0} F1 footing(s), {1} C1 column(s), {2} wall(s), {3} cutout(s), "
                     "{4} B1 beam(s), {5} S1 slab(s), tagged {6}."
@@ -1978,6 +2211,7 @@ def build_wizard(ctx):
                     len(b_res.get("created") or []), len(s_res.get("created") or []), tagged,
                 )
                 _ui_invoke(lambda: (
+                    _refresh_structure_table(),
                     setattr(lbl_st_status, "Text", msg),
                     log("BUILD STRUCTURE OK: " + msg),
                     log("Warnings: " + "; ".join(all_errs[:8])) if all_errs else None,
@@ -2223,6 +2457,182 @@ def build_wizard(ctx):
         _approve_once()
         if state.get("approved"):
             switch_page("w_validate")
+    def _render_qc_clash_rows(rows_cl, title_prefix):
+        qc_rows_panel.Children.Clear()
+        state["qcClashRows"] = list(rows_cl or [])
+        solved_map = state.setdefault("qcSolvedMap", {})
+        if not rows_cl:
+            msg = "{0}: 0 structural clashes! All checked elements are CLEAN.".format(title_prefix)
+            lbl_qc_status.Text = msg; log("STRUCTURE QC OK: " + msg)
+            return
+
+        def _view_pair(ida, idb):
+            def _job_vp(uiapp):
+                try:
+                    if uiapp is None or uiapp.ActiveUIDocument is None:
+                        return
+                    from Autodesk.Revit.DB import Transaction as _Tx
+                    from beamforge import clash_checker
+                    uidoc = uiapp.ActiveUIDocument
+                    ad = uidoc.Document
+                    tx = _Tx(ad, "Beamforge QC: Highlight Clash Pair (Blue/Red)")
+                    tx.Start()
+                    try:
+                        clash_checker.highlight_clash_pair(ad, uidoc, ida, idb)
+                        tx.Commit()
+                    except Exception:
+                        if tx.HasStarted() and not tx.HasEnded():
+                            tx.RollBack()
+                        raise
+                    _ui_invoke(lambda: setattr(lbl_qc_status, "Text",
+                        "Highlighted Elem A [{0}] = BLUE  |  Elem B [{1}] = RED. Inspect in Revit, then click 'Mark OK' when resolved.".format(ida, idb)))
+                except Exception as ex_vp:
+                    _ui_invoke(lambda: setattr(lbl_qc_status, "Text", "Highlight error: " + plain_error(ex_vp)))
+            runner = ctx.get("run_in_revit")
+            if runner is not None and not headless:
+                runner(_job_vp)
+            else:
+                _job_vp(None)
+
+        def _mark_user_solved(pk, ida, idb):
+            solved_map[pk] = "USER"
+            def _job_clr(uiapp):
+                try:
+                    if uiapp is not None and uiapp.ActiveUIDocument is not None:
+                        from Autodesk.Revit.DB import Transaction as _Tx
+                        from beamforge import clash_checker
+                        ad = uiapp.ActiveUIDocument.Document
+                        tx = _Tx(ad, "Beamforge QC: Clear Resolved Override")
+                        tx.Start()
+                        try:
+                            clash_checker.clear_clash_pair_override(ad, uiapp.ActiveUIDocument.ActiveView, ida, idb)
+                            tx.Commit()
+                        except Exception:
+                            if tx.HasStarted() and not tx.HasEnded():
+                                tx.RollBack()
+                except Exception:
+                    pass
+                _ui_invoke(lambda: _render_qc_clash_rows(state.get("qcClashRows") or [], title_prefix))
+            runner = ctx.get("run_in_revit")
+            if runner is not None and not headless:
+                runner(_job_clr)
+            else:
+                _job_clr(None)
+
+        n_clash = 0; n_auto = 0; n_user = 0
+        for i, cl in enumerate(rows_cl):
+            pk = tuple(sorted((int(cl["id_a"]), int(cl["id_b"]))))
+            st_tag = solved_map.get(pk) or cl.get("qc_state") or "CLASH"
+            if st_tag == "AUTO":
+                n_auto += 1; st_txt = "SOLVED"; st_hex = "#1B7A3A"       # GREEN
+            elif st_tag == "USER":
+                n_user += 1; st_txt = "USER OK"; st_hex = "#B8860B"      # YELLOW
+            else:
+                n_clash += 1; st_txt = "CLASH"; st_hex = "#C62828"       # RED
+
+            br = Border()
+            br.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
+            br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
+            br.Padding = Thickness(6, 2, 6, 2)
+            rg = Grid()
+            for _qw in _qc_cols:
+                _qcd = ColumnDefinition()
+                _qcd.Width = GridLength(1, GridUnitType.Star) if _qw == 122 else GridLength(_qw, GridUnitType.Pixel)
+                rg.ColumnDefinitions.Add(_qcd)
+            vals = (
+                str(cl["id_a"]), cl["cat_a"],
+                "({0:.1f},{1:.1f},{2:.1f})".format(*cl["xyz_ft"]),
+                "{0} ({1:.1f} mm)".format(cl["status"], cl["metric_mm"]),
+                str(cl["id_b"]), cl["cat_b"], st_txt,
+            )
+            for ci, v in enumerate(vals):
+                tb = TextBlock(); tb.Text = v; tb.FontSize = 9.9; tb.TextWrapping = TextWrapping.Wrap
+                tb.VerticalAlignment = VerticalAlignment.Center
+                if ci == 6:
+                    tb.FontWeight = FontWeights.Bold; tb.Foreground = _hex_brush(st_hex)
+                else:
+                    tb.Foreground = _hex_brush(_HEX_TEXT)
+                Grid.SetColumn(tb, ci); rg.Children.Add(tb)
+
+            b_view = Button(); b_view.Content = "View"; b_view.Height = 22; b_view.FontSize = 9.4
+            b_view.Margin = Thickness(2, 0, 1, 0); b_view.ToolTip = "Zoom & highlight Elem A (BLUE) vs Elem B (RED)"
+            b_view.Click += lambda s, a, _ia=cl["id_a"], _ib=cl["id_b"]: _view_pair(_ia, _ib)
+            Grid.SetColumn(b_view, 7); rg.Children.Add(b_view)
+
+            b_ok = Button(); b_ok.Content = "Mark OK"; b_ok.Height = 22; b_ok.FontSize = 9.2
+            b_ok.Margin = Thickness(1, 0, 1, 0); b_ok.IsEnabled = (st_tag == "CLASH")
+            b_ok.ToolTip = "Confirm manually resolved (marks YELLOW USER OK)"
+            b_ok.Click += lambda s, a, _pk=pk, _ia=cl["id_a"], _ib=cl["id_b"]: _mark_user_solved(_pk, _ia, _ib)
+            Grid.SetColumn(b_ok, 8); rg.Children.Add(b_ok)
+
+            br.Child = rg; qc_rows_panel.Children.Add(br)
+
+        msg = "{0}: {1} CLASH (Red)  |  {2} SOLVED (Green)  |  {3} USER OK (Yellow).".format(
+            title_prefix, n_clash, n_auto, n_user)
+        lbl_qc_status.Text = msg; log("STRUCTURE QC: " + msg)
+
+    def _audit_qc_doors_windows():
+        ad = ctx.get("doc")
+        if ad is None:
+            lbl_qc_status.Text = "Open a Revit 2024 project first."
+            return
+        try:
+            from beamforge import clash_checker
+            rows_cl = []
+            # Dedicated quota per structural category pair so NO pair ever starves another!
+            for set_a, set_b in (
+                (["Walls"], ["Columns"]),
+                (["Beams"], ["Columns"]),
+                (["Beams"], ["Floors"]),
+                (["Foundations"], ["Foundations"]),
+            ):
+                rows_cl.extend(clash_checker.run_category_pair_clash_check(
+                    ad, set_a, set_b, tol_ft=0.0, max_results=40))
+            _render_qc_clash_rows(rows_cl, "Structure QC")
+        except Exception as ex_qc:
+            em = plain_error(ex_qc); lbl_qc_status.Text = "Structure QC error: " + em; log("STRUCTURE QC ERR: " + em)
+
+    def _qc_resolve_clashes():
+        rows_cl = list(state.get("qcClashRows") or [])
+        if not rows_cl:
+            lbl_qc_status.Text = "No clashes loaded yet. Click 'Run Structure QC' first."
+            return
+        def _job_res(uiapp):
+            try:
+                ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else ctx.get("doc")
+                if ad is None:
+                    return
+                from Autodesk.Revit.DB import Transaction as _Tx
+                from beamforge import clash_checker
+                tx = _Tx(ad, "Beamforge QC: Auto-Resolve Structural Clashes")
+                tx.Start()
+                try:
+                    res = clash_checker.auto_resolve_structural_clashes(ad, rows_cl)
+                    tx.Commit()
+                except Exception:
+                    if tx.HasStarted() and not tx.HasEnded():
+                        tx.RollBack()
+                    raise
+                solved_map = state.setdefault("qcSolvedMap", {})
+                for pk in res.get("resolved_pairs") or []:
+                    solved_map[pk] = "AUTO"
+                _ui_invoke(lambda: (
+                    _render_qc_clash_rows(rows_cl, "Structure QC (After Auto-Resolve)"),
+                    log("AUTO-RESOLVE: resolved {0} clash pair(s) via JoinGeometry / beam soffit drop.".format(res.get("resolved_count", 0))),
+                ))
+            except Exception as ex_rr:
+                em = plain_error(ex_rr)
+                _ui_invoke(lambda: (setattr(lbl_qc_status, "Text", "Resolve error: " + em), log("RESOLVE ERR: " + em)))
+        runner = ctx.get("run_in_revit")
+        if runner is not None and not headless:
+            lbl_qc_status.Text = "Auto-resolving clashes (JoinGeometry & beam soffit offsets)..."
+            runner(_job_res)
+        else:
+            _job_res(None)
+
+    btn_qc_audit.Click += lambda s, a: _audit_qc_doors_windows()
+    btn_qc_resolve.Click += lambda s, a: _qc_resolve_clashes()
+
     btn_o_approve.Click += _on_approve_click
     btn_o_back.Click += lambda s, a: (_analyze_grids_levels(), switch_page("w_grids"))
     btn_v_run.Click += lambda s, a: _run_constructability()
@@ -2248,6 +2658,7 @@ def build_wizard(ctx):
         "save_draft": _save_draft,
         "refresh_assign": _refresh_assign,
         "refresh_structure": _refresh_structure_table,
+        "audit_qc": _audit_qc_doors_windows,
         "refresh_overlay_map": _refresh_overlay_map,
         "sync_revit_ctx": _sync_revit_ctx,
         "analyze_grids": _analyze_grids_levels,

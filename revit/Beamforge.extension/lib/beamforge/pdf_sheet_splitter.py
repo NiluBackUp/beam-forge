@@ -16,6 +16,7 @@ import json
 import os
 
 from beamforge import pdf_datum_extractor
+from beamforge import engineering_knowledge
 
 _ALLOWED_ROLES = (
     "basement_plan",
@@ -173,11 +174,12 @@ def detect_views_on_sheet(img_path, env, timeout_sec=45):
 
     with open(img_path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode("ascii")
+    guide_ctx = engineering_knowledge.build_sheet_split_prompt_context()
     payload = {
         "contents": [{
             "role": "user",
             "parts": [
-                {"text": _MULTI_VIEW_PROMPT},
+                {"text": guide_ctx + "\n\n" + _MULTI_VIEW_PROMPT},
                 {"inlineData": {"mimeType": pdf_datum_extractor._guess_mime(img_path), "data": b64}},
             ],
         }],

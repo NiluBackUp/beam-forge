@@ -15,6 +15,7 @@ except ImportError:
     import urllib.request as urllib2
 
 from beamforge import pdf_input_study
+from beamforge import engineering_knowledge
 
 
 _RESPONSE_SCHEMA = {
@@ -206,7 +207,8 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
     if not selected_imgs:
         return None
 
-    parts = [{"text": _PROMPT}]
+    guide_ctx = engineering_knowledge.build_datum_prompt_context()
+    parts = [{"text": guide_ctx + "\n\n" + _PROMPT}]
     for img_path in selected_imgs:
         with open(img_path, "rb") as f:
             b64 = base64.b64encode(f.read()).decode("ascii")
@@ -393,7 +395,9 @@ def detect_sheet_grid_alignment(img_path, image_w_px, image_h_px, x_grids, y_gri
         try:
             with open(img_path, "rb") as f:
                 b64 = base64.b64encode(f.read()).decode("ascii")
+            guide_ctx = engineering_knowledge.build_datum_prompt_context()
             prompt = (
+                guide_ctx + "\n\n"
                 "Locate the exact centerlines of the 4 outermost structural GRID lines on this floor plan sheet "
                 "(do NOT include the outer sheet border or title block).\n"
                 "Return normalized coordinates from 0 to 1000 (0=left/top edge of image, 1000=right/bottom edge of image):\n"
