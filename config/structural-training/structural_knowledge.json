@@ -1,0 +1,33 @@
+{
+  "version": "0.2",
+  "source": "Beamforge structural training pack + Dr. G. Kumaran structural modeling concepts + industry standards",
+  "standards": ["IS456", "IS800", "IS875", "IS1893", "IS13920", "IS6403", "ACI318-19", "ASCE7"],
+  "verify_edition": true,
+  "layers": [
+    "1_drawing_intelligence_pdf_sheets_schedules_annotations_details_cv_ocr",
+    "2_engineering_intelligence_grades_sections_schedules_reinforcement_connections",
+    "3_construction_detailing_rebar_cages_stirrups_laps_anchorage_plates_bolts",
+    "4_engineering_validation_cover_spacing_connectivity_clash_missing_rfi",
+    "5_revit_construction_native_elements_rebar_schedules_documentation"
+  ],
+  "members": {
+    "beam": ["mark", "section", "concrete_grade", "steel_grade", "top_bars", "bottom_bars", "support_bars", "stirrups", "cover", "anchorage"],
+    "column": ["mark", "section", "grades", "longitudinal", "ties", "confinement", "laps"],
+    "slab": ["thickness", "main", "distribution", "extra", "openings"],
+    "footing": ["size", "founding_level", "bottom", "top", "dowels"],
+    "wall": ["thickness", "boundary", "vertical", "horizontal", "coupling"],
+    "stair": ["waist", "landing", "support", "anchorage"],
+    "steel": ["profile", "plates", "bolts", "welds", "stiffeners"]
+  },
+  "requiredForDetailing": {
+    "beam": ["concrete_grade", "steel_grade", "top_bars", "bottom_bars", "stirrups", "cover", "anchorage"],
+    "column": ["grades", "longitudinal", "ties", "cover"],
+    "slab": ["thickness", "main", "distribution", "cover"],
+    "footing": ["size", "founding_level", "bottom", "cover"],
+    "wall": ["thickness", "vertical", "horizontal", "cover"],
+    "stair": ["waist", "landing", "support", "anchorage"],
+    "steel": ["profile", "plates", "bolts", "welds"]
+  },
+  "rule": "missing approved data = RFI revision cloud, never invent",
+  "dataHygiene": "Training/reference only; project input always wins; no same-project cache leakage; respect BEAMFORGE_STANDALONE=true."
+}

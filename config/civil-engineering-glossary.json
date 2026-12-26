@@ -1,0 +1,114 @@
+{
+  "schemaVersion": "1.0",
+  "title": "Beamforge Civil & Structural Engineering Glossary and Standards",
+  "note": "Portable, industry-grounded engineering vocabulary loaded at runtime into Beamforge AI prompts and validators. Input drawing specifications always win over generic defaults; never invent missing rebar, concrete grade, cover, or anchorage.",
+  "standards": [
+    { "code": "IS 456:2000", "scope": "Plain and reinforced concrete design, cover, curing/soffit stripping", "verifyEdition": true },
+    { "code": "IS 800", "scope": "General construction in steel", "verifyEdition": true },
+    { "code": "IS 875", "scope": "Design loads (dead, live, wind including parapets)", "verifyEdition": true },
+    { "code": "IS 1893", "scope": "Earthquake-resistant design criteria (mumty, diaphragm, lateral load)", "verifyEdition": true },
+    { "code": "IS 13920", "scope": "Ductile detailing of RC structures (shear walls, confinement, tie beams)", "verifyEdition": true },
+    { "code": "IS 6403", "scope": "Bearing capacity of shallow foundations", "verifyEdition": true },
+    { "code": "ACI 318-19", "scope": "Building code requirements for structural concrete (beam depth, deflection)", "verifyEdition": true },
+    { "code": "ASCE 7", "scope": "Minimum design loads and associated criteria", "verifyEdition": true },
+    { "code": "AIA / US NCS v6", "scope": "CAD layer naming taxonomy and drafting conventions", "verifyEdition": false },
+    { "code": "ISO 128", "scope": "Technical drawing line widths and linetypes", "verifyEdition": false },
+    { "code": "BIMForum LOD 300", "scope": "Concrete modeling accuracy and join order hierarchy", "verifyEdition": false }
+  ],
+  "elevationAbbreviations": {
+    "TOS": "Top of Steel (steel beams, columns, composite decks)",
+    "TOC": "Top of Concrete (concrete slabs, foundation mats, grade beams, walls)",
+    "TOB": "Top of Beam (top surface elevation of concrete or steel beam)",
+    "TOF": "Top of Footing (top surface of spread footing, strip footing, or pile cap)",
+    "FFL": "Finished Floor Level (top surface after tiles, screed, or wood finish)",
+    "SSL": "Structural Slab Level (raw concrete slab top before architectural finishes)",
+    "NGL": "Natural Ground Level (original terrain before excavation/fill)",
+    "FGL": "Formation Ground Level (final designed ground level after grading)",
+    "PL": "Plinth Level (transition floor between substructure and superstructure; or Plate in steel)",
+    "US": "Underside / Soffit (e.g., U.S. Level Two Ceiling)",
+    "TO": "Top Of (e.g., T.O. Roof Parapet, T.O. Level 3 Floor)",
+    "CLG": "Ceiling Height above finished floor"
+  },
+  "elementAbbreviations": {
+    "C1": "Primary structural column (COL) — vertical compression/frame member",
+    "B1": "Primary structural beam/girder (BM) — horizontal flexural member spanning column-to-column",
+    "PB": "Plinth beam — RC beam tying footings/pedestals at plinth level, supporting ground walls",
+    "GB": "Ground beam — RC beam at/near grade transferring loads to foundation",
+    "TB": "Tie beam — axial member restraining differential movement between footings/columns",
+    "SB": "Secondary beam — framing into primary girders",
+    "RB": "Roof beam or ribbed beam",
+    "TG": "Transfer girder — deep heavy beam supporting discontinued upper columns above open spans",
+    "S1": "Structural floor or roof slab (SLB) — two-way RC slab by default",
+    "SOG": "Slab on Grade — ground-supported concrete slab",
+    "WS": "Waist slab — inclined structural slab of a staircase supporting steps",
+    "F1": "Isolated spread footing (FTG/IF) — ground/lowest level only, flush top-center at extended column bottom",
+    "CF": "Combined footing — shared footing under two or more closely spaced columns",
+    "MF": "Mat / raft foundation — thick slab spanning under entire footprint",
+    "W1": "Exterior load-bearing / envelope wall (CoreExterior, brick/masonry faces outward)",
+    "W2": "Interior partition / dividing wall (CoreInterior, thinner than W1)",
+    "SW": "Shear wall — rigid vertical RC wall resisting lateral wind/seismic loads",
+    "RW": "Retaining wall — vertical wall holding back soil/earth",
+    "LNT": "Lintel — horizontal beam spanning over door/window openings in masonry",
+    "PRPT": "Parapet — low protective cantilever wall at roof terrace/balcony perimeter",
+    "MMTY": "Mumty — rooftop staircase headroom / machine room enclosure",
+    "EJ": "Expansion joint — thermal movement gap between structural blocks",
+    "CJ": "Construction joint — planned concrete pour break",
+    "RCC": "Reinforced Cement Concrete",
+    "PCC": "Plain Cement Concrete (non-reinforced leveling/sub-base)",
+    "CMU": "Concrete Masonry Unit (hollow/solid concrete block)",
+    "TYP": "Typical — repeats identically across similar unlabelled locations",
+    "UNO": "Unless Noted Otherwise — blanket rule unless explicitly overridden",
+    "OC": "On Center — center-to-center spacing",
+    "CC": "Centre-to-Centre spacing (or Cement Concrete in context)",
+    "EW": "Each Way — bidirectional rebar layout",
+    "EF": "Each Face — reinforcement on both faces of wall/mat",
+    "RFI": "Request For Information — mandatory revision cloud flag when grade/rebar/cover/anchorage is missing"
+  },
+  "aiaNcsLayerMap": {
+    "S-GRID": { "revitCategory": "Grids", "ifcEntity": "IfcGrid", "beamforgeCode": "GRID", "note": "Primary column-hosting structural axes only" },
+    "S-COLS": { "revitCategory": "Structural Columns", "ifcEntity": "IfcColumn", "beamforgeCode": "C1", "note": "Uniform square matching W1 thickness; extend -15% Z underground on lowest level" },
+    "S-BEAM": { "revitCategory": "Structural Framing", "ifcEntity": "IfcBeam", "beamforgeCode": "B1", "note": "Trim to column faces; top flush beneath slab soffit; drop parallel slivers < 2.0 ft" },
+    "S-SLAB": { "revitCategory": "Floors", "ifcEntity": "IfcSlab", "beamforgeCode": "S1", "note": "Top flush at Level; frame stair/lift openings on all 4 sides; no unwanted slab at GROUND LVL if F.F.L exists" },
+    "S-FNDN": { "revitCategory": "Structural Foundations", "ifcEntity": "IfcFooting", "beamforgeCode": "F1", "note": "Ground/lowest level ONLY; zero footings on upper floors" },
+    "S-WALL": { "revitCategory": "Walls", "ifcEntity": "IfcWall", "beamforgeCode": "W1", "note": "Load-bearing / shear walls with Structural usage enabled" },
+    "A-WALL": { "revitCategory": "Walls", "ifcEntity": "IfcWallStandardCase", "beamforgeCode": "W2", "note": "Non-structural interior partitions (CoreInterior); halftone in structural views" },
+    "A-DOOR": { "revitCategory": "Doors", "ifcEntity": "IfcDoor", "beamforgeCode": "D1/D2/D3", "note": "Always wall-hosted, never column-hosted; no exterior doors on upper floors unless balcony slab overhang exists" },
+    "A-GLAZ": { "revitCategory": "Windows", "ifcEntity": "IfcWindow", "beamforgeCode": "WIN1/WIN2/WIN3", "note": "Always wall-hosted with >= 0.90 ft jamb clearance from columns" },
+    "A-ANNO-NOTE": { "revitCategory": "Text Notes", "ifcEntity": "None", "beamforgeCode": "NOTE", "note": "Parse for code/grade/cover/height cues; never convert into model geometry" }
+  },
+  "lod300JoinHierarchy": [
+    "Foundations / Structural Walls",
+    "Structural Columns (C1)",
+    "Structural Framing / Beams (B1)",
+    "Structural Slabs / Floors (S1)"
+  ],
+  "structuralSystemConcepts": {
+    "sevenStageProcess": ["Conception", "Modeling", "Analysis", "Design", "Detailing", "Drafting", "Costing"],
+    "systems": {
+      "GLRS": "Gravity Load Resisting System (S1 slabs, B1 beams/girders, C1 columns, F1 foundations)",
+      "LLRS": "Lateral Load Resisting System (moment frames, braced frames, shear walls, ~75/25 dual split)",
+      "FD": "Rigid Floor Diaphragm coupling vertical frames across 3 master DOFs (rx, ry, rTheta) at shared Level elevations"
+    },
+    "gravityLoadPaths": [
+      "Single Path (Wall): S1 -> W1/W2 -> Wall Foundation",
+      "Single Path (Column): S1 -> C1 -> F1",
+      "Dual Path (Default RC Frame): S1 -> B1 -> C1 (-15% Z) -> F1",
+      "Mixed Path: S1 -> W1 + B1 -> W1/W2",
+      "Complex Path: S1 -> B1/Girders -> C1",
+      "Three-Step Path: S1 -> Ribs/Joists -> B1 -> C1"
+    ],
+    "exactZStackEnvelope": {
+      "slab": "[L - t_s, L] (top flush at Level L)",
+      "beam": "[L - t_s - d_b, L - t_s] (trimmed inward col_half_w_ft; flush under slab soffit)",
+      "column": "[L_base, L_top - t_s - d_b] (-15% story height underground on lowest level only)",
+      "wall": "[L_base, L_top - t_s - d_b] (trimmed to column faces; W1 before W2 overlap dedup)"
+    },
+    "nonNegotiableRules": [
+      "Never model immediately after raw recognition; validate engineering record first.",
+      "Missing approved grade, rebar, stirrups, cover, or anchorage => RFI revision cloud; NEVER invent.",
+      "Never leave upper floors floating or columns ending without support/transfer girder.",
+      "Never place footings on upper floors (levelElevationFt > 0.1 ft).",
+      "Never invent silent scale defaults or mix metric and imperial library families."
+    ]
+  }
+}

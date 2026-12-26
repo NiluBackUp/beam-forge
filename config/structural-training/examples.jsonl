@@ -1,0 +1,10 @@
+{"task":"rfi_check","input":"Beam B1 schedule missing stirrups","output":"RFI revision cloud, do not invent stirrups"}
+{"task":"detailing","input":"Column C1 section grades ties in schedule","output":"engineering record then native column and rebar"}
+{"task":"rfi_check","input":"Footing F1 plan shows size 60x60in but no concrete grade or cover","output":"RFI revision cloud for missing concrete_grade and cover; model geometry only after approval, do not invent rebar"}
+{"task":"datum_level","input":"Elevation sheet lists T.O. Level 1 (Below Grade) 17'-10\" below East Grade Ht. 0'-0\"","output":"Level name verbatim, elevationFt=-17.8333, isBuildingStory=true; anchor Grade at 0.0"}
+{"task":"level_mapping","input":"Multi-view sheet includes cropped detail 'STAIRCASE BASEMENT' alongside full floor plans","output":"Skip zoomed detail crop during full-floor extraction; match full plans by name/role to exact Revit Levels so zero floors float"}
+{"task":"footing_placement","input":"Upper floor Level 2 at +10.0 ft contains a column C1","output":"ZERO footings on upper floors (levelElevationFt > 0.1 ft); only ground/lowest level columns extend -15% Z with flush F1 footing top-center"}
+{"task":"z_stack","input":"Slab thickness 0.5 ft and beam depth 1.0 ft at Level L","output":"Slab [L-0.5, L], Beam [L-1.5, L-0.5] trimmed to column faces, Column and Wall top at L-1.5 (soffit of beam)"}
+{"task":"wall_hierarchy","input":"Exterior brick wall 250 mm and interior partition 125 mm","output":"W1 on S-WALL/CoreExterior built before W2 on A-WALL/CoreInterior; unique Revit types per thickness"}
+{"task":"opening_host","input":"Door D1 on upper-floor exterior W1 wall with no balcony slab overhang","output":"Flag/skip door — exterior doors above ground floor require balcony slab overhang or explicit BAL/MD designation"}
+{"task":"slab_opening","input":"Floor slab contains staircase cutout","output":"Frame opening on all 4 sides with real B1 beams so gravity loads transfer cleanly around cutout"}

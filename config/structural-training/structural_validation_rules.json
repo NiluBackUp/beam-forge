@@ -1,0 +1,24 @@
+{
+  "version": "0.2",
+  "checks": [
+    "dimensions",
+    "connectivity",
+    "cover",
+    "spacing",
+    "levels",
+    "clash",
+    "source_consistency",
+    "anchorage",
+    "lap",
+    "host_exists"
+  ],
+  "missing": "revision_cloud_rfi",
+  "phase1Invariants": [
+    "upper_floor_zero_footings",
+    "column_end_is_footing_start_minus_15pct_z",
+    "no_floating_columns_or_stub_beams",
+    "framed_openings_all_4_sides",
+    "exact_z_stack_no_beam_slab_overlap",
+    "walls_trimmed_to_column_faces_w1_before_w2"
+  ]
+}

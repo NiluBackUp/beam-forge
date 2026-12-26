@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "required": ["mark", "type", "source", "confidence", "validation"],
+  "properties": {
+    "mark": { "type": "string" },
+    "type": { "type": "string" },
+    "source": { "type": "string" },
+    "confidence": { "type": "number" },
+    "validation": { "type": "string" },
+    "missingFields": { "type": "array", "items": { "type": "string" } },
+    "rfiNote": { "type": "string" }
+  }
+}

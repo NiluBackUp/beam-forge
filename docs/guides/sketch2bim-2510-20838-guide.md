@@ -136,7 +136,7 @@ To reconstruct or extend the **Beamforge** extension (`src/Beamforge.Core` + `re
 
 ## 6. Case Study Applied: `d.pdf` — Proposed G+4 Residential Apartment Building
 
-- **Source Drawing:** `C:\Users\nilad\Downloads\d.pdf` (1-page municipal sanction plan, units: **meters**, scale 1:100 plans/sections)
+- **Source Drawing:** municipal sanction plan sample (1-page PDF, units: **meters**; keep actual test paths local and untracked; scale 1:100 plans/sections)
 - **Footprint:** `9.87 m` (X: West→East) × `19.90 m` (Y: South→North) — covered area `194.65 m²`/floor (`973.25 m²` total)
 - **Levels (from `SECTION ON A-B` & `SECTION ON C-D`):**
   - `Level 0` (Ground / Parking): `0.00 m`

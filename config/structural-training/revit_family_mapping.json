@@ -1,0 +1,10 @@
+{
+  "beam": { "category": "Structural Framing", "aiaLayer": "S-BEAM", "ifc": "IfcBeam", "bfCode": "B1" },
+  "column": { "category": "Structural Columns", "aiaLayer": "S-COLS", "ifc": "IfcColumn", "bfCode": "C1" },
+  "slab": { "category": "Floors", "aiaLayer": "S-SLAB", "ifc": "IfcSlab", "bfCode": "S1" },
+  "footing": { "category": "Structural Foundations", "aiaLayer": "S-FNDN", "ifc": "IfcFooting", "bfCode": "F1" },
+  "wall": { "category": "Walls", "aiaLayer": "S-WALL", "ifc": "IfcWall", "bfCode": "W1" },
+  "partition": { "category": "Walls", "aiaLayer": "A-WALL", "ifc": "IfcWallStandardCase", "bfCode": "W2" },
+  "stair": { "category": "Stairs", "aiaLayer": "A-FLOR-STRS", "ifc": "IfcStair", "bfCode": "STR" },
+  "rebar": { "category": "Structural Rebar", "aiaLayer": "S-REBR", "ifc": "IfcReinforcingBar", "native": true }
+}
