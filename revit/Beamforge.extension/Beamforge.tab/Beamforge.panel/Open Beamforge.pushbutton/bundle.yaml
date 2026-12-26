@@ -1,4 +1,4 @@
-title: "Open\nBeamforge"
-tooltip: "Launch or focus the Beamforge desktop popup UI."
-author: "Jodiac"
+﻿title: "Open\nBeamforge"
+tooltip: "Open the unified Beamforge workflow: (1) Intake & Calibrate PDF -> (2) Build Structure -> (3) Architecture & Facade -> (4) 10-Sheet A1 Construction Set."
+author: "Beamforge"
 context: zero-doc
