@@ -157,7 +157,7 @@ Every window (`W`/`W1`/`V`) and door (`M.D`/`D`/`D1`) **must** be validated agai
   `Foundation → Basement Plan → Ground Floor Plan → First Floor Plan → Second Floor Plan → Elevation → Section → Schedule → Reference`.
 
 ### 3. Multi-Floor Vision Datum Extraction (`pdf_datum_extractor.py` + `pdf_stack_setup.py`)
-- Always send **both** a `ground_plan`/`basement_plan` **and** an `upper_plan` alongside the `elevation` sheet so Vision reads the union of grid bubbles and bay dimensions across floors (e.g., `sampleInputData.pdf`: `A–C` dims on `p6` + `D–F` dims on `p7`).
+- Always send **both** a `ground_plan`/`basement_plan` **and** an `upper_plan` alongside the `elevation` sheet so Vision reads the union of grid bubbles and bay dimensions across floors (e.g., partial dimension chains split across ground and upper plan sheets).
 - Never hard-code `"A"`/`"F"` for Y-grid orientation flipping — compare the first and last alphabetical Y-axis labels generically.
 - When `create_named_datum_grids` finds existing grid names in the active Revit document, report **`already existed`** (never misleadingly `skipped`).
 
@@ -176,7 +176,48 @@ Every window (`W`/`W1`/`V`) and door (`M.D`/`D`/`D1`) **must** be validated agai
 - **IronPython 2.7 safety:** Always use `.NET System.Drawing` with `GraphicsUnit.Pixel` for image cropping, `clr.Reference[Family]()` for `LoadFamily`, `Element.Name.__get__` for names, and `t.daemon = True` for threads.
 
 ### 6. Verification Snapshot (2026-12-26)
-- `A01-PTS-123_R0.pdf` sequential categorizer + auto-crop playtest: **PASSED** (`14` cropped views across `4` sheets, `0` errors; Basement/Ground/1st/2nd visually verified).
-- `A01-PTS-123_R0.pdf` full-frame Vision extraction (`X=[1,2,3,3A,4,5,6]`, `Y=[A..E]`): **PASSED** (`F1=24`, `C1=33`, `W1/W2=11`, `B1=15`, `S1=2`, `D/WIN=3`, `bad_grid_skipped=0`).
-- Live Revit `Project3` overlap warning fix: re-hosted `2` doors from duplicate `W2` onto covering `W1`, deleted duplicate `W2`, **`0` Revit warnings remaining**.
+- Multi-view sequential categorizer + auto-crop playtest: **PASSED** (`14` cropped views across `4` sheets, `0` errors; Basement/Ground/1st/2nd visually verified).
+- Full-frame Vision extraction (`X=[1,2,3,3A,4,5,6]`, `Y=[A..E]`): **PASSED** (`F1=24`, `C1=33`, `W1/W2=11`, `B1=15`, `S1=2`, `D/WIN=3`, `bad_grid_skipped=0`).
+- Live Revit multi-wall overlap warning fix: re-hosted `2` doors from duplicate `W2` onto covering `W1`, deleted duplicate `W2`, **`0` Revit warnings remaining**.
 - Installed pyRevit extension synced under `%LOCALAPPDATA%\Programs\Beamforge\revit\Beamforge.extension\lib\beamforge\`.
+
+### 7. Permanent Rule — Column End = Footing Start (`-15%` Z) & Unit-Matched Library Resolution (2026-12-27)
+- **Column → Footing snap (underground):** Ground/lowest-level `C1` structural columns **always extend `15%` of their story height downward** in the negative Z direction (`base_offset_ft = -0.15 * story_height_ft`, minimum `1.0 ft`).
+- Build **`C1` columns before `F1` footings** so every rectangular footing (`Footing-Rectangular.rfa`) places its **top-center point flush at that exact extended column bottom center `(cx, cy, col_bottom_z)`** — zero gap, zero clash, *column end IS footing start underground*.
+- Display **`Col Bot (-15%)`** in the **`End`** column of every `F1` row in **`4 Structure`** (never blank/`-`).
+- **Unit-matched Revit library dropdowns (`resolve_unit_library_dir`):**
+  - Metric projects (`mm`, `cm`, `m`) → `<Libraries>\English\US\`
+  - Imperial projects (`ft-in`, `ft`, `in`) → `<Libraries>\English-Imperial\US\`
+  - Always combine active-document loaded `FamilySymbol`s with `.rfa` files from the unit-matched library subfolder (prioritizing `Footing-Rectangular.rfa` for `F1`).
+- **QC Panel (`5 QC`):** Includes **`Audit Doors & Windows`** (column clearance `< 2.2 ft` + upper exterior `W1` door check), **`Isolate Selected 2`** (`IsolateElementsTemporary` + bounding-box clash check), and **`Reset View (Unhide All)`**.
+
+### 8. Permanent Opening Hosting, Balcony Overhang & Solid Clash Reuse (2026-12-27)
+- **Wall-Host Mandate:** Every Door and Window **must** be hosted on a `Wall` (`isinstance(wall, Wall)`), never on a `Column`.
+- **Upper-Floor Exterior Door Guard:** Above the ground/base floor (`elev > 0.5 ft`), exterior `W1` walls **never** host regular doors (`D1`/`D2`) **unless** a **balcony / overhanging floor slab** extends beyond that wall OR the opening is explicitly coded `BAL*` / `MD*`.
+- **Partition Wall (`W2`) Mandate:** Always extract every interior partition wall (`W2`, 5–8 in) dividing bedrooms, bathrooms, kitchens, corridors, and staircase cores with `CoreInterior`.
+- **3D Solid Clash Reuse (`clash_checker.py`):** Adapted from `ZyphrTools/StructClashCheck.pushbutton/script.py` using `BooleanOperationsUtils.ExecuteBooleanOperation(..., Intersect)` and wired directly into **`5 QC → Run Solid Clash Check`**.
+
+### 9. Permanent Rule — Name/Role Level Mapping (Zero Floating Floors, 2026-12-27)
+- **Root cause of floating buildings:** Never map `fp_rows[fi] → story_lvs[fi]` blindly by array index! Multi-view detail crops (e.g. `STAIRCASE BASEMENT`, `STEP DETAIL`, `CALLOUT`) previously shifted real floors upward (`1ST FLOOR` → `TERRACE`, `2ND FLOOR` → `MUMTY`), leaving an empty floating gap at `1ST FLOOR LEVEL (4600 mm)`.
+- **Permanent fix (`wizard_ui.py`):**
+  - Filter out zoomed detail/staircase/callout/section crops before full-floor extraction.
+  - Match each full floor plan **by name/role → exact Revit `Level`** (`basement` → lowest, `ground`/`f.f.l` → `F.F.L`/`GROUND LVL`, `1st` → `1ST FLOOR LEVEL`, `2nd` → `2ND FLOOR`, `terrace`/`roof` → `TERRACE`, `mumty` → `MUMTY`).
+  - Keep **1 best (largest) PNG per target `Level`**, and always set `top_level` to the **next higher actual Revit `Level`** (`story_lvs[lv_idx + 1]`).
+  - Skip zero-length walls (`start_grid == end_grid`) at extraction time before populating the table.
+
+### 10. Structural Modeling & Load-Path Concepts Reference (2026-12-27)
+- Added [structural-modeling-concepts-guide.md](structural-modeling-concepts-guide.md) synthesizing the 98-page *Building Structures: Modeling and Analysis Concepts* engineering deck (Dr. G. Kumaran, Annamalai University):
+  - **7-Stage Integrated Process:** `Conception → Modeling → Analysis → Design → Detailing → Drafting → Costing`
+  - **System Decomposition:** `GLRS` (gravity), `LLRS` (lateral, 75/25 shear wall/frame split), and `FD` (rigid floor diaphragm aligned at identical level elevations)
+  - **Load Transfer Paths:** Single, Dual (`S1 → B1 → C1 → F1`), Mixed, Complex, and Three-Step paths + area-to-line/point tributary rules
+  - **Slab & Opening Behavior:** RC two-way solid slab vs one-way deck/plank, membrane edge-beam rule, **4-sided framed slab openings**, beam-depth moment stiffness effect
+  - **Linked Frames, Meshing & Compatibility:** `1D/2D/3D` elements, orphan DOF prevention, linked axial+shear coupling, real column-to-column beams for predictable quad meshing
+  - **Substructure & Transfer Members:** `-15%` underground `C1` extension + flush top-center `F1` footing; never leave discontinued upper columns floating without a transfer girder.
+
+### 11. Exact Z-Stack & Zero-Clash Structural Envelope (2026-12-27)
+At every story level `L` (slab thickness `t_s = 0.5 ft`, beam depth `d_b = 1.0 ft`):
+- **Slab `S1`:** spans `[L - t_s, L]` (top flush at Level `L`). **Never** place an unwanted floor slab at `GROUND LVL (0.0 ft)` when `F.F.L` exists above it!
+- **Beam `B1`:** spans `[L - t_s - d_b, L - t_s]` (trimmed inward `col_half_w_ft` to stop at column faces; top flush beneath slab soffit — zero beam-vs-slab clash).
+- **Column `C1`:** base at `L_base` (`-15%` underground on lowest level only), top at **`L_top - t_s - d_b`** (stops cleanly at the **bottom soffit of the beam** — never pokes through beams or slabs!).
+- **Wall `W1/W2`:** base at `L_base`, top at **`L_top - t_s - d_b`** (stops cleanly at beam soffit, trimmed inward to column faces).
+- **5 QC Toolbar:** Streamlined to **`Run Structure QC`** (dedicated per-pair quota across `Walls vs Cols`, `Beams vs Cols`, `Beams vs Slabs`, `Foundations vs Foundations`, real world-space `ComputeCentroid()` XYZ) + **`Resolve Clashes`** (`JoinGeometry` + beam soffit drop) + per-row **`View`** (BLUE/RED highlight + zoom) and **`Mark OK`** (Yellow `USER OK`).

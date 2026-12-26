@@ -231,6 +231,7 @@ def build_walls_on_grids(
     doc, wall_specs, x_grids, y_grids, beam_depth_ft=1.0,
     opening_specs=None, library_dir=None,
     w1_type_name=None, w2_type_name=None, door_choice=None, window_choice=None,
+    slab_thk_ft=0.5,
 ):
     """Create Basic Concrete W1 (Core Face: Exterior) & W2 (Core Face: Interior) walls + Door/Window cutouts.
 
@@ -298,8 +299,9 @@ def build_walls_on_grids(
                     wall_by_bf_id[bf_id_dup] = covered_by
                 continue
 
+            top_drop_ft = float(slab_thk_ft or 0.5) + float(beam_depth_ft or 1.0)
             if top_lv is not None and top_lv.Elevation > base_lv.Elevation:
-                height_ft = max(1.0, (top_lv.Elevation - base_lv.Elevation) - float(beam_depth_ft or 0.0))
+                height_ft = max(1.0, (top_lv.Elevation - base_lv.Elevation) - top_drop_ft)
             else:
                 height_ft = 10.0
 
@@ -310,7 +312,13 @@ def build_walls_on_grids(
                     doc, code, thk_in, preferred_type_name=w_pref)
             wt = wall_type_cache[wt_key]
 
-            line = Line.CreateBound(XYZ(sx, sy, base_lv.Elevation), XYZ(ex, ey, base_lv.Elevation))
+            # Trim wall ends slightly inward so walls stop cleanly at column faces (zero column overlap!)
+            w_trim = min(0.5, length * 0.15)
+            wux, wuy = (ex - sx) / length, (ey - sy) / length
+            line = Line.CreateBound(
+                XYZ(sx + wux * w_trim, sy + wuy * w_trim, base_lv.Elevation),
+                XYZ(ex - wux * w_trim, ey - wuy * w_trim, base_lv.Elevation),
+            )
             wall = Wall.Create(doc, line, wt.Id, base_lv.Id, height_ft, 0.0, False, code == "W1")
 
             # Set exact Wall Location Line per locked rule:
@@ -327,7 +335,7 @@ def build_walls_on_grids(
                 if p_top is not None and not p_top.IsReadOnly:
                     p_top.Set(top_lv.Id)
                 if p_off is not None and not p_off.IsReadOnly:
-                    p_off.Set(-float(beam_depth_ft or 0.0))
+                    p_off.Set(-top_drop_ft)
 
             bf_id = str(sp.get("bf_id") or "")
             w_info = (wall, base_lv, (sx, sy), (ex, ey), length)
@@ -345,8 +353,10 @@ def build_walls_on_grids(
             errors.append("Wall {0} failed: {1}".format(sp.get("bf_id"), ex))
 
     # Place hosted Door & Window openings (real wall cutouts!) — supports per-row family selection
+    # Permanent QC Guard: prevents InfillFailures.InsertOverlapsOrOut & interior doors on upper exterior W1 walls
     if opening_specs:
         op_sym_cache = {}
+        placed_inserts_by_wall = {}
         for op in opening_specs:
             try:
                 h_id = str(op.get("host_wall_bf_id") or "")
@@ -355,7 +365,53 @@ def build_walls_on_grids(
                     continue
                 wall, base_lv, (sx, sy), (ex, ey), wlen = host_info
                 code = str(op.get("code") or "WIN1").upper()
-                is_door = code.startswith("D")
+                is_door = code.startswith("D") or code.startswith("MD") or code.startswith("BAL")
+                is_main_or_bal = code.startswith("MD") or code.startswith("BAL")
+                host_type_nm = _get_name(wall.WallType).upper() if hasattr(wall, "WallType") else ""
+                is_ext_w1 = ("W1" in host_type_nm) or ("EXTERIOR" in host_type_nm)
+                # QC Rule 1: Every door/window MUST be hosted on a Wall (never a Column), and NO exterior doors
+                # above ground floor UNLESS explicitly BAL*/MD* OR a balcony slab overhangs past that exterior wall!
+                if not isinstance(wall, Wall):
+                    errors.append("QC skipped opening {0}: host is not a Wall".format(op.get("bf_id")))
+                    continue
+                has_balcony_slab = bool(op.get("has_balcony", False))
+                if is_door and (not is_main_or_bal) and (not has_balcony_slab) and is_ext_w1 and float(base_lv.Elevation) > 0.5:
+                    errors.append("QC skipped exterior door {0} on upper-floor W1 wall {1} (no balcony slab overhang)".format(
+                        op.get("bf_id"), h_id))
+                    continue
+
+                op_width_ft = max(2.0, float(op.get("width_in") or 36.0) / 12.0)
+                hw = op_width_ft * 0.5
+                min_off = 0.90 + hw
+                max_off = wlen - 0.90 - hw
+                if max_off < min_off:
+                    errors.append("QC skipped opening {0}: wall {1} ({2:.2f} ft) too short for jamb clearance".format(
+                        op.get("bf_id"), h_id, wlen))
+                    continue
+                off_ft = float(op.get("offset_ft") or (wlen * 0.5))
+                off_ft = max(min_off, min(max_off, off_ft))
+
+                # QC Rule 2: Prevent overlapping inserts (>= 0.50 ft clear gap between any two inserts on same wall)
+                w_key = wall.Id.IntegerValue
+                existing = placed_inserts_by_wall.setdefault(w_key, [])
+                def _overlaps(cand_off):
+                    for ex_off, ex_hw in existing:
+                        if abs(cand_off - ex_off) < (hw + ex_hw + 0.50):
+                            return True
+                    return False
+                if _overlaps(off_ft):
+                    # Try shifting along the wall center/free space before skipping
+                    placed_ok = False
+                    for frac in (0.5, 0.25, 0.75, 0.35, 0.65):
+                        cand = max(min_off, min(max_off, wlen * frac))
+                        if not _overlaps(cand):
+                            off_ft = cand
+                            placed_ok = True
+                            break
+                    if not placed_ok:
+                        errors.append("QC skipped overlapping opening {0} on wall {1}".format(op.get("bf_id"), h_id))
+                        continue
+
                 pick = str(op.get("family_choice") or "").strip() or (door_choice if is_door else window_choice) or ""
                 cache_k = (is_door, pick)
                 if cache_k not in op_sym_cache:
@@ -370,15 +426,13 @@ def build_walls_on_grids(
                 if sym is None:
                     errors.append("No {0} family available for {1}".format("Door" if is_door else "Window", op.get("bf_id")))
                     continue
-                off_ft = float(op.get("offset_ft") or (wlen * 0.5))
-                # Clamp inside host wall preserving >= 0.90 ft jamb clearance
-                off_ft = max(1.5, min(max(1.5, wlen - 1.5), off_ft))
                 t = off_ft / max(wlen, 0.1)
                 ox = sx + (ex - sx) * t
                 oy = sy + (ey - sy) * t
                 sill_ft = 0.0 if is_door else (float(op.get("sill_in") or 36.0) / 12.0)
                 pt = XYZ(ox, oy, base_lv.Elevation + sill_ft)
                 inst = doc.Create.NewFamilyInstance(pt, sym, wall, base_lv, StructuralType.NonStructural)
+                existing.append((off_ft, hw))
                 openings_created.append({"bf_id": op.get("bf_id"), "code": code, "element_id": inst.Id.IntegerValue})
             except Exception as ex_o:
                 errors.append("Opening {0} failed: {1}".format(op.get("bf_id"), ex_o))
@@ -454,17 +508,63 @@ def _get_or_load_struct_symbol(doc, bic, preferred_name=None, library_dir=None, 
     return None
 
 
-def build_columns_on_grids(doc, col_specs, x_grids, y_grids, library_dir=None):
-    """Place uniform structural Columns (C1) on grid intersections; dedup >= 2.8 ft; upper floors never touch footings."""
+def resolve_unit_library_dir(env_lib_dir="", unit_label="ft", libraries_root=""):
+    """Pick the unit-matched official Revit library folder:
+    - Metric ('mm', 'cm', 'm') -> <Libraries>\\English\\US
+    - Imperial ('ft', 'ft-in', 'in') -> <Libraries>\\English-Imperial\\US
+    Falls back cleanly to env_lib_dir when present. Zero hardcoded personal paths.
+    """
+    import os
+    u = str(unit_label or "ft").strip().lower()
+    is_metric = u in ("mm", "cm", "m", "metric", "metric-mm")
+    target_sub = os.path.join("English", "US") if is_metric else os.path.join("English-Imperial", "US")
+
+    roots = []
+    if libraries_root and os.path.isdir(str(libraries_root)):
+        roots.append(str(libraries_root))
+    if env_lib_dir:
+        p = str(env_lib_dir).rstrip("\\/")
+        # If REVIT_LIBRARY_DIR points inside ...\Libraries\English[-Imperial]\US, derive its sibling root
+        parent2 = os.path.dirname(os.path.dirname(p))
+        if parent2 and os.path.isdir(os.path.join(parent2, target_sub)):
+            roots.append(parent2)
+        if os.path.isdir(os.path.join(p, target_sub)):
+            roots.append(p)
+    # Probe standard drive letters for '<drive>:\revit contents\Libraries'
+    for drv in ("C:\\", "D:\\", "E:\\", "F:\\"):
+        cand = os.path.join(drv, "revit contents", "Libraries")
+        if os.path.isdir(cand) and cand not in roots:
+            roots.append(cand)
+
+    for rt in roots:
+        sub_p = os.path.join(rt, target_sub)
+        if os.path.isdir(sub_p):
+            return sub_p
+    if env_lib_dir and os.path.isdir(str(env_lib_dir)):
+        return str(env_lib_dir)
+    return ""
+
+
+def build_columns_on_grids(doc, col_specs, x_grids, y_grids, library_dir=None, extend_below_pct=0.15, slab_thk_ft=0.5, beam_depth_ft=1.0):
+    """Place uniform structural Columns (C1) on grid intersections; dedup >= 2.8 ft.
+
+    Permanent Rule (Column End = Footing Start):
+    Lowest/ground-level columns automatically extend downward by `extend_below_pct` (default 15%)
+    of their story height in the negative Z direction. Their exact bottom center coordinate is
+    returned in `col_bottom_z_map` so rectangular F1 footings snap flush top-center underground.
+    """
     if not HAS_REVIT:
         raise RuntimeError("Revit API unavailable outside Revit.")
     levels, levels_norm, levels_sorted = _collect_levels(doc)
     created = []
     errors = []
     placed_xy_by_lv = {}
+    col_bottom_z_map = {}
     sym_cache = {}
     import os
     fb_cols = [
+        os.path.join("Structural Columns", "Concrete", "M_Concrete-Square-Column.rfa"),
+        os.path.join("Structural Columns", "Concrete", "M_Concrete-Rectangular-Column.rfa"),
         os.path.join("Structural Columns", "Concrete", "Concrete-Square-Column.rfa"),
         os.path.join("Structural Columns", "Concrete", "Concrete-Rectangular-Column.rfa"),
     ]
@@ -502,6 +602,13 @@ def build_columns_on_grids(doc, col_specs, x_grids, y_grids, library_dir=None):
                 errors.append("No Structural Column family available for {0}".format(sp.get("bf_id")))
                 continue
 
+            is_lowest = (float(base_lv.Elevation) <= 0.1) or (bool(levels_sorted) and base_lv.Id.IntegerValue == levels_sorted[0].Id.IntegerValue)
+            story_h = (float(top_lv.Elevation) - float(base_lv.Elevation)) if (top_lv is not None and top_lv.Elevation > base_lv.Elevation) else 10.0
+            base_off_ft = -round(max(1.0, story_h * float(extend_below_pct or 0.15)), 4) if is_lowest else 0.0
+            # Exact Z-stack (zero column-vs-beam / column-vs-slab clash!):
+            # Column stops flush at the BOTTOM SOFFIT of the beam above (top_lv - slab_thk - beam_depth)
+            top_drop_ft = -(float(slab_thk_ft or 0.5) + float(beam_depth_ft or 1.0))
+
             pt = XYZ(cx, cy, base_lv.Elevation)
             inst = doc.Create.NewFamilyInstance(pt, sym, base_lv, StructuralType.Column)
             if top_lv is not None and top_lv.Elevation > base_lv.Elevation:
@@ -510,19 +617,32 @@ def build_columns_on_grids(doc, col_specs, x_grids, y_grids, library_dir=None):
                 if p_top is not None and not p_top.IsReadOnly:
                     p_top.Set(top_lv.Id)
                 if p_off is not None and not p_off.IsReadOnly:
-                    p_off.Set(0.0)
+                    p_off.Set(top_drop_ft if (story_h > abs(top_drop_ft) + 1.0) else -float(slab_thk_ft or 0.5))
             p_boff = inst.get_Parameter(BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM)
             if p_boff is not None and not p_boff.IsReadOnly:
-                p_boff.Set(0.0)
+                p_boff.Set(base_off_ft)
             seen_pts.append((cx, cy))
-            created.append({"bf_id": str(sp.get("bf_id") or ""), "element_id": inst.Id.IntegerValue})
+            if is_lowest:
+                gk = str(sp["grid"]).strip().upper()
+                col_bottom_z_map[gk] = round(float(base_lv.Elevation) + base_off_ft, 4)
+            created.append({
+                "bf_id": str(sp.get("bf_id") or ""),
+                "element_id": inst.Id.IntegerValue,
+                "base_offset_ft": base_off_ft,
+                "bottom_z_ft": round(float(base_lv.Elevation) + base_off_ft, 4),
+            })
         except Exception as ex:
             errors.append("Column {0} failed: {1}".format(sp.get("bf_id"), ex))
-    return {"created": created, "errors": errors}
+    return {"created": created, "col_bottom_z_map": col_bottom_z_map, "errors": errors}
 
 
-def build_beams_on_grids(doc, beam_specs, x_grids, y_grids, library_dir=None):
-    """Place structural Beams (B1) at target level with 0/0 offsets, dropping parallel slivers < 2.0 ft."""
+def build_beams_on_grids(doc, beam_specs, x_grids, y_grids, library_dir=None, col_half_w_ft=0.5, slab_thk_ft=0.5):
+    """Place structural Beams (B1) column-face to column-face, flush underneath the floor slab soffit.
+
+    - Trims each beam endpoint inward by `col_half_w_ft` so beams never pierce through columns.
+    - Sets start/end elevation offsets to `-slab_thk_ft` so beam tops sit cleanly under the slab (zero clash).
+    - Drops redundant parallel slivers closer than 2.0 ft.
+    """
     if not HAS_REVIT:
         raise RuntimeError("Revit API unavailable outside Revit.")
     levels, levels_norm, levels_sorted = _collect_levels(doc)
@@ -532,22 +652,31 @@ def build_beams_on_grids(doc, beam_specs, x_grids, y_grids, library_dir=None):
     sym_cache = {}
     import os
     fb_beams = [
+        os.path.join("Structural Framing", "Concrete", "M_Concrete-Rectangular Beam.rfa"),
         os.path.join("Structural Framing", "Concrete", "Concrete-Rectangular Beam.rfa"),
     ]
     for sp in (beam_specs or []):
         try:
             sx, sy = resolve_grid_point(sp["start_grid"], x_grids, y_grids)
             ex, ey = resolve_grid_point(sp["end_grid"], x_grids, y_grids)
-            length = math.hypot(ex - sx, ey - sy)
-            if length < 1.0:
+            raw_len = math.hypot(ex - sx, ey - sy)
+            if raw_len < 1.0:
+                continue
+            # Trim inward by column half-width so beam runs column-face to column-face
+            trim = min(float(col_half_w_ft or 0.5), raw_len * 0.25)
+            ux, uy = (ex - sx) / raw_len, (ey - sy) / raw_len
+            sx_t, sy_t = sx + ux * trim, sy + uy * trim
+            ex_t, ey_t = ex - ux * trim, ey - uy * trim
+            length = math.hypot(ex_t - sx_t, ey_t - sy_t)
+            if length < 0.5:
                 continue
             lv = _resolve_level(levels, levels_norm, levels_sorted, sp.get("level"))
             if lv is None:
                 errors.append("Missing level '{0}' for beam {1}".format(sp.get("level"), sp.get("bf_id")))
                 continue
             # Drop redundant parallel sliver beams closer than 2.0 ft on the same level
-            mx, my = (sx + ex) * 0.5, (sy + ey) * 0.5
-            is_h = abs(ex - sx) >= abs(ey - sy)
+            mx, my = (sx_t + ex_t) * 0.5, (sy_t + ey_t) * 0.5
+            is_h = abs(ex_t - sx_t) >= abs(ey_t - sy_t)
             dup = False
             for slv_id, smx, smy, s_ish in seen_segs:
                 if slv_id == lv.Id.IntegerValue and s_ish == is_h:
@@ -575,12 +704,13 @@ def build_beams_on_grids(doc, beam_specs, x_grids, y_grids, library_dir=None):
                 errors.append("No Structural Framing family available for {0}".format(sp.get("bf_id")))
                 continue
 
-            line = Line.CreateBound(XYZ(sx, sy, lv.Elevation), XYZ(ex, ey, lv.Elevation))
+            z_off = -abs(float(slab_thk_ft or 0.5))
+            line = Line.CreateBound(XYZ(sx_t, sy_t, lv.Elevation), XYZ(ex_t, ey_t, lv.Elevation))
             inst = doc.Create.NewFamilyInstance(line, sym, lv, StructuralType.Beam)
             for bip in (BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION, BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION):
                 p = inst.get_Parameter(bip)
                 if p is not None and not p.IsReadOnly:
-                    p.Set(0.0)
+                    p.Set(z_off)
             seen_segs.append((lv.Id.IntegerValue, mx, my, is_h))
             created.append({"bf_id": str(sp.get("bf_id") or ""), "element_id": inst.Id.IntegerValue})
         except Exception as ex:
@@ -613,6 +743,10 @@ def build_slabs_on_levels(doc, slab_specs, x_grids, y_grids):
             if lv is None:
                 errors.append("Missing level '{0}' for slab {1}".format(sp.get("level"), sp.get("bf_id")))
                 continue
+            # Do NOT create an unwanted floor slab at the footing/ground bottom (0.0 ft) when F.F.L exists above!
+            has_ffl_above = any(("f.f.l" in _get_name(l).lower() or "ffl" in _get_name(l).lower()) and l.Elevation > lv.Elevation + 0.5 for l in levels_sorted)
+            if float(lv.Elevation) <= 0.1 and has_ffl_above:
+                continue
             z = lv.Elevation
             p0 = XYZ(min_x, min_y, z); p1 = XYZ(max_x, min_y, z)
             p2 = XYZ(max_x, max_y, z); p3 = XYZ(min_x, max_y, z)
@@ -630,16 +764,21 @@ def build_slabs_on_levels(doc, slab_specs, x_grids, y_grids):
     return {"created": created, "errors": errors}
 
 
-def build_footings_on_grids(doc, footing_specs, x_grids, y_grids, library_dir=None):
-    """Place 1:1 Isolated Footings (F1) strictly on ground/lowest-level columns ONLY (offset = 0)."""
+def build_footings_on_grids(doc, footing_specs, x_grids, y_grids, library_dir=None, col_bottom_z_map=None, extend_below_pct=0.15):
+    """Place 1:1 Rectangular Isolated Footings (F1) top-center flush at each ground column's extended bottom Z.
+
+    Permanent Rule: column end (-15% default Z extension underground) == footing top-center start.
+    """
     if not HAS_REVIT:
         raise RuntimeError("Revit API unavailable outside Revit.")
     levels, levels_norm, levels_sorted = _collect_levels(doc)
     created = []
     errors = []
     sym_cache = {}
+    col_bottom_z_map = col_bottom_z_map or {}
     import os
     fb_ftgs = [
+        os.path.join("Structural Foundations", "M_Footing-Rectangular.rfa"),
         os.path.join("Structural Foundations", "Footing-Rectangular.rfa"),
     ]
     for sp in (footing_specs or []):
@@ -654,11 +793,26 @@ def build_footings_on_grids(doc, footing_specs, x_grids, y_grids, library_dir=No
             is_lowest = bool(levels_sorted) and (lv.Id.IntegerValue == levels_sorted[0].Id.IntegerValue)
             if (float(lv.Elevation) > 0.1) and (not is_lowest):
                 continue
-            pick = str(sp.get("family_choice") or "Auto (Footings)").strip()
+            pick = str(sp.get("family_choice") or "Auto (Foundations)").strip()
             if pick not in sym_cache:
+                pref = "" if pick.lower().startswith("auto") else pick
                 s = _get_or_load_struct_symbol(
-                    doc, BuiltInCategory.OST_StructuralFoundation, preferred_name=pick,
+                    doc, BuiltInCategory.OST_StructuralFoundation, preferred_name=pref,
                     library_dir=library_dir, sub_dir="Structural Foundations", fallback_rels=fb_ftgs)
+                if s is None and library_dir:
+                    # Last-resort scan for ANY *Footing-Rectangular*.rfa (handles both M_ metric & imperial!)
+                    sf_dir = os.path.join(str(library_dir), "Structural Foundations")
+                    if os.path.isdir(sf_dir):
+                        for root, _, files in os.walk(sf_dir):
+                            for fn in files:
+                                if "footing-rectangular" in fn.lower() and fn.lower().endswith(".rfa"):
+                                    s = _get_or_load_struct_symbol(
+                                        doc, BuiltInCategory.OST_StructuralFoundation, preferred_name=fn,
+                                        library_dir=library_dir, sub_dir="Structural Foundations", fallback_rels=fb_ftgs)
+                                    if s is not None:
+                                        break
+                            if s is not None:
+                                break
                 if s is not None and not s.IsActive:
                     try:
                         s.Activate()
@@ -669,9 +823,28 @@ def build_footings_on_grids(doc, footing_specs, x_grids, y_grids, library_dir=No
             if sym is None:
                 errors.append("No Structural Foundation family available for {0}".format(sp.get("bf_id")))
                 continue
-            pt = XYZ(fx, fy, lv.Elevation)
+            gk = str(sp["grid"]).strip().upper()
+            if gk in col_bottom_z_map:
+                ftg_top_z = float(col_bottom_z_map[gk])
+            else:
+                story_h = (float(levels_sorted[1].Elevation) - float(lv.Elevation)) if len(levels_sorted) >= 2 else 10.0
+                ftg_top_z = float(lv.Elevation) - round(max(1.0, story_h * float(extend_below_pct or 0.15)), 4)
+            pt = XYZ(fx, fy, ftg_top_z)
             inst = doc.Create.NewFamilyInstance(pt, sym, lv, StructuralType.Footing)
-            created.append({"bf_id": str(sp.get("bf_id") or ""), "element_id": inst.Id.IntegerValue})
+            off_val = ftg_top_z - float(lv.Elevation)
+            for bip in (BuiltInParameter.INSTANCE_ELEVATION_PARAM, BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM):
+                p = inst.get_Parameter(bip)
+                if p is not None and not p.IsReadOnly:
+                    try:
+                        p.Set(off_val)
+                        break
+                    except Exception:
+                        pass
+            created.append({
+                "bf_id": str(sp.get("bf_id") or ""),
+                "element_id": inst.Id.IntegerValue,
+                "top_z_ft": round(ftg_top_z, 4),
+            })
         except Exception as ex:
             errors.append("Footing {0} failed: {1}".format(sp.get("bf_id"), ex))
     return {"created": created, "errors": errors}

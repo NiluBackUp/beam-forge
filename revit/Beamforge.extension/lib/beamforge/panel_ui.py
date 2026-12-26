@@ -1084,8 +1084,8 @@ def _set_revit_length_unit(active_doc, unit_label):
         return False, "Failed to change Revit units: " + str(ex)
 
 
-def _show_pdf_preview_dialog(row):
-    """Open a clean WPF preview popup for a single PDF sheet row."""
+def _show_pdf_preview_dialog(row, on_changed=None):
+    """Open a clean WPF preview popup for a single PDF sheet row with direct Assign Level / Role control."""
     if not HAS_WPF or not row:
         return
     try:
@@ -1106,6 +1106,20 @@ def _show_pdf_preview_dialog(row):
         root = DockPanel()
         root.Margin = Thickness(10)
 
+        def _build_meta_text():
+            cur_role_lbl = ROLE_TO_LABEL.get(row.get("role") or "reference", "Reference")
+            cur_vn = str(row.get("suggestedFloorName") or row.get("floorName") or "")
+            parts = ["Role: " + cur_role_lbl]
+            if cur_vn:
+                parts.append("Revit View: " + cur_vn)
+            if row.get("sheetNumber"):
+                parts.append("Sheet: " + str(row.get("sheetNumber")))
+            if row.get("scaleHint"):
+                parts.append("Scale: " + str(row.get("scaleHint")))
+            if row.get("unitHint"):
+                parts.append("Units: " + str(row.get("unitHint")))
+            return "   |   ".join(parts)
+
         # Header
         hdr = Border()
         hdr.Background = _hex_brush("#F5F5F5")
@@ -1120,17 +1134,8 @@ def _show_pdf_preview_dialog(row):
         ht1.FontSize = 13.0
         ht1.FontWeight = FontWeights.SemiBold
         ht1.Foreground = _hex_brush(_HEX_TEXT)
-        meta_parts = ["Role: " + role_lbl]
-        if view_name:
-            meta_parts.append("Revit View: " + view_name)
-        if row.get("sheetNumber"):
-            meta_parts.append("Sheet: " + str(row.get("sheetNumber")))
-        if row.get("scaleHint"):
-            meta_parts.append("Scale: " + str(row.get("scaleHint")))
-        if row.get("unitHint"):
-            meta_parts.append("Units: " + str(row.get("unitHint")))
         ht2 = TextBlock()
-        ht2.Text = "   |   ".join(meta_parts)
+        ht2.Text = _build_meta_text()
         ht2.FontSize = 11.0
         ht2.Foreground = _hex_brush(_HEX_MUTED)
         ht2.TextWrapping = TextWrapping.Wrap
@@ -1139,25 +1144,59 @@ def _show_pdf_preview_dialog(row):
         hdr.Child = hsp
         root.Children.Add(hdr)
 
-        # Bottom buttons
+        # Bottom controls: direct Level / Role selector + Assign Level / Role button + Close
         btn_row = StackPanel()
         btn_row.Orientation = Orientation.Horizontal
         btn_row.HorizontalAlignment = HorizontalAlignment.Right
+        btn_row.VerticalAlignment = VerticalAlignment.Center
         btn_row.Margin = Thickness(0, 8, 0, 0)
         DockPanel.SetDock(btn_row, Dock.Bottom)
-        if src_path and os.path.isfile(src_path):
-            b_open = Button()
-            b_open.Content = "Open PDF File"
-            b_open.Height = 26
-            b_open.Padding = Thickness(12, 0, 12, 0)
-            b_open.Margin = Thickness(0, 0, 8, 0)
-            def _open_src(s, a):
+
+        lbl_role = TextBlock()
+        lbl_role.Text = "Level / Role:"
+        lbl_role.FontSize = 11.0
+        lbl_role.FontWeight = FontWeights.SemiBold
+        lbl_role.Foreground = _hex_brush(_HEX_TEXT)
+        lbl_role.VerticalAlignment = VerticalAlignment.Center
+        lbl_role.Margin = Thickness(0, 0, 6, 0)
+        btn_row.Children.Add(lbl_role)
+
+        cmb_prev_role = ComboBox()
+        cmb_prev_role.Width = 175
+        cmb_prev_role.Height = 26
+        cmb_prev_role.FontSize = 10.8
+        cmb_prev_role.Margin = Thickness(0, 0, 8, 0)
+        cmb_prev_role.VerticalAlignment = VerticalAlignment.Center
+        sel_i = 0
+        for ri, (_, r_lbl) in enumerate(ROLE_OPTIONS):
+            cmb_prev_role.Items.Add(r_lbl)
+            if r_lbl == role_lbl:
+                sel_i = ri
+        cmb_prev_role.SelectedIndex = sel_i
+        btn_row.Children.Add(cmb_prev_role)
+
+        b_assign = Button()
+        b_assign.Content = "Assign Level / Role"
+        b_assign.Height = 26
+        b_assign.Padding = Thickness(12, 0, 12, 0)
+        b_assign.Margin = Thickness(0, 0, 8, 0)
+        b_assign.ToolTip = "Apply the selected Level or Role directly to this PDF sheet/view."
+        def _apply_role(s, a):
+            if cmb_prev_role.SelectedItem is None:
+                return
+            picked_lbl = str(cmb_prev_role.SelectedItem)
+            new_role = LABEL_TO_ROLE.get(picked_lbl, "reference")
+            row["role"] = new_role
+            row["selected"] = (new_role != "ignore")
+            ht2.Text = _build_meta_text()
+            if on_changed is not None:
                 try:
-                    os.startfile(src_path)
+                    on_changed()
                 except Exception:
                     pass
-            b_open.Click += _open_src
-            btn_row.Children.Add(b_open)
+        b_assign.Click += _apply_role
+        btn_row.Children.Add(b_assign)
+
         b_close = Button()
         b_close.Content = "Close"
         b_close.Height = 26
@@ -1295,9 +1334,6 @@ def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn=None,
             pt = TextBlock(); pt.Text = "PDF"; pt.FontSize = 10
             pt.Foreground = b_muted; pt.HorizontalAlignment = HorizontalAlignment.Center; pt.VerticalAlignment = VerticalAlignment.Center
             btn_prev.Content = pt
-        def _bind_prev(r_ref, b_ref):
-            b_ref.Click += lambda s, a: _show_pdf_preview_dialog(r_ref)
-        _bind_prev(row, btn_prev)
         Grid.SetColumn(btn_prev, 1); g.Children.Add(btn_prev)
 
         # Col 2: PDF Sheet / File Name
@@ -1307,7 +1343,7 @@ def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn=None,
         nm.TextWrapping = TextWrapping.Wrap; nm.Margin = Thickness(2, 0, 6, 0)
         Grid.SetColumn(nm, 2); g.Children.Add(nm)
 
-        # Col 3: Assigned Level / Role Dropdown
+        # Col 3: Assigned Level / Role Dropdown (created before preview binding so preview stays in sync!)
         cmb = ComboBox()
         cmb.Height = 24; cmb.FontSize = 10.8; cmb.VerticalAlignment = VerticalAlignment.Center; cmb.Margin = Thickness(0, 0, 6, 0)
         cur_lbl = ROLE_TO_LABEL.get(row.get("role") or "reference", "Reference")
@@ -1317,6 +1353,17 @@ def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn=None,
             if r_lbl == cur_lbl: sel_idx = r_i
         cmb.SelectedIndex = sel_idx
         Grid.SetColumn(cmb, 3); g.Children.Add(cmb)
+
+        def _bind_prev(r_ref, b_ref, c_ref):
+            def _on_prev_role_changed():
+                new_lbl = ROLE_TO_LABEL.get(r_ref.get("role") or "reference", "Reference")
+                for ci_i, (_, lbl_opt) in enumerate(ROLE_OPTIONS):
+                    if lbl_opt == new_lbl:
+                        c_ref.SelectedIndex = ci_i
+                        break
+                on_change()
+            b_ref.Click += lambda s, a: _show_pdf_preview_dialog(r_ref, on_changed=_on_prev_role_changed)
+        _bind_prev(row, btn_prev, cmb)
 
         # Col 4: Editable Revit View Name
         vname_tb = TextBox()
@@ -2223,7 +2270,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     btn_nav_w_intake = _wiz_nav_btn("1  Intake", "Step 1: load PDF and auto-bind Revit project & units (Ctrl+1)")
     btn_nav_w_assign = _wiz_nav_btn("2  Assign", "Step 2: preview PDFs, assign roles & Revit view names (Ctrl+2)")
     btn_nav_w_grids = _wiz_nav_btn("3  Grids", "Step 3: study PDF context, Levels & Grids (Ctrl+3)")
-    btn_nav_w_structure = _wiz_nav_btn("4  Structure", "Step 4: grid-anchored Walls (W1 CoreExt / W2 CoreInt), Columns, Beams & Foundations (Ctrl+4)")
+    btn_nav_w_structure = _wiz_nav_btn("4  Structure", "Step 4: grid-anchored F1/C1/W1/W2/B1/S1 (Exact Z-Stack, Dual Path GLRS) (Ctrl+4)")
     for wk, wb in (("w_intake", btn_nav_w_intake), ("w_assign", btn_nav_w_assign),
                    ("w_grids", btn_nav_w_grids), ("w_structure", btn_nav_w_structure)):
         wiz_nav_map[wk] = wb; nav_sp.Children.Add(wb)
