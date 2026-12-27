@@ -5,7 +5,7 @@ try:
 except ImportError:
     import queue as Queue
 import threading
-from beamforge import builder, documentation_builder, qa_filters_views, sample_rule_extractor, site_environment_builder, vg_sync
+from beamforge import builder, documentation_builder, qa_filters_views, revit_builder_v2, rule_engine, sample_rule_extractor, site_environment_builder, vg_sync
 
 try:
     from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
@@ -73,6 +73,11 @@ if HAS_UI:
                         item.result = sample_rule_extractor.extract_general_rules(doc, output_path=(item.payload or {}).get("outputPath"))
                     elif item.kind == "environment_run":
                         item.result = site_environment_builder.run_environment(doc, env=item.env, payload=item.payload)
+                    elif item.kind == "build_v2":
+                        raw_model = (item.payload or {}).get("model") or {}
+                        enlarged = (item.payload or {}).get("enlargedColumns")
+                        re_res = rule_engine.run_rule_engine(raw_model, enlarged_cols=enlarged)
+                        item.result = revit_builder_v2.build_model_v2(doc, re_res["model"])
                     else:
                         item.result = builder.execute_job(doc, item.env, item.payload)
                 except Exception as ex:

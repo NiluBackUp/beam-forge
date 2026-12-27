@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beamforge.local/contracts/building-model.v2.schema.json",
+  "title": "Beamforge Canonical Building Model Contract v2.0",
+  "description": "Single versioned JSON building model shared by DWG, PDF vector, and PDF scan adapters, the pure Rule Engine (no Revit dependency), User Review UI, and Revit Builder. Enforces provenance (sourceSheet, confidence, assumption), no silent defaults, foundation-sheet-only footings, elevation/section-only levels, and non-suppressed Revit warnings.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "project",
+    "sources",
+    "scale",
+    "levels",
+    "grids",
+    "columns",
+    "beams",
+    "walls",
+    "openings",
+    "slabs",
+    "footings",
+    "reviewIssues",
+    "revitWarnings"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "2.0" },
+    "project": {
+      "type": "object",
+      "required": ["name", "units"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "units": { "type": "string", "enum": ["mm", "ft-in", "decimal-feet", "m"] },
+        "coordinateSystem": { "type": "string", "default": "project-internal-ft" }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "description": "Every ingested drawing sheet/file with explicit sheet kind so the Rule Engine can enforce elevation/section-only levels and foundation-only footings.",
+      "items": {
+        "type": "object",
+        "required": ["sheetId", "fileName", "adapter", "sheetKind"],
+        "properties": {
+          "sheetId": { "type": "string", "minLength": 1 },
+          "fileName": { "type": "string", "minLength": 1 },
+          "adapter": { "type": "string", "enum": ["dwg", "dxf", "pdf_vector", "pdf_scan"] },
+          "sheetKind": {
+            "type": "string",
+            "enum": [
+              "floor_plan",
+              "enlarged_plan",
+              "roof_plan",
+              "foundation_plan",
+              "elevation",
+              "section",
+              "schedule",
+              "notes",
+              "cover",
+              "unknown"
+            ]
+          },
+          "pageNumber": { "type": ["integer", "null"], "minimum": 1 },
+          "titleText": { "type": ["string", "null"] },
+          "parentSheetId": { "type": ["string", "null"] },
+          "levelHint": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "scale": {
+      "type": "object",
+      "required": ["status", "source", "confidence"],
+      "properties": {
+        "status": { "type": "string", "enum": ["derived", "confirmed", "blocked_missing_scale"] },
+        "source": { "type": "string", "enum": ["grid_dimensions", "cad_insunits", "dimension_text", "user_confirmed", "missing"] },
+        "unitsPerDrawingUnit": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "pixelsPerFoot": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "originPx": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/point2d" }] },
+        "affineResidualPx": { "type": ["number", "null"], "minimum": 0 },
+        "sourceSheet": { "type": ["string", "null"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "assumption": { "type": ["string", "null"] }
+      }
+    },
+    "levels": {
+      "type": "array",
+      "description": "Levels MUST come from elevation or section drawings only. Never invent levels or silent story heights.",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "name", "elevationFt", "elevationSourceKind"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "elevationFt": { "type": ["number", "null"] },
+              "elevationSourceKind": { "type": "string", "enum": ["elevation", "section", "user_confirmed", "missing"] },
+              "isRoof": { "type": "boolean" },
+              "isBasement": { "type": "boolean" }
+            }
+          }
+        ]
+      }
+    },
+    "grids": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "label", "axis", "positionFt"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "axis": { "type": "string", "enum": ["X", "Y"] },
+              "positionFt": { "type": "number" },
+              "isDerivedFromDimension": { "type": "boolean" }
+            }
+          }
+        ]
+      }
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "mark", "levelId", "centerFt", "lockedToGrid"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "mark": { "type": "string", "minLength": 1 },
+              "levelId": { "type": "string", "minLength": 1 },
+              "topLevelId": { "type": ["string", "null"] },
+              "centerFt": { "$ref": "#/$defs/point2d" },
+              "gridLabel": { "type": ["string", "null"] },
+              "lockedToGrid": { "type": "boolean" },
+              "shape": { "type": ["string", "null"], "enum": ["square", "rectangular", "round", null] },
+              "widthIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "depthIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "diameterIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "rotationDeg": { "type": "number" },
+              "typeNameVerbatim": { "type": ["string", "null"] },
+              "sizeSource": { "type": "string", "enum": ["schedule", "label", "enlarged_plan", "dwg_geometry", "user_confirmed", "missing"] }
+            }
+          }
+        ]
+      }
+    },
+    "beams": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "mark", "levelId", "startFt", "endFt", "trimmedToColumnFaces"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "mark": { "type": "string", "minLength": 1 },
+              "levelId": { "type": "string", "minLength": 1 },
+              "startFt": { "$ref": "#/$defs/point2d" },
+              "endFt": { "$ref": "#/$defs/point2d" },
+              "widthIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "depthIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "trimmedToColumnFaces": { "type": "boolean" },
+              "startSupportId": { "type": ["string", "null"] },
+              "endSupportId": { "type": ["string", "null"] },
+              "typeNameVerbatim": { "type": ["string", "null"] }
+            }
+          }
+        ]
+      }
+    },
+    "walls": {
+      "type": "array",
+      "description": "Walls exist ONLY where explicitly drawn; end at column faces with zero overlaps; top attaches to beam soffit else slab soffit.",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "mark", "kind", "levelId", "startFt", "endFt", "topTarget", "drawnExplicitly"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "mark": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "enum": ["exterior", "interior_partition", "shear_wall", "retaining", "parapet"] },
+              "levelId": { "type": "string", "minLength": 1 },
+              "topLevelId": { "type": ["string", "null"] },
+              "startFt": { "$ref": "#/$defs/point2d" },
+              "endFt": { "$ref": "#/$defs/point2d" },
+              "thicknessIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "locationLine": { "type": "string", "enum": ["CoreExterior", "CoreInterior", "WallCenterline"] },
+              "topTarget": { "type": "string", "enum": ["beam_soffit", "slab_soffit", "parapet_height", "user_confirmed"] },
+              "topOffsetFt": { "type": ["number", "null"] },
+              "drawnExplicitly": { "type": "boolean" },
+              "trimmedToColumnFaces": { "type": "boolean" },
+              "typeNameVerbatim": { "type": ["string", "null"] }
+            }
+          }
+        ]
+      }
+    },
+    "openings": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "mark", "kind", "levelId", "hostWallId", "centerFt"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "mark": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "enum": ["door", "window", "wall_opening"] },
+              "levelId": { "type": "string", "minLength": 1 },
+              "hostWallId": { "type": ["string", "null"] },
+              "centerFt": { "$ref": "#/$defs/point2d" },
+              "widthIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "heightIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "sillIn": { "type": ["number", "null"], "minimum": 0 },
+              "typeNameVerbatim": { "type": ["string", "null"] }
+            }
+          }
+        ]
+      }
+    },
+    "slabs": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "mark", "levelId", "boundaryFt"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "mark": { "type": "string", "minLength": 1 },
+              "levelId": { "type": "string", "minLength": 1 },
+              "boundaryFt": {
+                "type": "array",
+                "minItems": 3,
+                "items": { "$ref": "#/$defs/point2d" }
+              },
+              "voidsFt": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "minItems": 3,
+                  "items": { "$ref": "#/$defs/point2d" }
+                }
+              },
+              "thicknessIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "isRoof": { "type": "boolean" },
+              "typeNameVerbatim": { "type": ["string", "null"] }
+            }
+          }
+        ]
+      }
+    },
+    "footings": {
+      "type": "array",
+      "description": "Footings and foundations MUST come strictly from foundation drawings or schedules.",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/provenance" },
+          {
+            "type": "object",
+            "required": ["id", "mark", "levelId", "centerFt", "sourceIsFoundationDoc"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "mark": { "type": "string", "minLength": 1 },
+              "levelId": { "type": "string", "minLength": 1 },
+              "hostColumnId": { "type": ["string", "null"] },
+              "centerFt": { "$ref": "#/$defs/point2d" },
+              "widthIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "lengthIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "thicknessIn": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+              "sourceIsFoundationDoc": { "type": "boolean" },
+              "typeNameVerbatim": { "type": ["string", "null"] }
+            }
+          }
+        ]
+      }
+    },
+    "reviewIssues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["issueId", "severity", "code", "message", "elementIds", "resolved"],
+        "properties": {
+          "issueId": { "type": "string", "minLength": 1 },
+          "severity": { "type": "string", "enum": ["info", "flagged", "blocked"] },
+          "code": { "type": "string", "minLength": 1 },
+          "message": { "type": "string", "minLength": 1 },
+          "elementIds": { "type": "array", "items": { "type": "string" } },
+          "sourceSheet": { "type": ["string", "null"] },
+          "assumption": { "type": ["string", "null"] },
+          "resolved": { "type": "boolean" },
+          "resolutionNote": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "revitWarnings": {
+      "type": "array",
+      "description": "Verbatim warnings emitted by Revit IFailuresPreprocessor — never suppressed.",
+      "items": {
+        "type": "object",
+        "required": ["category", "severity", "description", "elementIds"],
+        "properties": {
+          "category": { "type": "string" },
+          "severity": { "type": "string", "enum": ["warning", "error", "document_corruption"] },
+          "failureDefId": { "type": ["string", "null"] },
+          "description": { "type": "string" },
+          "elementIds": { "type": "array", "items": { "type": "integer" } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "point2d": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["sourceSheet", "confidence", "assumption", "reviewStatus", "flags"],
+      "properties": {
+        "sourceSheet": { "type": "string", "minLength": 1 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "assumption": { "type": ["string", "null"] },
+        "reviewStatus": { "type": "string", "enum": ["confirmed", "flagged", "blocked"] },
+        "flags": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}
