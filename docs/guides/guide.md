@@ -257,3 +257,39 @@ Steps **1 Intake → 2 Assign (PDF / DWG / DXF) → 3 Grids & Levels → 4 Struc
   - Audit: [phase0-architecture-audit.md](../audit/phase0-architecture-audit.md) | DWG spec: [dwg-adapter-behavior-spec.md](../specs/dwg-adapter-behavior-spec.md)
   - Schema: [building-model.v2.schema.json](../../contracts/building-model.v2.schema.json) + `building_model_schema.py` (mandatory provenance `sourceSheet`/`confidence`/`assumption`/`reviewStatus`, no silent defaults, elevation/section-only levels, foundation-only footings, drawn-only walls).
   - Pure zero-Revit `rule_engine.py`, Teigha-free `dwg_adapter.py`, `pdf_adapters.py`, `review_ui.py`, and `revit_builder_v2.py` (`TransactionGroup` + 1 `Transaction`/category + `_DocCache` + non-suppressing `WarningCollector` adapted with Clear BSD attribution from `ian-quinn/manicotti`). No verbatim code copied from `mcc-amplify-v5` (no license file).
+
+### 14. Binary `.dwg` Support (`ACadSharp`), Multi-Sheet Splitting, Horizun Multi-Agent Architecture, Step `5 QC` & Zero Default Wall Offsets (2026-12-27)
+- **Teigha-Free Binary `.dwg` Reader (`src/Beamforge.Core/Cad/ACadSharpDwgReader.cs`, `ACadSharp 3.8.67`, MIT License):**
+  - Reads binary `.dwg` (`AC1009`–`AC1032`) and `.dxf` in pure managed C# with zero Teigha DLLs or AutoCAD dependency; reads `$INSUNITS`, expands recursive `INSERT` blocks (`maxDepth = 3`), extracts `Line`, `LwPolyline`, `Polyline2D`, `Arc` (handled above `Circle` so `CS8120` never occurs), `Circle`, `TextEntity`, `MText`, and `Dimension`.
+  - **Outlier-resistant rendering:** Computes `0.5%..99.5%` percentile core bounds whenever no explicit sheet frame is given, preventing stray far-outlier entities (e.g. a mirrored fixture line at `-28191.9 ft`) from crushing an entire drawing into a corner speck.
+  - **Automatic Model Space sheet-frame slicing (`CadSheetSlice`):** Detects closed 4-vertex sheet border `LwPolyline` rectangles (`40..800 ft × 30..600 ft`, aspect `0.5..2.5`), deduplicates concentric inner/mid/outer frames (keeping outermost), skips empty boxes (`< 25` lines), orders top-to-bottom / left-to-right, and renders each sheet to a crisp `1600×1130` PNG with layer-aware Z-ordering (`hatch/furn/slab → grid → footing → wall → dashed orange beam → door/window → column`) and clean bitmap labels (`'`, `&`, up to `80` chars).
+  - **Clean MText decoding:** Strips `\pxq[lcrj];` / `\p` formatting codes **before** collapsing whitespace and converts `%%P` → `+/-`, `%%D` → `DEG`, `%%C` → `DIA`.
+  - **Intake integration (`src/Beamforge.Core/Geometry/DrawingIntakeClassifier.cs`):** Emits one `DrawingIntakeItem` per detected DWG/DXF sheet with its own PNG preview, `.cad.json`, and `.cadtext.txt` sidecar, and merges batch Windows OCR results without overwriting pre-seeded CAD vector text on mixed PDF+DWG uploads.
+  - **Backend deployment note:** When updating `%LOCALAPPDATA%\Programs\Beamforge\`, both `Beamforge.exe` and `Beamforge.Backend.exe` hold locks on `Beamforge.Core.dll`; stop both before copying updated binaries and `ACadSharp.dll`, and verify live via `GET /api/licence/status` and `POST /api/autorun/intake`.
+- **Format-Aware Assign UI & Multi-View Cropping (`panel_ui.py`, `wizard_ui.py`, `pdf_sheet_splitter.py`):**
+  - Added `_drawing_badge(row)` (`DWG` / `DXF` / `IMG` / `PDF`) across Step 2 Assign thumbnails, Step 4 overlay thumbnails, tooltips, and preview dialog title/empty-state hints (no more `"PDF"` label on `.dwg` files).
+  - Upgraded preview decode size to `900×640` (`DecodePixelWidth = 1800`) and fixed `_bind_prev` callback (`on_change()` → `on_changed_fn()`).
+  - Multi-view Vision splitter prompt explicitly handles PDF, DWG, and DXF sheets (`.NET System.Drawing` writes each cropped sub-view PNG inside Revit 2024 IronPython 2.7). Verified on a real 5-sheet `AC1032` residential working drawing: **`5/5` A1 sheets → `12/12` sub-views (`0` errors)** and live Vision extracted **`7/7` levels (`+0` to `+13850 mm`), `7/7` X-grids, and `8/8` Y-grids**.
+- **Step `5 QC` Structural Clash Checker (`clash_checker.py`, `wizard_ui.py`, `panel_ui.py`):**
+  - Ported the user's `StructClashCheck` coordination workflow: Set A/B category checkboxes, 8-color `COLOR_RGB_MAP`, `0–250 mm` tolerance slider (`default 20 mm`), colored 3D clash view (`Clash Check (<tol>mm)`), `BF_CLASH_MARKER` `DirectShape` cubes, `Auto-Resolve Clashes` (`JoinGeometry` + guarded beam/wall soffit drop), and `View`/`Reviewed` highlight workflow (`BLUE`/`RED`, `ElementId(Int64)`, `ShowElements` → `ZoomAndCenterRectangle` → `SetElementIds`).
+- **Horizun Multi-Agent Architecture (`docs/architecture/horizun-multi-agent-architecture.md`):**
+  - Integrated directly inside pyRevit with **Apache License 2.0 attribution** to `HorizunGroup/horizun-revit-mcp` (Copyright 2026 Horizun Group) — **zero external MCP client** and **zero arbitrary AI-generated Python execution**:
+    - `horizun_reconcile.py` (Revit-free verification arithmetic + `judge_rehearsal`)
+    - `horizun_tool_contract.py` (11 typed Revit operations + `export_gemini_function_declarations()`)
+    - `horizun_guard.py` (`SilentRollbackException`, `guard_commit`/`guard_assimilate`/`guard_rollback`, single-use expiring `RehearsalTokenStore`, `validate_pre_write_items`)
+    - `horizun_dispatcher.py` (bounded 16-slot FIFO `ExternalEvent` dispatcher with `QUEUE_FULL` backpressure + JSONL log at `%LOCALAPPDATA%\Beamforge\horizun-exec-log.jsonl`)
+    - `horizun_revit_tools.py` (concrete Revit handlers reusing `grid_anchored_builder`, `dwg_adapter`, and `revit_builder_v2._attach_warning_collector`)
+    - `structural_agents.py` (7-agent orchestra enforcing `Foundation → Column → Beam → Slab → QA` gates; rehearsal previews all stages, apply blocks downstream until upstream verified)
+    - `external_event.py` (`horizun_dispatch` route)
+  - Sleek sidebar cleanup in `panel_ui.py`: main sidebar shows `1 Intake`, `2 Assign`, `3 Grids`, `4 Structure`, `5 QC`, `Settings`, collapsed `More` (`Auto Run`, `Manual`, `CSM Library`, `Agents`, `VG & Sync`), and `Exit`.
+- **Permanent Rule — Zero Default Wall Offsets (Level-to-Level, 2026-12-27):**
+  - **Mistake & Root Cause:** `build_walls_on_grids` forced a default negative `WALL_TOP_OFFSET = -(slab_thk_ft + beam_depth_ft) = -1.50 ft`. On plinth/short stories (e.g. `GROUND LVL +0 mm` → `GROUND FLOOR LVL +350 mm = 1.1483 ft`), `1.1483 - 1.50 = -0.3517 ft < 0`, triggering **9 un-ignorable Revit errors** (`"The top of the Wall is lower than the base of the Wall."`, OK button disabled).
+  - **Permanent Fix (`grid_anchored_builder.py`, `revit_builder_v2.py`, `builder.py`, `clash_checker.py`, `wizard_ui.py`):**
+    - Default wall `Base Offset = 0.0` and `Top Offset = 0.0` everywhere — walls connect cleanly **level-to-level**.
+    - Pure Revit-free `compute_safe_wall_level_span(...)` resets non-zero offsets to `0.0` whenever `(top + top_off) - (base + base_off) < 0.25 ft`, and detaches top constraint with safe unconnected height if two levels coincide or invert.
+    - Always write Revit wall parameters in strict order: `WALL_BASE_OFFSET (0.0)` → `WALL_HEIGHT_TYPE (top_lv)` → `WALL_TOP_OFFSET (0.0)`.
+    - Columns (`build_columns_on_grids`) and `Auto-Resolve` (`clash_checker.py`) also clamp negative drops on short stories (`< 1.0 ft` wall height / `<= abs(drop) + 0.5 ft` story height).
+- **Verified Baselines (2026-12-27):**
+  - `WALL_SPAN_PLAYTEST_PASS (5/5)`, `HORIZUN_MULTI_AGENT_TESTS_PASS (6/6)`, `V2_PIPELINE_E2E_TESTS_PASS (6/6)`, `STRUCTURE_TYPE_CATALOG_TESTS_PASS (7/7)`, `RULE_ENGINE_V2_TESTS_PASS`, `BUILDING_MODEL_V2_TESTS_PASS (8/8)`, `DWG_ADAPTER_TESTS_PASS (3/3)`.
+  - `Beamforge.Backend` & `Beamforge.Tests`: `0 Warning(s), 0 Error(s)`; `Beamforge.Tests` `65 passed, 0 failed, 1 blocked` (`07. Installer` blocked only while Revit 2024 is open).
+
