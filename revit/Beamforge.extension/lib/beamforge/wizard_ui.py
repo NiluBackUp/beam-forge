@@ -133,14 +133,14 @@ def build_wizard(ctx):
         return row, vals
 
     # ---------------------------------------------------------------
-    # PAGE 1 — INTAKE (PDF only for now; Project Name & Units auto-read from Revit)
+    # PAGE 1 — INTAKE (PDF, DWG, DXF; Project Name & Units auto-read from Revit)
     # ---------------------------------------------------------------
     pg_intake, sp_intake = _new_page()
-    sp_intake.Children.Add(_lbl("Step 1 — Intake: upload a PDF drawing set.", bold=True, size=13.0))
-    hint = _lbl("Project name and input units are read automatically from your open Revit project. PDF only for now (DWG & IFC coming later).",
+    sp_intake.Children.Add(_lbl("Step 1 — Intake: upload a PDF or DWG / DXF drawing set.", bold=True, size=13.0))
+    hint = _lbl("Project name and input units are read automatically from your open Revit project. Supports PDF, DWG, and DXF (IFC coming later).",
                 fg=_hex_brush(_HEX_MUTED), size=11.0)
     hint.TextWrapping = TextWrapping.Wrap; hint.Margin = Thickness(0, 2, 0, 8); sp_intake.Children.Add(hint)
-    gb_i, sp_i = _group("1 — Revit context & PDF intake")
+    gb_i, sp_i = _group("1 — Revit context & PDF / DWG intake")
     init_pname = str(state.get("projectName") or "Open a Revit project")
     init_units = str(state.get("revitUnitsLabel") or "ft")
     init_usys = str(state.get("revitUnitSystem") or "imperial")
@@ -161,13 +161,13 @@ def build_wizard(ctx):
         row_i_units.Children.Add(_uw)
     sp_i.Children.Add(row_i_units)
     row_i = WrapPanel(); sp_i.Children.Add(row_i)
-    btn_pdf = _big("Upload PDF", "Open a PDF file. Beamforge detects every page, runs OCR, and auto-assigns roles & view names.")
+    btn_pdf = _big("Upload PDF / DWG", "Open PDF, DWG, or DXF files. Beamforge detects every page/sheet, runs OCR or CAD layer mapping, and auto-assigns roles & view names.")
     btn_domain = _big("Domain Guard Check", "Check the drawing domain. A marine vessel plan stops with HTTP 422 and zero fake elements.")
     btn_load_draft = _big("Load Draft", "Load the saved wizard draft from local data.")
     btn_i_next = _big("Next: 2 Assign  >", "Go to page assignment.")
     for b in (btn_pdf, btn_domain, btn_load_draft, btn_i_next):
         row_i.Children.Add(b)
-    lbl_i_status = _lbl("No PDF loaded yet. Click Upload PDF to start.", fg=_hex_brush(_HEX_MUTED))
+    lbl_i_status = _lbl("No PDF or DWG loaded yet. Click Upload PDF / DWG to start.", fg=_hex_brush(_HEX_MUTED))
     lbl_i_status.TextWrapping = TextWrapping.Wrap; lbl_i_status.Margin = Thickness(0, 4, 0, 4); sp_i.Children.Add(lbl_i_status)
     lbl_i_domain = _lbl("Domain guard: not checked.", fg=_hex_brush(_HEX_MUTED))
     lbl_i_domain.TextWrapping = TextWrapping.Wrap; sp_i.Children.Add(lbl_i_domain)

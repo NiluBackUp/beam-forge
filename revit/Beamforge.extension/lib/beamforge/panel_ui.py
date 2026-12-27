@@ -2752,9 +2752,14 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         except Exception as ex: _log("Select Folder failed: " + str(ex))
 
     def _on_ar_pdf(s, a):
-        dlg = OpenFileDialog(); dlg.Filter = "PDF Drawings|*.pdf"
+        dlg = OpenFileDialog()
+        dlg.Multiselect = True
+        dlg.Filter = "Drawings (PDF, DWG, DXF)|*.pdf;*.dwg;*.dxf|PDF Drawings|*.pdf|CAD Drawings|*.dwg;*.dxf"
         if dlg.ShowDialog():
-            state["intakePath"] = str(dlg.FileName); _do_intake({"filePaths": [state["intakePath"]]}, append=False)
+            paths = [str(f) for f in dlg.FileNames]
+            if paths:
+                state["intakePath"] = paths[0]
+                _do_intake({"filePaths": paths}, append=False)
 
     def _on_ar_pdf_append(s, a):
         dlg = OpenFileDialog()
