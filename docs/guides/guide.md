@@ -214,10 +214,46 @@ Every window (`W`/`W1`/`V`) and door (`M.D`/`D`/`D1`) **must** be validated agai
   - **Linked Frames, Meshing & Compatibility:** `1D/2D/3D` elements, orphan DOF prevention, linked axial+shear coupling, real column-to-column beams for predictable quad meshing
   - **Substructure & Transfer Members:** `-15%` underground `C1` extension + flush top-center `F1` footing; never leave discontinued upper columns floating without a transfer girder.
 
-### 11. Exact Z-Stack & Zero-Clash Structural Envelope (2026-12-27)
+### 11. Exact Z-Stack, LOD 300 Joint & Zero-Floating-Floor Bridge Gate (2026-12-27)
 At every story level `L` (slab thickness `t_s = 0.5 ft`, beam depth `d_b = 1.0 ft`):
 - **Slab `S1`:** spans `[L - t_s, L]` (top flush at Level `L`). **Never** place an unwanted floor slab at `GROUND LVL (0.0 ft)` when `F.F.L` exists above it!
-- **Beam `B1`:** spans `[L - t_s - d_b, L - t_s]` (trimmed inward `col_half_w_ft` to stop at column faces; top flush beneath slab soffit — zero beam-vs-slab clash).
-- **Column `C1`:** base at `L_base` (`-15%` underground on lowest level only), top at **`L_top - t_s - d_b`** (stops cleanly at the **bottom soffit of the beam** — never pokes through beams or slabs!).
+- **Beam `B1`:** spans `[L - t_s - d_b, L - t_s]` (trimmed inward `col_half_w_ft` to frame flush into column side faces; top flush beneath slab soffit — zero beam-vs-slab overlap, zero beam-vs-column overlap).
+- **Column `C1`:** base at `L_base` (`-15%` underground on lowest level only), top at **`L_top - t_s`** (BIMForum LOD 300: runs monolithically through the beam-column joint node right up to the **slab soffit** — eliminates the `1.0 ft` joint air gap!).
 - **Wall `W1/W2`:** base at `L_base`, top at **`L_top - t_s - d_b`** (stops cleanly at beam soffit, trimmed inward to column faces).
+- **Structural Continuity Bridge (`structural_bridge.py`):** Mandatory gate **before** any Revit `Transaction`:
+  - Resilient multi-provider Vision API call (`gemini` → `zai` → `groq` → `openrouter`) grounded on live `engineering_knowledge.py` guidelines — never silently produces a blank model.
+  - **Typical-floor continuity propagation:** Whenever intermediate levels are blank between the lowest and highest occupied floor (e.g., `3rd..8th FLOOR` blank between `2nd FLOOR` and `9th FLOOR ROOF PLAN`), automatically carries forward the supporting floor's `W1/W2/C1/B1/S1` frame vertically (never copying `F1` footings upward!).
+  - Blocks `Transaction.Start()` cleanly if missing grids, zero elements, or floating intermediate stories remain.
 - **5 QC Toolbar:** Streamlined to **`Run Structure QC`** (dedicated per-pair quota across `Walls vs Cols`, `Beams vs Cols`, `Beams vs Slabs`, `Foundations vs Foundations`, real world-space `ComputeCentroid()` XYZ) + **`Resolve Clashes`** (`JoinGeometry` + beam soffit drop) + per-row **`View`** (BLUE/RED highlight + zoom) and **`Mark OK`** (Yellow `USER OK`).
+
+### 12. Real 13-Level Structural Build Learnings (Revit 2024 Metric — `0` Warnings, 2026-12-27)
+Verified end-to-end on a 14-page multi-story building drawing set (`3` basements + Ground + `8` upper floors + Roof/Mumty, uniform `2.80 m` story height, `A..D × 1..4` grid, `0` warnings across `768+` native elements):
+- **`CompoundStructure.EndCap` rule:** When creating single-layer RC types via `CompoundStructure.CreateSingleLayerCompoundStructure(...)`, always set `EndCap = EndCapCondition.Exterior` for `WallType` and `EndCapCondition.NoEndCap` for `FloorType` (avoid modifying metal-deck templates like `CorusComFlor` directly).
+- **`OST_StructuralFoundation` filter:** Always chain `.OfClass(typeof(FamilySymbol))` when querying footing symbols so Foundation Slab `FloorType`s never trigger `InvalidCastException`.
+- **Unique `ALL_MODEL_MARK` discipline:** Never assign a shared category code (e.g., `"C1"`) to `ALL_MODEL_MARK` across multiple instances — Revit raises duplicate-Mark warnings. Store the **unique `BF_ID`** (`L1-C1-A1`, `L1-F1-A1`, `L2-B1-A1-B1`, `L1-S1-01`) in `Mark` and the short type code (`F1`/`C1`/`B1`/`S1`/`W1`/`W2`) in `Comments`.
+- **Multi-loop slab voids (`Floor.Create`):** Cut stair/lift shafts via clockwise inner `CurveLoop`s inset cleanly from outer edges (`0.20–0.40 m` clearance). For double-height spaces (`VOID TO 7th FLOOR`), end the slab cleanly at the supporting grid line (`y = 5.00`) and place a protective `1.10 m` balustrade along the void edge (starting past any adjacent core shear wall so walls never overlap).
+- **Per-level unique partitions (`W2`):** Never blindly copy ground-floor partitions upward when distinct floor plans exist (e.g., Registry, Switch Room, Coordinators, Info Desk, Staffs, Deputy Director, Director, Meeting Room, 8th Void). Start partitions at the inner face of adjacent core shear walls (`DisallowWallJoinAtEnd` at column/core faces) to maintain `0` overlapping-wall warnings.
+- **Rooms, Room Tags & Sections:** Create `ViewSection.CreateSection` cuts through both the core shaft and any double-height void + rooftop mumty headroom. Place **one `Room` + `NewRoomTag` per enclosed zone** (avoiding redundant rooms in open-corridor zones) and cross-check computed `Area (m²)` against printed plan areas.
+- **RFI Discipline (AR-only sets):** Architectural drawing sets typically omit footing sizes, concrete/steel grades, rebar, stirrups, and cover — flag an explicit **RFI revision cloud / note** instead of pretending assumed reinforcement is approved.
+
+### 13. Locked Pipeline (Steps 1–4), Vision 429 Failover, Structure Type Catalog & Clean-Room v2 Architecture (2026-12-27)
+Steps **1 Intake → 2 Assign (PDF / DWG / DXF) → 3 Grids & Levels → 4 Structure** are verified and locked:
+- **PDF + DWG + DXF in Assign (`panel_ui.py`, `wizard_ui.py`):** Step 2 (`Upload More PDF / DWG`) accepts `*.pdf;*.dwg;*.dxf` via `/api/autorun/intake`, keeping serial numbers, previews, editable levels/roles, and Revit view names unified across PDF and CAD inputs.
+- **Vision HTTP 429 Quota Failover & Persistent Disk Cache (`pdf_datum_extractor.py`, `pdf_sheet_splitter.py`, `structural_bridge.py`):**
+  - Never rely on a single Vision model (`gemini-3-flash-preview` free-tier daily quota exhausts quickly; `gemini-2.5-flash` / `2.5-flash-lite` return `404`).
+  - `call_gemini_with_model_fallback(...)` cascades `GEMINI_MODEL` → `GEMINI_FALLBACK_MODELS` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`, detects hard daily-quota `429` messages for instant failover, caches per-model cooldowns (`600s` quota / `3600s` 404 / `60s` RPM), and spaces requests by `1.5s`.
+  - Every successful Vision response is cached under `%LOCALAPPDATA%\Beamforge\vision-cache\` by `sha256(task + image + prompt)`, so re-runs and reloads burn `0` API calls.
+  - Multi-floor extraction preserves already-extracted floors if a later floor hits total quota exhaustion, handing gaps cleanly to `propagate_typical_floors(...)`.
+- **Structure Tab Restructure (`structure_type_catalog.py`, `docs/specs/bim-for-structure-tab.md`):**
+  - **`1. Define types (mm)`** starts with **1 default type mark per category only** (`C1 300×450`, `B1 230×450`, `S1 150`, `F1 1500×1500×450`), with **`+`** / **`-`** header buttons, per-row `S.No.`, editable mm fields, `Save`, and `×` remove — persisted to `%LOCALAPPDATA%\Beamforge\structure-types.json`.
+  - **`2. Extract and verify`** inherits defined mm types directly into extracted rows separated into distinct labeled sections (`Foundations`, `Columns`, `Walls`, `Beams`, `Slabs`), with per-section `S.No.` resetting at `1`, `Mark` dropdown sourced strictly from Section 1 (live-updating `Size (mm)`), **no `Sel` column**, **no `Type / Family` column**, and working **`Inspect`** button on every row.
+- **Gravity Load-Path & Closed Exterior `W1` Envelope (`structural_bridge.py`):**
+  - `enforce_vertical_load_path_and_envelope(...)` runs automatically before any Revit `Transaction`: enforces top-down column continuity (restoring missing intermediate-floor columns like dropped Grid `D` columns on `2 BASEMENT`) and closes truncated exterior `W1` walls flush to the outer grid rectangle (`A..D × 1..4`).
+- **Floor Slab Category Safety (`grid_anchored_builder.py`):**
+  - Always filter `FloorType` strictly by `BuiltInCategory.OST_Floors` in `build_slabs_on_levels` so Revit never selects the foundation-slab `"Standard"` type (`OST_StructuralFoundation`).
+- **Revit 2024 `Inspect` Zoom & Highlight Sequence (`wizard_ui.py`):**
+  - Always construct `ElementId(System.Int64(int(eid_val)))`, verify `doc.GetElement(eid)` exists, call `uidoc.ShowElements(id_list)` **first**, zoom the active `UIView` via `ZoomAndCenterRectangle(bb.Min - 4ft, bb.Max + 4ft)`, call `uidoc.Selection.SetElementIds(id_list)` **after**, then call `uidoc.RefreshActiveView()` and `SetForegroundWindow(uiapp.MainWindowHandle)`.
+- **Clean-Room v2 Foundation (Phases 0–6, Zero Teigha DLLs):**
+  - Audit: [phase0-architecture-audit.md](../audit/phase0-architecture-audit.md) | DWG spec: [dwg-adapter-behavior-spec.md](../specs/dwg-adapter-behavior-spec.md)
+  - Schema: [building-model.v2.schema.json](../../contracts/building-model.v2.schema.json) + `building_model_schema.py` (mandatory provenance `sourceSheet`/`confidence`/`assumption`/`reviewStatus`, no silent defaults, elevation/section-only levels, foundation-only footings, drawn-only walls).
+  - Pure zero-Revit `rule_engine.py`, Teigha-free `dwg_adapter.py`, `pdf_adapters.py`, `review_ui.py`, and `revit_builder_v2.py` (`TransactionGroup` + 1 `Transaction`/category + `_DocCache` + non-suppressing `WarningCollector` adapted with Clear BSD attribution from `ian-quinn/manicotti`). No verbatim code copied from `mcc-amplify-v5` (no license file).

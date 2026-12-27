@@ -12,9 +12,12 @@ Naive full-page OCR keyword matching fails catastrophically on **General Notes**
 ### Mandatory Priority Order
 1. **Sheet Number Prefix + Drawing Title (Highest Priority)**
    - **Reference / Non-Buildable (`role = "reference"`, `selected = False`):**
-     - Title or sheet text matches: `COVER SHEET`, `TITLE SHEET`, `DRAWING SET LIST`, `GENERAL NOTES`, `NOTES`, `SPECIFICATIONS`, `SITE PLAN`, `LOCATION PLAN`, `KEY PLAN`, `CODE ANALYSIS`, `ROOF PLAN`.
+     - Title or sheet text matches: `COVER SHEET`, `TITLE SHEET`, `DRAWING SET LIST`, `GENERAL NOTES`, `NOTES`, `SPECIFICATIONS`, `SITE PLAN`, `LOCATION PLAN`, `KEY PLAN`, `CODE ANALYSIS`.
      - Sheet number matches `A0xx` / `G0xx` / `T0xx` (cover, site, general notes) with no explicit floor plan title.
      - Scale is `NTS` (Not To Scale) with `NOTES` / `LEGEND` / `INDEX`.
+   - **Roof / Terrace Plan (`role = "roof_plan"`, `selected = True` — topmost part of building):**
+     - Title matches: `ROOF PLAN`, `ROOF FRAMING`, `TERRACE PLAN`, `TERRACE FLOOR PLAN`, `MUMTY PLAN` (always check `elevation`/`section` first so `"Roof Line"` on elevations stays `elevation`).
+     - Maps to the topmost `Roof` / `Terrace` / highest building `Level` (zero footings!).
    - **Elevation (`role = "elevation"`, `selected = False`):**
      - View callout or title contains `ELEVATION`, `NORTH ELEVATION`, `SOUTH ELEVATION`, `EAST ELEVATION`, `WEST ELEVATION`, `FRONT`, `REAR`, `SIDE`.
      - Sheet number matches `A2xx`.

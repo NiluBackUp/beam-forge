@@ -100,7 +100,7 @@
     "exactZStackEnvelope": {
       "slab": "[L - t_s, L] (top flush at Level L)",
       "beam": "[L - t_s - d_b, L - t_s] (trimmed inward col_half_w_ft; flush under slab soffit)",
-      "column": "[L_base, L_top - t_s - d_b] (-15% story height underground on lowest level only)",
+      "column": "[L_base, L_top - t_s] (BIMForum LOD 300 monolithic through beam-column joint; -15% story height underground on lowest level only)",
       "wall": "[L_base, L_top - t_s - d_b] (trimmed to column faces; W1 before W2 overlap dedup)"
     },
     "nonNegotiableRules": [
