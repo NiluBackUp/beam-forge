@@ -231,13 +231,17 @@ def classify_sheet_strict(row, cover_map=None):
                 "reason": "title_block_elevation", "confidence": 0.95, "typoNote": typo_note}
 
     if (
-        ("roof plan" in title_blob)
-        or (re.search(r"\broof(?:\s+plan|\s+framing)?\b", title_blob) and "roof line" not in snip_low)
-        or (re.search(r"\b1\s*roof\s+plan\b|\broof\s+plan\b", snip_low) and "floor plan" not in title_blob)
+        (existing_role == "roof_plan")
+        or ("roof plan" in title_blob)
+        or ("terrace plan" in title_blob)
+        or ("terrace floor plan" in title_blob)
+        or ("mumty plan" in title_blob)
+        or (re.search(r"\broof(?:\s+plan|\s+framing|\s+slab)?\b", title_blob) and "roof line" not in snip_low)
+        or (re.search(r"\b(?:1\s*)?(?:roof|terrace(?:\s+floor)?|mumty)\s+plan\b", snip_low) and not re.search(r"\b(?:ground|first|second|third|basement)\s+floor\s+plan\b", title_blob))
     ):
         vn = _format_view_name(sheet_no, best_title or "Roof Plan")
-        return {"role": "reference", "selected": True, "viewName": vn, "sheetNo": sheet_no,
-                "reason": "title_block_roof_plan", "confidence": 0.93, "typoNote": ""}
+        return {"role": "roof_plan", "selected": True, "viewName": vn, "sheetNo": sheet_no,
+                "reason": "title_block_roof_plan", "confidence": 0.94, "typoNote": ""}
 
     # 3. Sections & Schedules
     if (existing_role == "section") or ("section" in title_blob) or (sheet_no.startswith("A3") and sheet_no[1:].isdigit()):
@@ -306,16 +310,17 @@ ROLE_SEQUENCE_ORDER = {
     "first_floor_plan": 3,
     "second_floor_plan": 4,
     "upper_plan": 4,
-    "elevation": 5,
-    "section": 6,
-    "schedule": 7,
-    "reference": 8,
-    "ignore": 9,
+    "roof_plan": 5,
+    "elevation": 6,
+    "section": 7,
+    "schedule": 8,
+    "reference": 9,
+    "ignore": 10,
 }
 
 
 def sort_rows_sequentially(rows):
-    """Order categorized PDF rows cleanly: Foundation -> Basement -> Ground -> 1st -> 2nd -> Elev -> Sect -> Sched -> Ref."""
+    """Order categorized PDF rows cleanly: Foundation -> Basement -> Ground -> 1st -> 2nd -> Roof -> Elev -> Sect -> Sched -> Ref."""
     indexed = list(enumerate(rows or []))
     indexed.sort(key=lambda pair: (
         ROLE_SEQUENCE_ORDER.get(str(pair[1].get("role") or "reference"), 8),
@@ -442,7 +447,7 @@ def extract_grids_from_floor_plans(rows):
     for r in (rows or []):
         role = str(r.get("role") or "")
         # Floor plans are primary; elevation sheets provide secondary cross-check if floor OCR is truncated
-        if role in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "elevation"):
+        if role in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_plan", "elevation"):
             t = _row_text(r)
             if t:
                 fp_texts.append(t)
@@ -692,7 +697,7 @@ def study_and_normalize_register_rows(rows, unit_label="ft", revit_levels=None, 
 
     floor_seq = 0
     for r in rows:
-        if r.get("role") in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan"):
+        if r.get("role") in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_plan"):
             floor_seq += 1
             ml = _RE_LEVEL_NUM.search(str(r.get("suggestedFloorName") or "") + " " + str(r.get("fileName") or ""))
             lvl_idx = int(ml.group(1)) if ml else floor_seq

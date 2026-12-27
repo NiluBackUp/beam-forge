@@ -300,10 +300,16 @@ def build_walls_on_grids(
                 continue
 
             top_drop_ft = float(slab_thk_ft or 0.5) + float(beam_depth_ft or 1.0)
+            is_topmost_lv = bool(levels_sorted) and (base_lv.Id.IntegerValue == levels_sorted[-1].Id.IntegerValue)
             if top_lv is not None and top_lv.Elevation > base_lv.Elevation:
                 height_ft = max(1.0, (top_lv.Elevation - base_lv.Elevation) - top_drop_ft)
+            elif is_topmost_lv:
+                # Topmost roof level: W1 perimeter becomes 1.20 m (3.94 ft) parapet; skip interior W2 partitions!
+                if code != "W1":
+                    continue
+                height_ft = 3.937
             else:
-                height_ft = 10.0
+                height_ft = 9.186
 
             w_pref = str(sp.get("type_name") or "").strip() or (w1_type_name if code == "W1" else w2_type_name) or ""
             wt_key = "{0}:{1:g}:{2}".format(code, thk_in, w_pref)
@@ -602,12 +608,14 @@ def build_columns_on_grids(doc, col_specs, x_grids, y_grids, library_dir=None, e
                 errors.append("No Structural Column family available for {0}".format(sp.get("bf_id")))
                 continue
 
-            is_lowest = (float(base_lv.Elevation) <= 0.1) or (bool(levels_sorted) and base_lv.Id.IntegerValue == levels_sorted[0].Id.IntegerValue)
+            # Strictly the TRUE lowest level in the document (NEVER '<= 0.1', which breaks when basements exist below 0.0!)
+            is_lowest = bool(levels_sorted) and (base_lv.Id.IntegerValue == levels_sorted[0].Id.IntegerValue)
             story_h = (float(top_lv.Elevation) - float(base_lv.Elevation)) if (top_lv is not None and top_lv.Elevation > base_lv.Elevation) else 10.0
             base_off_ft = -round(max(1.0, story_h * float(extend_below_pct or 0.15)), 4) if is_lowest else 0.0
-            # Exact Z-stack (zero column-vs-beam / column-vs-slab clash!):
-            # Column stops flush at the BOTTOM SOFFIT of the beam above (top_lv - slab_thk - beam_depth)
-            top_drop_ft = -(float(slab_thk_ft or 0.5) + float(beam_depth_ft or 1.0))
+            # BIMForum LOD 300 Exact Z-Stack (zero joint void, zero overlap!):
+            # Column runs monolithically through the beam-column joint up to the SLAB SOFFIT (top_lv - slab_thk),
+            # while beams frame flush into column side faces ([top_lv - slab_thk - beam_depth, top_lv - slab_thk]).
+            top_drop_ft = -float(slab_thk_ft or 0.5)
 
             pt = XYZ(cx, cy, base_lv.Elevation)
             inst = doc.Create.NewFamilyInstance(pt, sym, base_lv, StructuralType.Column)
@@ -725,10 +733,14 @@ def build_slabs_on_levels(doc, slab_specs, x_grids, y_grids):
     from Autodesk.Revit.DB import CurveLoop, Floor, FloorType
     from System.Collections.Generic import List as _NetList
     levels, levels_norm, levels_sorted = _collect_levels(doc)
-    ftypes = list(FilteredElementCollector(doc).OfClass(FloorType))
+    ftypes = list(FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Floors).OfClass(FloorType))
+    if not ftypes:
+        ftypes = list(FilteredElementCollector(doc).OfClass(FloorType))
     if not ftypes:
         return {"created": [], "errors": ["No FloorType available in active Revit document."]}
-    base_ft = next((ft for ft in ftypes if "concrete" in _get_name(ft).lower()), ftypes[0])
+    base_ft = next((ft for ft in ftypes if "concrete" in _get_name(ft).lower()), None)
+    if base_ft is None:
+        base_ft = next((ft for ft in ftypes if "standard" not in _get_name(ft).lower()), ftypes[0])
     created = []
     errors = []
     for sp in (slab_specs or []):
@@ -789,9 +801,9 @@ def build_footings_on_grids(doc, footing_specs, x_grids, y_grids, library_dir=No
                 lv = levels_sorted[0] if levels_sorted else None
             if lv is None:
                 continue
-            # Hard structural rule: upper floors (> 0.1 ft AND not lowest document level) NEVER get footings!
+            # Hard structural rule: footings ONLY on the TRUE lowest level in the building (NEVER on Ground when Basements exist below 0.0!)
             is_lowest = bool(levels_sorted) and (lv.Id.IntegerValue == levels_sorted[0].Id.IntegerValue)
-            if (float(lv.Elevation) > 0.1) and (not is_lowest):
+            if not is_lowest:
                 continue
             pick = str(sp.get("family_choice") or "Auto (Foundations)").strip()
             if pick not in sym_cache:

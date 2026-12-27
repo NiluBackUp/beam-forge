@@ -89,10 +89,79 @@ def _guess_mime(path):
     return "image/jpeg"
 
 
+DEFAULT_GEMINI_FALLBACK_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+
+# In-process per-model cooldown map: model_name -> unix_ts when eligible again
+_MODEL_COOLDOWNS = {}
+_LAST_GEMINI_CALL_TS = [0.0]
+
+
+def _read_http_error_body(ex):
+    """Safely extract HTTP response body text from .NET WebException or urllib2 HTTPError."""
+    try:
+        wresp = getattr(ex, "Response", None)
+        if wresp is not None:
+            from System.IO import StreamReader
+            from System.Text import Encoding
+            sr = StreamReader(wresp.GetResponseStream(), Encoding.UTF8)
+            txt = sr.ReadToEnd()
+            sr.Close()
+            return str(txt or "")
+    except Exception:
+        pass
+    try:
+        if hasattr(ex, "read"):
+            raw = ex.read()
+            if isinstance(raw, bytes):
+                return raw.decode("utf-8", "ignore")
+            return str(raw or "")
+    except Exception:
+        pass
+    return str(ex or "")
+
+
+def _is_hard_quota_429(err_text):
+    """True when HTTP 429 means daily/account quota is exhausted (retrying same model won't help)."""
+    low = str(err_text or "").lower()
+    return any(tok in low for tok in (
+        "exceeded your current quota",
+        "quota exceeded",
+        "perday",
+        "per_day",
+        "billing details",
+        "limit: 0",
+    ))
+
+
+def build_gemini_model_chain(primary_model, env=None):
+    """Ordered, deduplicated list of Gemini models: primary -> .env fallbacks -> live defaults."""
+    chain = []
+    seen = set()
+
+    def _add(m):
+        mm = str(m or "").strip()
+        if mm and mm not in seen:
+            seen.add(mm)
+            chain.append(mm)
+
+    _add(primary_model)
+    extra = str((env or {}).get("GEMINI_FALLBACK_MODELS") or "").strip()
+    if extra:
+        for tok in extra.split(","):
+            _add(tok)
+    for tok in DEFAULT_GEMINI_FALLBACK_MODELS:
+        _add(tok)
+    return chain
+
+
 def _http_post_json(url, payload_dict, timeout_sec=60, max_retries=3):
     """IronPython 2.7 & Revit 2024 safe HTTPS POST using .NET HttpWebRequest + TLS 1.2.
 
     Retries ONLY transient HTTP 429 / 5xx responses, honoring Retry-After with exponential backoff.
+    Immediately raises on hard daily-quota 429 so caller can fail over to the next model fast.
     """
     import time as _t
     body_str = json.dumps(payload_dict)
@@ -126,9 +195,10 @@ def _http_post_json(url, payload_dict, timeout_sec=60, max_retries=3):
                 resp.Close()
                 return json.loads(raw_txt)
             except Exception as net_ex:
-                # Retry on .NET WebException 429 / 5xx if retries remain
+                # Retry on .NET WebException transient 429 / 5xx if retries remain
                 status_code = 0
                 retry_after = None
+                err_body = ""
                 try:
                     wresp = getattr(net_ex, "Response", None)
                     if wresp is not None:
@@ -136,29 +206,90 @@ def _http_post_json(url, payload_dict, timeout_sec=60, max_retries=3):
                         ra = wresp.Headers.Get("Retry-After")
                         if ra:
                             retry_after = float(ra)
+                        err_body = _read_http_error_body(net_ex)
                 except Exception:
                     pass
+                if status_code == 429 and _is_hard_quota_429(err_body):
+                    raise RuntimeError("HTTP Error 429 (quota exhausted): " + err_body[:240])
                 if status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
                     attempt += 1
-                    wait_s = retry_after if (retry_after is not None and 0 < retry_after <= 30) else (2.0 * (2 ** (attempt - 1)))
+                    wait_s = retry_after if (retry_after is not None and 0 < retry_after <= 15) else min(8.0, 1.5 * (2 ** (attempt - 1)))
                     _t.sleep(wait_s)
                     continue
                 if status_code != 0:
-                    raise
+                    raise RuntimeError("HTTP Error {0}: {1}".format(status_code, (err_body or str(net_ex))[:240]))
                 req = urllib2.Request(url, data=body_str.encode("utf-8"), headers={"Content-Type": "application/json"})
                 resp = urllib2.urlopen(req, timeout=timeout_sec)
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as ex:
             code = getattr(ex, "code", 0)
             msg = str(ex)
-            is_retryable = (code in (429, 500, 502, 503, 504)) or any(
-                tok in msg for tok in ("429", "500", "502", "503", "504", "Service Unavailable")
+            err_body = _read_http_error_body(ex) if code else msg
+            if code == 429 and _is_hard_quota_429(err_body):
+                raise RuntimeError("HTTP Error 429 (quota exhausted): " + err_body[:240])
+            if "quota exhausted" in msg.lower():
+                raise
+            is_retryable = (code in (429, 500, 502, 503, 504)) or (
+                any(tok in msg for tok in ("HTTP Error 500", "HTTP Error 502", "HTTP Error 503", "HTTP Error 504", "Service Unavailable"))
             )
             if is_retryable and attempt < max_retries:
                 attempt += 1
-                _t.sleep(2.0 * (2 ** (attempt - 1)))
+                _t.sleep(min(8.0, 1.5 * (2 ** (attempt - 1))))
                 continue
             raise
+
+
+def call_gemini_with_model_fallback(primary_model, api_key, payload_dict, timeout_sec=60, env=None, log_fn=None, min_interval_sec=1.5):
+    """Call Gemini generateContent across primary + fallback models with cooldown & pacing.
+
+    Skips models recently marked quota-exhausted (600s) or 404 deprecated (3600s) so
+    multi-floor extractions succeed fast instead of looping on 429.
+    Returns (raw_response_dict, used_model_name).
+    """
+    import time as _t
+    chain = build_gemini_model_chain(primary_model, env=env)
+    now = _t.time()
+
+    # Prefer models NOT currently cooling down; if all are cooling down, still try them in order
+    ready = [m for m in chain if _MODEL_COOLDOWNS.get(m, 0.0) <= now]
+    ordered = ready if ready else chain
+    errors = []
+
+    for idx, mdl in enumerate(ordered):
+        # Gentle RPM pacing between consecutive calls
+        elapsed = _t.time() - _LAST_GEMINI_CALL_TS[0]
+        if elapsed < min_interval_sec:
+            _t.sleep(min_interval_sec - elapsed)
+        url = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}".format(mdl, api_key)
+        try:
+            _LAST_GEMINI_CALL_TS[0] = _t.time()
+            raw = _http_post_json(url, payload_dict, timeout_sec=timeout_sec, max_retries=2)
+            if idx > 0 and log_fn is not None:
+                try:
+                    log_fn("GEMINI MODEL FALLBACK OK: switched {0} -> {1}".format(primary_model, mdl))
+                except Exception:
+                    pass
+            return raw, mdl
+        except Exception as ex:
+            em = str(ex)
+            low = em.lower()
+            if "404" in low or "no longer available" in low or "not found" in low:
+                _MODEL_COOLDOWNS[mdl] = _t.time() + 3600.0
+            elif "quota exhausted" in low or _is_hard_quota_429(em):
+                _MODEL_COOLDOWNS[mdl] = _t.time() + 600.0
+            elif "429" in low or "too many requests" in low:
+                _MODEL_COOLDOWNS[mdl] = _t.time() + 60.0
+            elif "401" in low or "403" in low or "api_key_invalid" in low:
+                # Auth failure affects ALL models on same key — fail fast!
+                raise
+            errors.append("{0}: {1}".format(mdl, em[:180]))
+            if log_fn is not None:
+                try:
+                    log_fn("GEMINI MODEL FALLBACK: {0} failed ({1}) — trying next model...".format(mdl, em[:100]))
+                except Exception:
+                    pass
+
+    raise RuntimeError("All Gemini models failed: " + " | ".join(errors))
 
 
 def _pick_image_path(row):
@@ -186,10 +317,10 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
     if not api_key or not model:
         return None
 
-    # Select up to 2 distinct floor-plan images (ground + upper so union of all grid bubbles/dims is seen) + 1 elevation image
+    # Select up to 2 distinct floor-plan images (ground + upper) + up to 2 distinct elevation images (e.g., Front + Rear so basements are captured!)
     fp_imgs = []
     upper_img = None
-    elev_img = None
+    elev_imgs = []
     for r in (rows or []):
         role = str(r.get("role") or "")
         img = _pick_image_path(r)
@@ -197,18 +328,39 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
             continue
         if role in ("ground_plan", "ground_floor_plan", "basement_plan") and not fp_imgs:
             fp_imgs.append(img)
-        elif role in ("upper_plan", "first_floor_plan", "second_floor_plan") and upper_img is None and img not in fp_imgs:
+        elif role in ("upper_plan", "first_floor_plan", "second_floor_plan", "roof_plan") and upper_img is None and img not in fp_imgs:
             upper_img = img
-        elif role == "elevation" and elev_img is None:
-            elev_img = img
+        elif role == "elevation" and len(elev_imgs) < 2 and img not in elev_imgs:
+            elev_imgs.append(img)
     if upper_img:
         fp_imgs.append(upper_img)
-    selected_imgs = fp_imgs + ([elev_img] if elev_img else [])
+    selected_imgs = fp_imgs + elev_imgs
     if not selected_imgs:
         return None
 
+    # Harvest explicit metric elevation callouts (e.g., -8.40, -5.60, -2.80, ±0.00, +2.80, +19.60) from ALL OCR rows
+    # so Vision NEVER guesses arbitrary 12'-0" (3658 mm) floor heights when drawings print real elevations!
+    import re as _re_el
+    ocr_elev_hints = []
+    seen_el = set()
+    for r in (rows or []):
+        nm_h = str(r.get("suggestedFloorName") or r.get("fileName") or "").strip()
+        txt_h = str(r.get("ocrText") or "")
+        for m in _re_el.findall(r"(?:±|\+\/\-|\+|\-)\s*\d{1,2}\.\d{2}\b", txt_h):
+            val_clean = m.replace(" ", "")
+            key = (nm_h[:28], val_clean)
+            if key not in seen_el and len(ocr_elev_hints) < 24:
+                seen_el.add(key)
+                ocr_elev_hints.append("{0}: {1}m".format(nm_h[:28], val_clean))
+    elev_hint_block = ""
+    if ocr_elev_hints:
+        elev_hint_block = (
+            "\n\nPRINTED ELEVATION HINTS FROM SHEET OCR (convert meters to feet via 1 m = 3.28084 ft; DO NOT invent 12 ft/3658 mm story heights!):\n- "
+            + "\n- ".join(ocr_elev_hints)
+        )
+
     guide_ctx = engineering_knowledge.build_datum_prompt_context()
-    parts = [{"text": guide_ctx + "\n\n" + _PROMPT}]
+    parts = [{"text": guide_ctx + "\n\n" + _PROMPT + elev_hint_block}]
     for img_path in selected_imgs:
         with open(img_path, "rb") as f:
             b64 = base64.b64encode(f.read()).decode("ascii")
@@ -228,8 +380,7 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
         },
     }
 
-    url = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}".format(model, api_key)
-    raw = _http_post_json(url, payload, timeout_sec=timeout_sec)
+    raw, model = call_gemini_with_model_fallback(model, api_key, payload, timeout_sec=timeout_sec, env=env)
 
     text_out = ""
     try:
@@ -282,9 +433,9 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
             for dl in datum_levels:
                 if dl.get("floorKey") == 3 and not dl.get("sheetName"):
                     dl["sheetName"] = lbl
-        elif "roof" in (vn + " " + fn).lower():
+        elif rr == "roof_plan" or "roof" in (vn + " " + fn).lower() or "terrace" in (vn + " " + fn).lower():
             for dl in datum_levels:
-                if "roof" in dl["name"].lower() and not dl.get("sheetName"):
+                if ("roof" in dl["name"].lower() or "terrace" in dl["name"].lower()) and not dl.get("sheetName"):
                     dl["sheetName"] = lbl
 
     x_grids = [
@@ -328,7 +479,7 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
 
     # Apply extracted datum elevations & verbatim names back onto Step 2 register rows
     for r in (rows or []):
-        if r.get("role") in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan"):
+        if r.get("role") in ("basement_plan", "ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "roof_plan"):
             low_r = (str(r.get("suggestedFloorName") or "") + " " + str(r.get("fileName") or "")).lower()
             fk = 1 if ("level 1" in low_r or "ground" in low_r) else (2 if "level 2" in low_r else (3 if "level 3" in low_r else None))
             matched = next((dl for dl in datum_levels if fk is not None and dl.get("floorKey") == fk), None)
@@ -417,8 +568,7 @@ def detect_sheet_grid_alignment(img_path, image_w_px, image_h_px, x_grids, y_gri
                     "responseSchema": _ANCHOR_SCHEMA,
                 },
             }
-            url = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}".format(model, api_key)
-            raw = _http_post_json(url, payload, timeout_sec=timeout_sec)
+            raw, model = call_gemini_with_model_fallback(model, api_key, payload, timeout_sec=timeout_sec, env=env)
             txt = raw["candidates"][0]["content"]["parts"][0]["text"]
             res = json.loads(txt)
             x1_px = (float(res["xMinNorm"]) / 1000.0) * float(image_w_px)

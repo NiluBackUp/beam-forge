@@ -143,6 +143,7 @@ ROLE_OPTIONS = (
     ("ground_plan", "Ground Floor Plan"),
     ("first_floor_plan", "First Floor Plan"),
     ("second_floor_plan", "Second Floor Plan"),
+    ("roof_plan", "Roof Plan"),
     ("foundation", "Foundation"),
     ("section", "Section"),
     ("elevation", "Elevation"),
@@ -153,7 +154,7 @@ ROLE_OPTIONS = (
 ROLE_TO_LABEL = dict(ROLE_OPTIONS)
 LABEL_TO_ROLE = dict((lbl, key) for key, lbl in ROLE_OPTIONS)
 ROLE_TO_LABEL["upper_plan"] = "First Floor Plan"
-BUILDABLE_ROLES = set(["basement_plan", "ground_plan", "first_floor_plan", "second_floor_plan", "upper_plan", "foundation"])
+BUILDABLE_ROLES = set(["basement_plan", "ground_plan", "first_floor_plan", "second_floor_plan", "roof_plan", "upper_plan", "foundation"])
 
 # Classic Windows / Revit legacy light palette
 _HEX_BG_WIN = "#F0F0F0"
@@ -1275,8 +1276,8 @@ def _short_sheet_description(row):
         return prefix + "Cover Sheet: project data, GFA, revision status & drawing index"
     if "site" in src or "site" in str(row.get("suggestedFloorName") or "").lower():
         return prefix + "Site Plan: lot boundaries, access roads, setbacks & existing footprint"
-    if "roof" in src or "roof" in str(row.get("suggestedFloorName") or "").lower():
-        return prefix + "Roof Plan: parapet line, drainage slopes & roof drains (RD)"
+    if role == "roof_plan" or "roof" in src or "roof" in str(row.get("suggestedFloorName") or "").lower():
+        return prefix + "Roof Plan (topmost level): parapet, terrace slab, mumty/stair headroom, slope & roof drains (RD)"
     return prefix + "Reference sheet (kept active in background study context)"
 
 
@@ -2756,7 +2757,9 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
             state["intakePath"] = str(dlg.FileName); _do_intake({"filePaths": [state["intakePath"]]}, append=False)
 
     def _on_ar_pdf_append(s, a):
-        dlg = OpenFileDialog(); dlg.Multiselect = True; dlg.Filter = "PDF Drawings|*.pdf"
+        dlg = OpenFileDialog()
+        dlg.Multiselect = True
+        dlg.Filter = "Drawings (PDF, DWG, DXF)|*.pdf;*.dwg;*.dxf|PDF Drawings|*.pdf|CAD Drawings|*.dwg;*.dxf"
         if dlg.ShowDialog():
             paths = [str(f) for f in dlg.FileNames]
             if paths:

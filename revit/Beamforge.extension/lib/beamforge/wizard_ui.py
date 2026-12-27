@@ -23,6 +23,8 @@ from beamforge.sketch2bim_pipeline import build_pipeline_summary
 from beamforge.architecture_phase import get_architecture_status_line, get_sheet_set_workflow_summary
 from beamforge.pdf_stack_setup import get_stack_workflow_summary
 from beamforge import engineering_knowledge
+from beamforge import structural_bridge
+from beamforge import structure_type_catalog
 
 try:
     import clr
@@ -181,16 +183,16 @@ def build_wizard(ctx):
     page_map["w_intake"] = pg_intake
 
     # ---------------------------------------------------------------
-    # PAGE 2 — ASSIGN (Clutter-free PDF view, preview click, editable Revit view name, Upload More PDF)
+    # PAGE 2 — ASSIGN (Clutter-free PDF/DWG/DXF view, preview click, editable Revit view name, Upload More)
     # ---------------------------------------------------------------
     pg_assign, sp_assign = _new_page()
-    sp_assign.Children.Add(_lbl("Step 2 — Assign PDF sheets & Revit view names.", bold=True, size=13.0))
-    hint2 = _lbl("All sheets are included automatically (Floor Plans → FloorPlan views; Notes/Cover/Elevations → Drafting Views). Click any PDF thumbnail to preview.",
+    sp_assign.Children.Add(_lbl("Step 2 — Assign PDF / DWG sheets & Revit view names.", bold=True, size=13.0))
+    hint2 = _lbl("All PDF, DWG, and DXF sheets are included automatically (Floor Plans → FloorPlan views; Notes/Cover/Elevations → Drafting Views). Click any sheet preview to inspect.",
                  fg=_hex_brush(_HEX_MUTED)); hint2.TextWrapping = TextWrapping.Wrap; hint2.Margin = Thickness(0, 2, 0, 8)
     sp_assign.Children.Add(hint2)
-    gb_a, sp_a = _group("2 — PDF assignment & view names")
+    gb_a, sp_a = _group("2 — PDF / DWG assignment & view names")
     row_a = WrapPanel(); sp_a.Children.Add(row_a)
-    btn_a_pdf = _big("Upload More PDF", "Add one or more extra PDFs to this assignment list without clearing existing sheets."); row_a.Children.Add(btn_a_pdf)
+    btn_a_pdf = _big("Upload More PDF / DWG", "Add one or more extra PDF, DWG, or DXF files to this assignment list without clearing existing sheets."); row_a.Children.Add(btn_a_pdf)
     btn_a_split = _big("Split Multi-View Sheets", "Detect sheets containing 2+ drawings (e.g., Floor Plan 1 + 2 on one sheet, or Elevation + Section), auto-crop each viewport, and assign individual roles & view names."); row_a.Children.Add(btn_a_split)
     btn_a_save = _big("Save Register", "Save the assigned levels, roles, and Revit view names to the backend."); row_a.Children.Add(btn_a_save)
     btn_a_next = _big("Next: 3 Grids & Levels  >", "Study Grids, Levels & background PDF context before Overlay."); row_a.Children.Add(btn_a_next)
@@ -204,7 +206,7 @@ def build_wizard(ctx):
         cd = ColumnDefinition()
         cd.Width = GridLength(w, GridUnitType.Pixel) if w != 180 else GridLength(1, GridUnitType.Star)
         ahg.ColumnDefinitions.Add(cd)
-    for ci, hl in enumerate(("#", "Preview", "PDF Sheet", "Assigned Level / Role", "Revit View Name", "Description / Parameters")):
+    for ci, hl in enumerate(("#", "Preview", "PDF / DWG Sheet", "Assigned Level / Role", "Revit View Name", "Description / Parameters")):
         ht = TextBlock(); ht.Text = hl; ht.FontWeight = FontWeights.SemiBold; ht.FontSize = 10.6
         ht.Foreground = _hex_brush(_HEX_TEXT); ht.Margin = Thickness(2, 0, 4, 0)
         Grid.SetColumn(ht, ci); ahg.Children.Add(ht)
@@ -320,10 +322,29 @@ def build_wizard(ctx):
     hint_st.TextWrapping = TextWrapping.Wrap; hint_st.Margin = Thickness(0, 2, 0, 6)
     sp_struct.Children.Add(hint_st)
 
-    gb_st, sp_stg = _group("4 — Grid-anchored structural elements (in-memory CSV bus)")
+    # ---------------------------------------------------------------
+    # Section 1 — Define types (mm) (per docs/specs/bim-for-structure-tab.md)
+    # ---------------------------------------------------------------
+    if "stTypeCatalog" not in state or not isinstance(state.get("stTypeCatalog"), dict):
+        state["stTypeCatalog"] = structure_type_catalog.load_catalog()
+    state.setdefault("stSelectedKeys", set())
+
+    gb_types, sp_types = _group("1. Define types (mm)")
+    sp_types_body = StackPanel(); sp_types.Children.Add(sp_types_body)
+    lbl_types_msg = _lbl(
+        "User-defined mm types are inherited automatically by extracted elements and applied via tap-to-apply chips below.",
+        fg=_hex_brush(_HEX_MUTED), size=10.3)
+    lbl_types_msg.TextWrapping = TextWrapping.Wrap; lbl_types_msg.Margin = Thickness(0, 2, 0, 2)
+    sp_types.Children.Add(lbl_types_msg)
+    sp_struct.Children.Add(gb_types)
+
+    # ---------------------------------------------------------------
+    # Section 2 — Extract and verify (Tap rows to select, tap a type mark to apply)
+    # ---------------------------------------------------------------
+    gb_st, sp_stg = _group("2. Extract and verify")
     row_st_act = WrapPanel(); row_st_act.Margin = Thickness(0, 0, 0, 4); sp_stg.Children.Add(row_st_act)
-    btn_st_extract = _big("Extract Elements (Vision)", "Read W1 exterior walls, W2 interior partitions, and openings relative to locked Grids via Gemini Vision.")
-    btn_st_build = _big("Build Structure in Revit", "Create selected W1/W2 wall types and Door/Window cutouts in Revit via ExternalEvent.")
+    btn_st_extract = _big("Extract Elements (Vision)", "Read W1 exterior walls, W2 interior partitions, and structural framing relative to locked Grids via Gemini Vision.")
+    btn_st_build = _big("Build Structure in Revit", "Create structural elements inheriting defined mm types in Revit via ExternalEvent.")
     chk_st_tags = CheckBox(); chk_st_tags.Content = "Auto-tag created elements"; chk_st_tags.IsChecked = True
     chk_st_tags.VerticalAlignment = VerticalAlignment.Center; chk_st_tags.Margin = Thickness(6, 0, 10, 4); chk_st_tags.FontSize = 11.0
     btn_st_back = _big("< Back: 3 Grids", "Return to Step 3 Grids & Levels.")
@@ -340,31 +361,18 @@ def build_wizard(ctx):
 
     lbl_st_status = _lbl(
         "GLRS/LLRS/FD Concept (Dual Path): S1 Slab → B1 Beams (col-to-col) → C1 Columns (-15% Z ext) → F1 Footings (top-center). "
-        "Click 'Extract Elements (Vision)' to populate rows & linked-Mark dropdowns.",
+        "Define types above in mm, then click 'Extract Elements (Vision)'.",
         fg=_hex_brush(_HEX_MUTED))
     lbl_st_status.TextWrapping = TextWrapping.Wrap; lbl_st_status.Margin = Thickness(0, 0, 0, 6)
     sp_stg.Children.Add(lbl_st_status)
 
-    _st_col_widths = (78, 56, 62, 62, 60, 82, 108, 178, 60)
+    _st_col_widths = (42, 92, 68, 72, 72, 108, 96, 120, 64)
     st_row_combos = []
 
-    st_hdr = Border(); st_hdr.Background = _hex_brush("#EAEAEA")
-    st_hdr.BorderBrush = _hex_brush(_HEX_BORDER); st_hdr.BorderThickness = Thickness(1, 1, 1, 0)
-    st_hdr.Padding = Thickness(6, 3, 6, 3)
-    sthg = Grid()
-    for _sw in _st_col_widths:
-        _scd = ColumnDefinition()
-        _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 108 else GridLength(_sw, GridUnitType.Pixel)
-        sthg.ColumnDefinitions.Add(_scd)
-    for _sci, _shl in enumerate(("BF_ID", "Mark", "Start / Grid", "End", "Size", "Location Line", "Levels", "Type / Family", "Inspect")):
-        _sht = TextBlock(); _sht.Text = _shl; _sht.FontWeight = FontWeights.SemiBold; _sht.FontSize = 10.3
-        Grid.SetColumn(_sht, _sci); sthg.Children.Add(_sht)
-    st_hdr.Child = sthg; sp_stg.Children.Add(st_hdr)
-
     st_rows_panel = StackPanel(); st_rows_panel.Background = Brushes.White
-    st_scroll = ScrollViewer(); st_scroll.MaxHeight = 290; st_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    st_scroll = ScrollViewer(); st_scroll.MaxHeight = 360; st_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     st_scroll.Content = st_rows_panel
-    st_br = Border(); st_br.BorderBrush = _hex_brush(_HEX_BORDER); st_br.BorderThickness = Thickness(1, 0, 1, 1)
+    st_br = Border(); st_br.BorderBrush = _hex_brush(_HEX_BORDER); st_br.BorderThickness = Thickness(1)
     st_br.Child = st_scroll; sp_stg.Children.Add(st_br)
     sp_struct.Children.Add(gb_st)
     page_map["w_structure"] = pg_struct
@@ -1576,18 +1584,155 @@ def build_wizard(ctx):
             log("Dropdown options warning: " + str(ex_dd))
         return opts
 
+    _st_refresh_ref = [None]
+
+    def _refresh_type_catalog_ui():
+        sp_types_body.Children.Clear()
+        cat = state.setdefault("stTypeCatalog", structure_type_catalog.default_catalog())
+        for ck in structure_type_catalog.CATEGORIES:
+            meta = structure_type_catalog.CATEGORY_META[ck]
+            entries = cat.get(ck) or []
+            box = Border(); box.Background = _hex_brush("#FAFAFA")
+            box.BorderBrush = _hex_brush("#DCDCDC"); box.BorderThickness = Thickness(1)
+            box.Padding = Thickness(6, 4, 6, 4); box.Margin = Thickness(0, 0, 0, 4)
+            inner = StackPanel()
+            # Header row with category count + clean '+' / '-' buttons (Edit Types: add/remove type marks)
+            hdr_row = WrapPanel()
+            hdr_row.Margin = Thickness(0, 0, 0, 3)
+            hdr_t = TextBlock(); hdr_t.Text = "{0} ({1})".format(meta["title"], len(entries))
+            hdr_t.FontWeight = FontWeights.SemiBold; hdr_t.FontSize = 10.6
+            hdr_t.VerticalAlignment = VerticalAlignment.Center; hdr_t.Margin = Thickness(0, 0, 10, 0)
+            hdr_row.Children.Add(hdr_t)
+            btn_add = _small("+", "Add a new {0} type mark in mm.".format(ck))
+            btn_add.Width = 26; btn_add.FontWeight = FontWeights.Bold
+            def _on_add(s, a, _ck=ck, _meta=meta, _entries=entries):
+                try:
+                    existing_marks = set(str(e.get("mark") or "").upper() for e in _entries)
+                    n = len(_entries) + 1
+                    new_mk = "{0}{1}".format(_meta["default_mark_prefix"], n)
+                    while new_mk in existing_marks:
+                        n += 1
+                        new_mk = "{0}{1}".format(_meta["default_mark_prefix"], n)
+                    ref_entry = _entries[-1] if _entries else {}
+                    dims = dict((fk, float(ref_entry.get(fk) or 300.0)) for fk, _ in _meta["fields"])
+                    ent = structure_type_catalog.add_or_update_type(cat, _ck, new_mk, dims)
+                    structure_type_catalog.save_catalog(cat)
+                    lbl_types_msg.Text = "Added {0} type '{1}' ({2}). Edit values and click Save.".format(
+                        _ck, ent["mark"], structure_type_catalog.format_type_dims_mm(ent, _ck)
+                    )
+                    _refresh_type_catalog_ui()
+                except Exception as ex_a:
+                    lbl_types_msg.Text = "Could not add type: " + plain_error(ex_a)
+            btn_add.Click += _on_add
+            hdr_row.Children.Add(btn_add)
+
+            btn_sub = _small("-", "Remove the last added {0} type mark.".format(ck))
+            btn_sub.Width = 26; btn_sub.FontWeight = FontWeights.Bold
+            btn_sub.IsEnabled = (len(entries) > 1)
+            def _on_sub(s, a, _ck=ck, _entries=entries):
+                if len(_entries) <= 1:
+                    return
+                rm_mk = str(_entries[-1].get("mark") or "")
+                structure_type_catalog.remove_type(cat, _ck, rm_mk)
+                structure_type_catalog.save_catalog(cat)
+                lbl_types_msg.Text = "Removed {0} type '{1}'.".format(_ck, rm_mk)
+                _refresh_type_catalog_ui()
+            btn_sub.Click += _on_sub
+            hdr_row.Children.Add(btn_sub)
+            inner.Children.Add(hdr_row)
+
+            # Existing defined types ONLY (default: exactly 1 per category — C1, B1, S1, F1) with S.No.
+            for ei, entry in enumerate(entries):
+                row_e = WrapPanel(); row_e.Margin = Thickness(0, 0, 0, 2)
+                lbl_sno = TextBlock(); lbl_sno.Text = "{0}.".format(ei + 1); lbl_sno.Width = 20
+                lbl_sno.FontSize = 10.0; lbl_sno.FontWeight = FontWeights.SemiBold
+                lbl_sno.Foreground = _hex_brush(_HEX_MUTED); lbl_sno.Margin = Thickness(0, 3, 2, 0)
+                row_e.Children.Add(lbl_sno)
+                lbl_mk = TextBlock(); lbl_mk.Text = "Type mark"; lbl_mk.FontSize = 10.0; lbl_mk.Margin = Thickness(0, 3, 4, 0)
+                tb_mk = TextBox(); tb_mk.Text = str(entry["mark"]); tb_mk.Width = 48; tb_mk.Height = 22; tb_mk.FontSize = 10.0
+                tb_mk.FontWeight = FontWeights.SemiBold; tb_mk.Margin = Thickness(0, 0, 8, 0)
+                row_e.Children.Add(lbl_mk); row_e.Children.Add(tb_mk)
+                field_boxes = {}
+                for fkey, flbl in meta["fields"]:
+                    lf = TextBlock(); lf.Text = flbl; lf.FontSize = 10.0; lf.Margin = Thickness(0, 3, 4, 0)
+                    tf = TextBox(); tf.Text = "{0:g}".format(float(entry[fkey])); tf.Width = 56; tf.Height = 22; tf.FontSize = 10.0
+                    tf.Margin = Thickness(0, 0, 8, 0)
+                    row_e.Children.Add(lf); row_e.Children.Add(tf)
+                    field_boxes[fkey] = tf
+
+                btn_upd = _small("Save", "Update this type mark's mm dimensions and persist.")
+                def _on_upd(s, a, _ck=ck, _old_mk=entry["mark"], _tbmk=tb_mk, _fboxes=field_boxes):
+                    try:
+                        dims = dict((fk, fb.Text) for fk, fb in _fboxes.items())
+                        new_mk = str(_tbmk.Text or "").strip().upper()
+                        if new_mk != str(_old_mk).upper():
+                            structure_type_catalog.remove_type(cat, _ck, _old_mk)
+                        structure_type_catalog.add_or_update_type(cat, _ck, new_mk, dims)
+                        structure_type_catalog.save_catalog(cat)
+                        lbl_types_msg.Text = "Saved {0} type '{1}' ({2}).".format(
+                            _ck, new_mk, structure_type_catalog.format_type_dims_mm(structure_type_catalog.get_type(cat, _ck, new_mk), _ck)
+                        )
+                        _refresh_type_catalog_ui()
+                    except Exception as ex_u:
+                        lbl_types_msg.Text = "Invalid type value: " + plain_error(ex_u)
+                btn_upd.Click += _on_upd
+                row_e.Children.Add(btn_upd)
+
+                if len(entries) > 1:
+                    btn_rm = _small("×", "Remove this type mark.")
+                    btn_rm.Width = 24
+                    def _on_rm(s, a, _ck=ck, _mk=entry["mark"]):
+                        structure_type_catalog.remove_type(cat, _ck, _mk)
+                        structure_type_catalog.save_catalog(cat)
+                        lbl_types_msg.Text = "Removed {0} type '{1}'.".format(_ck, _mk)
+                        _refresh_type_catalog_ui()
+                    btn_rm.Click += _on_rm
+                    row_e.Children.Add(btn_rm)
+
+                inner.Children.Add(row_e)
+
+            box.Child = inner
+            sp_types_body.Children.Add(box)
+        if _st_refresh_ref[0] is not None:
+            try:
+                _st_refresh_ref[0]()
+            except Exception:
+                pass
+
+    _refresh_type_catalog_ui()
+
+    def _make_section_header(title_text):
+        sec_bar = Border(); sec_bar.Background = _hex_brush("#DCE7F3")
+        sec_bar.BorderBrush = _hex_brush("#B4C6DA"); sec_bar.BorderThickness = Thickness(0, 1, 0, 1)
+        sec_bar.Padding = Thickness(8, 4, 8, 4); sec_bar.Margin = Thickness(0, 4, 0, 0)
+        tb_sec = TextBlock(); tb_sec.Text = title_text
+        tb_sec.FontWeight = FontWeights.Bold; tb_sec.FontSize = 10.8; tb_sec.Foreground = _hex_brush(_HEX_TEXT)
+        sec_bar.Child = tb_sec
+        st_rows_panel.Children.Add(sec_bar)
+
+        hdr = Border(); hdr.Background = _hex_brush("#EFEFEF")
+        hdr.BorderBrush = _hex_brush("#D0D0D0"); hdr.BorderThickness = Thickness(0, 0, 0, 1)
+        hdr.Padding = Thickness(6, 2, 6, 2)
+        hg = Grid()
+        for _sw in _st_col_widths:
+            _scd = ColumnDefinition()
+            _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 120 else GridLength(_sw, GridUnitType.Pixel)
+            hg.ColumnDefinitions.Add(_scd)
+        for _sci, _shl in enumerate(("S.No.", "BF_ID", "Mark", "Start / Grid", "End", "Size (mm)", "Location Line", "Levels", "Inspect")):
+            _sht = TextBlock(); _sht.Text = _shl; _sht.FontWeight = FontWeights.SemiBold; _sht.FontSize = 10.0
+            Grid.SetColumn(_sht, _sci); hg.Children.Add(_sht)
+        hdr.Child = hg
+        st_rows_panel.Children.Add(hdr)
+
     def _refresh_structure_table():
         try:
             from beamforge import elements_csv_bus
             walls, cols, ops, beams, slabs, footings = elements_csv_bus.unpack_elements_csv_full(state.get("elementsCsv"))
             st_rows_panel.Children.Clear()
             del st_row_combos[:]
-            choices_map = state.setdefault("stRowChoices", {})
             marks_map = state.setdefault("stRowMarks", {})
             built_ids_map = state.setdefault("stBuiltIds", {})
-            lib_opts = _get_st_library_options()
-            _st_sync_guard = [False]
-            _st_row_registry = []
+            active_cat = state.get("stTypeCatalog") or structure_type_catalog.default_catalog()
 
             def _inspect_element(bf_id_key):
                 eid_val = built_ids_map.get(bf_id_key)
@@ -1598,15 +1743,57 @@ def build_wizard(ctx):
                     try:
                         if uiapp is None or uiapp.ActiveUIDocument is None:
                             return
-                        from Autodesk.Revit.DB import ElementId as _Eid
+                        from Autodesk.Revit.DB import ElementId as _Eid, XYZ as _XYZ
+                        from System import Int64 as _Int64
                         from System.Collections.Generic import List as _NetList
                         uidoc = uiapp.ActiveUIDocument
-                        eid = _Eid(int(eid_val))
+                        doc_cur = uidoc.Document
+                        try:
+                            eid = _Eid(_Int64(int(eid_val)))
+                        except Exception:
+                            eid = _Eid(int(eid_val))
+                        el_obj = doc_cur.GetElement(eid)
+                        if el_obj is None:
+                            _ui_invoke(lambda: setattr(lbl_st_status, "Text", "'{0}' (ID {1}) no longer exists in Revit. Rebuild structure first.".format(bf_id_key, eid_val)))
+                            return
                         id_list = _NetList[_Eid]()
                         id_list.Add(eid)
+                        # 1. Reveal element first (switches view if needed without clearing selection)
+                        try:
+                            uidoc.ShowElements(id_list)
+                        except Exception:
+                            pass
+                        # 2. Explicitly zoom & center active UIView on element bounding box (+4 ft padding)
+                        try:
+                            av = uidoc.ActiveView
+                            bb = el_obj.get_BoundingBox(av)
+                            if bb is None:
+                                bb = el_obj.get_BoundingBox(None)
+                            if bb is not None and av is not None:
+                                pad = 4.0
+                                p_min = _XYZ(bb.Min.X - pad, bb.Min.Y - pad, bb.Min.Z - pad)
+                                p_max = _XYZ(bb.Max.X + pad, bb.Max.Y + pad, bb.Max.Z + pad)
+                                for uv in uidoc.GetOpenUIViews():
+                                    if uv.ViewId == av.Id:
+                                        uv.ZoomAndCenterRectangle(p_min, p_max)
+                                        break
+                        except Exception:
+                            pass
+                        # 3. Select AFTER view switch/zoom so blue highlight sticks & never clears!
                         uidoc.Selection.SetElementIds(id_list)
-                        uidoc.ShowElements(eid)
-                        _ui_invoke(lambda: setattr(lbl_st_status, "Text", "Zoomed to & selected {0} (Element ID {1}).".format(bf_id_key, eid_val)))
+                        # 4. Force immediate canvas repaint + focus Revit window so selection highlight is visible right away
+                        try:
+                            uidoc.RefreshActiveView()
+                        except Exception:
+                            pass
+                        try:
+                            import ctypes as _ct
+                            hwnd = uiapp.MainWindowHandle
+                            if hwnd is not None and int(hwnd.ToInt64()) != 0:
+                                _ct.windll.user32.SetForegroundWindow(hwnd.ToInt64())
+                        except Exception:
+                            pass
+                        _ui_invoke(lambda: setattr(lbl_st_status, "Text", "Selected & zoomed to {0} (Element ID {1}).".format(bf_id_key, eid_val)))
                     except Exception as ex_ins:
                         _ui_invoke(lambda: setattr(lbl_st_status, "Text", "Inspect failed: " + plain_error(ex_ins)))
                 runner = ctx.get("run_in_revit")
@@ -1615,148 +1802,166 @@ def build_wizard(ctx):
                 else:
                     _job_insp(None)
 
-            combined = []
-            for f in footings:
-                combined.append((
-                    (f["bf_id"], f["code"], f["grid"], "Col Bot (-15%)",
-                     "{0:g}x{1:g}x{2:g}\"".format(f["width_in"], f["depth_in"], f["thickness_in"]), "Top-Center @ Col End",
-                     f["level"]),
-                    f["bf_id"], "footing",
-                ))
-            for c in cols:
-                combined.append((
-                    (c["bf_id"], c["code"], c["grid"], "-",
-                     "{0:g}x{1:g}\"".format(c["width_in"], c["depth_in"]), "Grid Center",
-                     "{0} -> {1}".format(c["base_level"], c["top_level"])),
-                    c["bf_id"], "col",
-                ))
-            for w in walls:
-                combined.append((
-                    (w["bf_id"], w["code"], w["start_grid"], w["end_grid"],
-                     "{0:g}\"".format(w["thickness_in"]), w["location_line"],
-                     "{0} -> {1}".format(w["base_level"], w["top_level"])),
-                    w["bf_id"], "wall",
-                ))
-            for b in beams:
-                combined.append((
-                    (b["bf_id"], b["code"], b["start_grid"], b["end_grid"],
-                     "{0:g}x{1:g}\"".format(b["width_in"], b["depth_in"]), "Top Level 0/0",
-                     b["level"]),
-                    b["bf_id"], "beam",
-                ))
-            for sl in slabs:
-                combined.append((
-                    (sl["bf_id"], sl["code"], sl["min_grid"], sl["max_grid"],
-                     "{0:g}\"".format(sl["thickness_in"]), "Perimeter",
-                     sl["level"]),
-                    sl["bf_id"], "slab",
-                ))
-            # Structure Phase 1 ONLY: exclude Doors & Windows from the Structure tab!
-            for o in []:
-                is_door = str(o.get("code") or "").upper().startswith("D")
-                combined.append((
-                    (o["bf_id"], o["code"], o["host_wall_bf_id"], "+{0:.1f}'".format(o["offset_ft"]),
-                     "{0:g}x{1:g}\"".format(o["width_in"], o["height_in"]), "Sill {0:g}\"".format(o["sill_in"]),
-                     "Hosted"),
-                    o["bf_id"], "door" if is_door else "window",
-                ))
-            if not combined:
+            # Build grouped sections (separate section per category, S.No. restarts at 1 per section!)
+            sections = []
+            if footings:
+                f_rows = []
+                for f in footings:
+                    mk_k = "footing:{0}".format(f["bf_id"])
+                    mk_v = str(marks_map.get(mk_k) or f["code"] or "").strip().upper()
+                    marks_map[mk_k] = mk_v
+                    f_eff = structure_type_catalog.inherit_type_into_element(f, "foundation", active_cat, preferred_mark=mk_v)
+                    f_rows.append((
+                        (f["bf_id"], f_eff["code"], f["grid"], "Col Bot (-15%)",
+                         structure_type_catalog.format_element_dims_mm(f_eff, "foundation"),
+                         "Top-Center @ Col End", f["level"]),
+                        f["bf_id"], "footing", "foundation",
+                    ))
+                sections.append(("Foundations ({0})".format(len(f_rows)), f_rows))
+
+            if cols:
+                c_rows = []
+                for c in cols:
+                    mk_k = "col:{0}".format(c["bf_id"])
+                    mk_v = str(marks_map.get(mk_k) or c["code"] or "").strip().upper()
+                    marks_map[mk_k] = mk_v
+                    c_eff = structure_type_catalog.inherit_type_into_element(c, "column", active_cat, preferred_mark=mk_v)
+                    c_rows.append((
+                        (c["bf_id"], c_eff["code"], c["grid"], "-",
+                         structure_type_catalog.format_element_dims_mm(c_eff, "column"),
+                         "Grid Center", "{0} -> {1}".format(c["base_level"], c["top_level"])),
+                        c["bf_id"], "col", "column",
+                    ))
+                sections.append(("Columns ({0})".format(len(c_rows)), c_rows))
+
+            if walls:
+                w_rows = []
+                for w in walls:
+                    mk_k = "wall:{0}".format(w["bf_id"])
+                    mk_v = str(marks_map.get(mk_k) or w["code"] or "").strip().upper()
+                    marks_map[mk_k] = mk_v
+                    w_rows.append((
+                        (w["bf_id"], mk_v, w["start_grid"], w["end_grid"],
+                         structure_type_catalog.format_element_dims_mm(w, "wall"),
+                         w["location_line"], "{0} -> {1}".format(w["base_level"], w["top_level"])),
+                        w["bf_id"], "wall", None,
+                    ))
+                sections.append(("Walls ({0})".format(len(w_rows)), w_rows))
+
+            if beams:
+                b_rows = []
+                for b in beams:
+                    mk_k = "beam:{0}".format(b["bf_id"])
+                    mk_v = str(marks_map.get(mk_k) or b["code"] or "").strip().upper()
+                    marks_map[mk_k] = mk_v
+                    b_eff = structure_type_catalog.inherit_type_into_element(b, "beam", active_cat, preferred_mark=mk_v)
+                    b_rows.append((
+                        (b["bf_id"], b_eff["code"], b["start_grid"], b["end_grid"],
+                         structure_type_catalog.format_element_dims_mm(b_eff, "beam"),
+                         "Top Level 0/0", b["level"]),
+                        b["bf_id"], "beam", "beam",
+                    ))
+                sections.append(("Beams ({0})".format(len(b_rows)), b_rows))
+
+            if slabs:
+                s_rows = []
+                for sl in slabs:
+                    mk_k = "slab:{0}".format(sl["bf_id"])
+                    mk_v = str(marks_map.get(mk_k) or sl["code"] or "").strip().upper()
+                    marks_map[mk_k] = mk_v
+                    s_eff = structure_type_catalog.inherit_type_into_element(sl, "slab", active_cat, preferred_mark=mk_v)
+                    s_rows.append((
+                        (sl["bf_id"], s_eff["code"], sl["min_grid"], sl["max_grid"],
+                         structure_type_catalog.format_element_dims_mm(s_eff, "slab"),
+                         "Perimeter", sl["level"]),
+                        sl["bf_id"], "slab", "slab",
+                    ))
+                sections.append(("Slabs ({0})".format(len(s_rows)), s_rows))
+
+            if not sections:
                 tb = TextBlock(); tb.Text = "No structural elements extracted yet. Click 'Extract Elements (Vision)' above."
                 tb.Foreground = _hex_brush(_HEX_MUTED); tb.Margin = Thickness(8); st_rows_panel.Children.Add(tb)
                 return
 
-            for i, (vals, bf_id, kind) in enumerate(combined):
-                br = Border()
-                br.Background = Brushes.White if i % 2 == 0 else _hex_brush("#F8F8F8")
-                br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
-                br.Padding = Thickness(6, 2, 6, 2)
-                rg = Grid()
-                for _sw in _st_col_widths:
-                    _scd = ColumnDefinition()
-                    _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 108 else GridLength(_sw, GridUnitType.Pixel)
-                    rg.ColumnDefinitions.Add(_scd)
-                # Keep editable Mark synced strictly per (kind, bf_id) so a Footing mark (F1) can NEVER collide with a Column mark (C1)!
-                mark_key = "{0}:{1}".format(kind, bf_id)
-                cur_mark = str(marks_map.get(mark_key) or vals[1] or "").strip().upper()
-                marks_map[mark_key] = cur_mark
-                for ci, v in enumerate(vals):
-                    if ci == 1:
-                        tb_m = TextBox(); tb_m.Text = cur_mark; tb_m.Height = 22; tb_m.FontSize = 10.0
-                        tb_m.FontWeight = FontWeights.SemiBold; tb_m.VerticalAlignment = VerticalAlignment.Center
-                        tb_m.Margin = Thickness(1, 0, 2, 0)
-                        tb_m.ToolTip = "Editable Mark (e.g. F1/F2 for Footings, C1/C2 for Columns, W1/W2 for Walls, B1/B2 for Beams)."
-                        def _on_mark_chg(s, a, _mkey=mark_key, _tbm=tb_m):
-                            marks_map[_mkey] = str(_tbm.Text or "").strip().upper()
-                        tb_m.TextChanged += _on_mark_chg
-                        Grid.SetColumn(tb_m, 1); rg.Children.Add(tb_m)
-                        continue
-                    tb = TextBlock(); tb.Text = str(v); tb.FontSize = 10.0
-                    tb.VerticalAlignment = VerticalAlignment.Center
-                    tb.Foreground = _hex_brush(_HEX_GREEN if v in ("CoreExterior", "W1") else _HEX_TEXT)
-                    if v in ("CoreExterior", "CoreInterior", "W1", "W2", "C1"):
-                        tb.FontWeight = FontWeights.SemiBold
-                    tb.TextWrapping = TextWrapping.Wrap
-                    Grid.SetColumn(tb, ci); rg.Children.Add(tb)
+            for sec_title, sec_rows in sections:
+                _make_section_header(sec_title)
+                for idx_in_sec, (vals, bf_id, kind, cat_key) in enumerate(sec_rows):
+                    mark_key = "{0}:{1}".format(kind, bf_id)
+                    br = Border()
+                    br.Background = Brushes.White if idx_in_sec % 2 == 0 else _hex_brush("#F8F8F8")
+                    br.BorderBrush = _hex_brush("#E0E0E0"); br.BorderThickness = Thickness(0, 0, 0, 1)
+                    br.Padding = Thickness(6, 2, 6, 2)
+                    rg = Grid()
+                    for _sw in _st_col_widths:
+                        _scd = ColumnDefinition()
+                        _scd.Width = GridLength(1, GridUnitType.Star) if _sw == 120 else GridLength(_sw, GridUnitType.Pixel)
+                        rg.ColumnDefinitions.Add(_scd)
 
-                if kind in lib_opts:
-                    opts = lib_opts[kind]
-                    cb = ComboBox(); cb.Height = 22; cb.FontSize = 9.9
-                    cb.Margin = Thickness(2, 0, 2, 0); cb.VerticalAlignment = VerticalAlignment.Center
-                    saved = str(choices_map.get(bf_id) or "")
-                    sel_i = 0
-                    for oi, opt in enumerate(opts):
-                        cb.Items.Add(opt)
-                        if opt == saved:
-                            sel_i = oi
-                    cb.SelectedIndex = sel_i
-                    if not saved and opts:
-                        choices_map[bf_id] = opts[0]
-                    _st_row_registry.append((mark_key, bf_id, kind, cb))
-                    def _on_pick(s, a, _mkey=mark_key, _bid=bf_id, _cb=cb, _kind=kind):
-                        if _st_sync_guard[0] or _cb.SelectedItem is None:
-                            return
-                        new_val = str(_cb.SelectedItem)
-                        choices_map[_bid] = new_val
-                        my_mark = str(marks_map.get(_mkey) or "").strip().upper()
-                        if not my_mark:
-                            return
-                        # Bulk Mark sync: propagate Type / Family ONLY to rows sharing the exact same category & Mark!
-                        _st_sync_guard[0] = True
-                        try:
-                            synced_cnt = 0
-                            for o_mkey, o_bid, o_kind, o_cb in _st_row_registry:
-                                if o_mkey == _mkey or o_kind != _kind:
-                                    continue
-                                if str(marks_map.get(o_mkey) or "").strip().upper() == my_mark:
-                                    choices_map[o_bid] = new_val
-                                    for _oi in range(o_cb.Items.Count):
-                                        if str(o_cb.Items[_oi]) == new_val:
-                                            o_cb.SelectedIndex = _oi
-                                            synced_cnt += 1
-                                            break
-                            if synced_cnt > 0:
-                                lbl_st_status.Text = "Synced '{0}' to all {1} {2} row(s) with Mark '{3}'.".format(
-                                    new_val, synced_cnt + 1, _kind, my_mark)
-                        finally:
-                            _st_sync_guard[0] = False
-                    cb.SelectionChanged += _on_pick
-                    Grid.SetColumn(cb, 7); rg.Children.Add(cb)
-                    st_row_combos.append(cb)
-                else:
-                    tb_na = TextBlock(); tb_na.Text = "-"; tb_na.FontSize = 10.1
-                    tb_na.Foreground = _hex_brush(_HEX_MUTED); tb_na.VerticalAlignment = VerticalAlignment.Center
-                    Grid.SetColumn(tb_na, 7); rg.Children.Add(tb_na)
+                    # Column 0: Serial Number (restarts at 1 per section!)
+                    tb_sno = TextBlock(); tb_sno.Text = str(idx_in_sec + 1)
+                    tb_sno.FontSize = 10.0; tb_sno.FontWeight = FontWeights.SemiBold
+                    tb_sno.Foreground = _hex_brush(_HEX_MUTED); tb_sno.VerticalAlignment = VerticalAlignment.Center
+                    Grid.SetColumn(tb_sno, 0); rg.Children.Add(tb_sno)
 
-                btn_ins = Button(); btn_ins.Content = "Inspect"; btn_ins.Height = 22; btn_ins.FontSize = 9.5
-                btn_ins.Margin = Thickness(2, 0, 1, 0); btn_ins.VerticalAlignment = VerticalAlignment.Center
-                btn_ins.IsEnabled = bool(built_ids_map.get(bf_id))
-                btn_ins.ToolTip = "Select & zoom directly to this element in Revit" if btn_ins.IsEnabled else "Build structure in Revit first"
-                btn_ins.Click += lambda s, a, _bid=bf_id: _inspect_element(_bid)
-                Grid.SetColumn(btn_ins, 8); rg.Children.Add(btn_ins)
+                    cur_mark = str(marks_map.get(mark_key) or vals[1] or "").strip().upper()
+                    marks_map[mark_key] = cur_mark
+                    tb_size_ref = [None]
+                    for ci, v in enumerate(vals):
+                        col_i = ci + 1
+                        if ci == 1:
+                            # Mark column: dropdown from Section 1 Define types (mm) for Foundations/Columns/Beams/Slabs
+                            if cat_key and (active_cat.get(cat_key) or []):
+                                cb_mk = ComboBox(); cb_mk.Height = 22; cb_mk.FontSize = 10.0
+                                cb_mk.Margin = Thickness(1, 0, 3, 0); cb_mk.VerticalAlignment = VerticalAlignment.Center
+                                defined_marks = [str(e["mark"]) for e in (active_cat.get(cat_key) or [])]
+                                sel_m = 0
+                                for mi, dm in enumerate(defined_marks):
+                                    cb_mk.Items.Add(dm)
+                                    if dm.upper() == cur_mark:
+                                        sel_m = mi
+                                cb_mk.SelectedIndex = sel_m
+                                marks_map[mark_key] = defined_marks[sel_m]
+                                def _on_mk_pick(s, a, _mkey=mark_key, _cbm=cb_mk, _ck=cat_key, _sref=tb_size_ref):
+                                    if _cbm.SelectedItem is None:
+                                        return
+                                    picked = str(_cbm.SelectedItem).upper()
+                                    marks_map[_mkey] = picked
+                                    ent = structure_type_catalog.get_type(active_cat, _ck, picked)
+                                    if ent is not None and _sref[0] is not None:
+                                        _sref[0].Text = structure_type_catalog.format_type_dims_mm(ent, _ck)
+                                cb_mk.SelectionChanged += _on_mk_pick
+                                Grid.SetColumn(cb_mk, col_i); rg.Children.Add(cb_mk)
+                            else:
+                                tb_m = TextBox(); tb_m.Text = cur_mark; tb_m.Height = 22; tb_m.FontSize = 10.0
+                                tb_m.FontWeight = FontWeights.SemiBold; tb_m.VerticalAlignment = VerticalAlignment.Center
+                                tb_m.Margin = Thickness(1, 0, 3, 0)
+                                def _on_mark_chg(s, a, _mkey=mark_key, _tbm=tb_m):
+                                    marks_map[_mkey] = str(_tbm.Text or "").strip().upper()
+                                tb_m.TextChanged += _on_mark_chg
+                                Grid.SetColumn(tb_m, col_i); rg.Children.Add(tb_m)
+                            continue
+                        tb = TextBlock(); tb.Text = str(v); tb.FontSize = 10.0
+                        tb.VerticalAlignment = VerticalAlignment.Center
+                        tb.Foreground = _hex_brush(_HEX_GREEN if v in ("CoreExterior", "W1") else _HEX_TEXT)
+                        if v in ("CoreExterior", "CoreInterior", "W1", "W2", "C1"):
+                            tb.FontWeight = FontWeights.SemiBold
+                        tb.TextWrapping = TextWrapping.Wrap
+                        if ci == 4:
+                            tb_size_ref[0] = tb
+                        Grid.SetColumn(tb, col_i); rg.Children.Add(tb)
 
-                br.Child = rg; st_rows_panel.Children.Add(br)
+                    btn_ins = Button(); btn_ins.Content = "Inspect"; btn_ins.Height = 22; btn_ins.FontSize = 9.5
+                    btn_ins.Margin = Thickness(2, 0, 1, 0); btn_ins.VerticalAlignment = VerticalAlignment.Center
+                    btn_ins.IsEnabled = bool(built_ids_map.get(bf_id))
+                    btn_ins.ToolTip = "Select & zoom directly to this element in Revit" if btn_ins.IsEnabled else "Build structure in Revit first"
+                    btn_ins.Click += lambda s, a, _bid=bf_id: _inspect_element(_bid)
+                    Grid.SetColumn(btn_ins, 8); rg.Children.Add(btn_ins)
+
+                    br.Child = rg; st_rows_panel.Children.Add(br)
         except Exception as ex_st:
             log("Structure table warning: " + str(ex_st))
+
+    _st_refresh_ref[0] = _refresh_structure_table
 
     def _extract_structure_elements():
         import base64 as _b64
@@ -1796,37 +2001,84 @@ def build_wizard(ctx):
         all_target_lvs = revit_lvs if revit_lvs else story_lvs
 
         def _match_row_to_level_idx(r):
-            txt = (str(r.get("suggestedFloorName") or "") + " " + str(r.get("role") or "")).lower()
+            import re as _re_lv
+            txt = (str(r.get("suggestedFloorName") or "") + " " + str(r.get("fileName") or "")).lower()
             role = str(r.get("role") or "").lower()
             if not all_target_lvs:
                 return 0
-            # Explicit keyword -> Revit Level matching
+
+            ord_words = {
+                "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
+                "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "sixth": 6, "6th": 6,
+                "seventh": 7, "7th": 7, "eighth": 8, "8th": 8, "ninth": 9, "9th": 9,
+                "tenth": 10, "10th": 10,
+            }
+            def _extract_num(s, is_bsmt=False):
+                if is_bsmt:
+                    m = _re_lv.search(r"\b(1st|2nd|3rd|4th|first|second|third|fourth|1|2|3|4)\s*(?:sub[\s\-]?)?basement\b|\bbasement\s*(1|2|3|4)\b", s)
+                    if m:
+                        tok = (m.group(1) or m.group(2) or "").lower()
+                        return ord_words.get(tok, int(tok) if tok.isdigit() else 1)
+                    return 1
+                m = _re_lv.search(r"\b(1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\b", s)
+                if m:
+                    return ord_words.get(m.group(1).lower())
+                m2 = _re_lv.search(r"\b(?:level|floor)\s*(\d+)\b", s)
+                if m2:
+                    return int(m2.group(1))
+                return None
+
+            # 1. Explicit Basement ordinal matching FIRST (3rd/2nd/1st basement NEVER collapse together!)
+            if "basement" in txt or "sub-level" in txt or "sub level" in txt or role == "basement_plan":
+                bn = _extract_num(txt, is_bsmt=True)
+                for i, l in enumerate(all_target_lvs):
+                    ln = l["name"].lower()
+                    if "basement" in ln and _extract_num(ln, is_bsmt=True) == bn:
+                        return i
+                for i, l in enumerate(all_target_lvs):
+                    if "basement" in l["name"].lower():
+                        return i
+                return 0
+
+            # 2. Explicit Mumty / Terrace / Roof Plan matching
             if "mumty" in txt:
                 for i, l in enumerate(all_target_lvs):
                     if "mumty" in l["name"].lower():
                         return i
-            if "terrace" in txt or "roof" in txt:
+            if "terrace" in txt or "roof" in txt or role == "roof_plan":
                 for i, l in enumerate(all_target_lvs):
                     if "terrace" in l["name"].lower() or "roof" in l["name"].lower():
                         return i
-            if "2nd" in txt or "second" in txt or role == "second_floor_plan":
+                return len(all_target_lvs) - 1
+
+            # 3. Explicit numbered upper floor matching (1st..10th NEVER collapse onto 2nd FLOOR!)
+            fn_num = _extract_num(txt, is_bsmt=False)
+            if fn_num is not None and "ground" not in txt and "f.f.l" not in txt:
                 for i, l in enumerate(all_target_lvs):
-                    if "2nd" in l["name"].lower() or "second" in l["name"].lower():
+                    ln = l["name"].lower()
+                    if "basement" in ln or "ground" in ln or "f.f.l" in ln:
+                        continue
+                    if _extract_num(ln, is_bsmt=False) == fn_num:
                         return i
-            if "1st" in txt or "first" in txt or role == "first_floor_plan":
-                for i, l in enumerate(all_target_lvs):
-                    if "1st" in l["name"].lower() or "first" in l["name"].lower():
-                        return i
+
+            # 4. Ground / F.F.L / Plinth matching
             if "ground" in txt or "f.f.l" in txt or "ffl" in txt or "plinth" in txt or role == "ground_plan":
-                # Prefer F.F.L (finished floor level, e.g. 1500 mm) FIRST so Ground Floor Plan sits F.F.L -> 1st Floor!
                 for i, l in enumerate(all_target_lvs):
                     if "f.f.l" in l["name"].lower() or "ffl" in l["name"].lower():
                         return i
                 for i, l in enumerate(all_target_lvs):
                     if "ground" in l["name"].lower():
                         return i
-            if "basement" in txt or role == "basement_plan":
-                return 0
+
+            # 5. Generic role fallback only if no explicit floor ordinal was printed
+            if role == "second_floor_plan":
+                for i, l in enumerate(all_target_lvs):
+                    if "2nd" in l["name"].lower() or "second" in l["name"].lower():
+                        return i
+            if role == "first_floor_plan":
+                for i, l in enumerate(all_target_lvs):
+                    if "1st" in l["name"].lower() or "first" in l["name"].lower():
+                        return i
             return 0
 
         # Filter out zoomed detail/staircase/callout crops and keep 1 best (largest) PNG per target Level
@@ -1974,9 +2226,11 @@ def build_wizard(ctx):
 
                     with open(img_p, "rb") as f:
                         b64 = _b64.b64encode(f.read()).decode("ascii")
-                    guide_ctx = engineering_knowledge.build_structure_prompt_context()
-                    prompt = (
-                        guide_ctx + "\n\n"
+                    type_hint_block = structure_type_catalog.build_prompt_type_hint(
+                        state.get("stTypeCatalog") or structure_type_catalog.default_catalog()
+                    )
+                    prompt_body = (
+                        type_hint_block + "\n\n"
                         "Analyze this floor plan ({0}) using AIA/NCS architectural & structural drawing symbols (Structure Phase 1 ONLY — NO doors or windows) and extract:\n"
                         "1. ALL structural concrete exterior walls (code='W1', 8-12 in, S-WALL / CoreExterior) strictly on perimeter grid lines.\n"
                         "2. ALL interior partition walls (code='W2', 5-8 in, A-WALL / CoreInterior) dividing EVERY room, bedroom, bathroom, kitchen, lobby, corridor, and staircase core — DO NOT skip interior partitions!\n"
@@ -1988,18 +2242,29 @@ def build_wizard(ctx):
                         "If anything extends past the outermost grid, stop at the outermost valid grid — NEVER invent new grid labels. "
                         "Prefix every bf_id with '{3}-'. Return strict JSON matching the schema."
                     ).format(str(fp_row.get("suggestedFloorName") or fp_row.get("fileName") or prefix), x_names, y_names, prefix)
-                    payload = {
-                        "contents": [{"role": "user", "parts": [
-                            {"text": prompt},
-                            {"inlineData": {"mimeType": "image/png", "data": b64}},
-                        ]}],
-                        "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": schema},
-                    }
-                    url = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}".format(model, api_key)
-                    raw = pdf_datum_extractor._http_post_json(url, payload, timeout_sec=60)
-                    parsed = json.loads(raw["candidates"][0]["content"]["parts"][0]["text"])
+                    try:
+                        parsed, used_prov, fb_errs = structural_bridge.call_vision_json_with_fallback(
+                            prompt_body, b64, "image/png", schema, env,
+                            task="structure", timeout_sec=60,
+                            log_fn=lambda m: _ui_invoke(lambda mm=m: log(mm)),
+                        )
+                    except Exception as _floor_ex:
+                        if all_walls or all_cols or all_beams or all_slabs:
+                            _ui_invoke(lambda lv=base_nm, er=str(_floor_ex)[:140]: log(
+                                "VISION RATE-LIMIT FALLBACK [{0}]: {1} — preserving extracted floors & carrying typical framing for review.".format(lv, er)
+                            ))
+                            continue
+                        raise
+                    _ui_invoke(lambda lv=base_nm, pr=used_prov: log("VISION [{0}] via {1}".format(lv, pr)))
+                    is_roof_row = (
+                        str(fp_row.get("role") or "").lower() == "roof_plan"
+                        or (lv_idx == len(story_lvs) - 1 and ("roof" in base_nm.lower() or "terrace" in base_nm.lower() or len(story_lvs) >= 2))
+                    )
                     for w in (parsed.get("walls") or []):
                         cd = str(w.get("code") or "W1").upper()
+                        # Roof level holds perimeter parapet (W1) only — never interior W2 room partitions above the roof!
+                        if is_roof_row and cd != "W1":
+                            continue
                         wid = str(w.get("bf_id") or "")
                         if not wid.startswith(prefix + "-"):
                             wid = prefix + "-" + wid
@@ -2019,6 +2284,9 @@ def build_wizard(ctx):
                             "location_line": "CoreExterior" if cd == "W1" else "CoreInterior",
                         })
                     for c in (parsed.get("columns") or []):
+                        # Never spawn full-height upper columns sticking out above the topmost roof slab!
+                        if is_roof_row and lv_idx == len(story_lvs) - 1:
+                            continue
                         cid = str(c.get("bf_id") or "")
                         if not cid.startswith(prefix + "-"):
                             cid = prefix + "-" + cid
@@ -2033,9 +2301,9 @@ def build_wizard(ctx):
                             "width_in": cw, "depth_in": cd_in,
                             "base_level": base_nm, "top_level": top_nm,
                         })
-                        # Hard structural guideline: 1:1 F1 footing ONLY on lowest/ground level (never upper floors!)
-                        # Guarantee footing bf_id is strictly distinct from column bf_id (handles '-C-', '-C1-', '-C2-', etc.)
-                        if base_elev_ft <= 0.1 or fi == 0:
+                        # Hard structural guideline: 1:1 F1 footing strictly on TRUE LOWEST building level (lv_idx == 0)!
+                        # NEVER use base_elev_ft <= 0.1 because GROUND FLOOR (0.0) sits ABOVE basements (-2.8/-5.6/-8.4 m)!
+                        if lv_idx == 0:
                             import re as _re_fid
                             fid_val = _re_fid.sub(r"-C\d*-", "-F1-", cid)
                             if fid_val == cid:
@@ -2092,9 +2360,21 @@ def build_wizard(ctx):
 
                 # Pure Structure Phase 1: keep openings empty (Doors & Windows handled in Architecture Phase later!)
                 all_ops = []
-                # Clear stale marks/choices from any previous extraction so marks always match fresh elements 1:1
+                # Structural Continuity Bridge: carry typical structural frame vertically across blank intermediate
+                # stories (e.g. 3rd..8th FLOOR between 2nd FLOOR and 9th ROOF PLAN) so NO floor ever floats!
+                all_walls, all_cols, all_beams, all_slabs, all_footings, carried_lvls = structural_bridge.propagate_typical_floors(
+                    all_walls, all_cols, all_beams, all_slabs, all_footings, story_lvs,
+                    log_fn=lambda m: _ui_invoke(lambda mm=m: log(mm)),
+                )
+                # Inherit exact user-defined mm type parameters from Section 1 (Define types) onto extracted elements!
+                _active_cat = state.get("stTypeCatalog") or structure_type_catalog.default_catalog()
+                all_cols, all_beams, all_slabs, all_footings = structure_type_catalog.apply_catalog_to_collections(
+                    all_cols, all_beams, all_slabs, all_footings, _active_cat
+                )
+                # Clear stale marks/choices/selections from any previous extraction so marks match fresh elements 1:1
                 state["stRowMarks"] = {}
                 state["stRowChoices"] = {}
+                state["stSelectedKeys"] = set()
                 state["stBuiltIds"] = {}
                 state["elementsCsv"] = elements_csv_bus.pack_elements_csv(
                     all_walls, all_cols, all_ops, beams=all_beams, slabs=all_slabs, footings=all_footings)
@@ -2104,6 +2384,8 @@ def build_wizard(ctx):
                         "Extracted {0} F1 footing(s), {1} C1 column(s), {2} W1/W2 wall(s), "
                         "{3} B1 beam(s), {4} S1 slab(s) across {5} floor plan(s)! (Structure Phase 1 — no doors/windows)"
                     ).format(len(all_footings), len(all_cols), len(all_walls), len(all_beams), len(all_slabs), len(fp_rows))
+                    if carried_lvls:
+                        msg += " | Carried forward {0} typical blank level(s) (zero floating floors!).".format(len(carried_lvls))
                     if skipped_bad_grids:
                         msg += " (Skipped {0} out-of-grid item(s): {1})".format(
                             len(skipped_bad_grids), ", ".join(skipped_bad_grids[:5]))
@@ -2132,6 +2414,11 @@ def build_wizard(ctx):
             unit_label=u_lbl,
             libraries_root=str(env.get("REVIT_LIBRARIES_ROOT") or "").strip(),
         )
+        # Re-inherit active Section 1 user-defined mm type parameters right before build!
+        _active_cat = state.get("stTypeCatalog") or structure_type_catalog.default_catalog()
+        cols, beams, slabs, footings = structure_type_catalog.apply_catalog_to_collections(
+            cols, beams, slabs, footings, _active_cat, marks_map=state.get("stRowMarks") or {}
+        )
         choices_map = state.get("stRowChoices") or {}
         ftgs_to_build = [dict(f, family_choice=str(choices_map.get(f["bf_id"]) or "Auto (Foundations)")) for f in footings]
         cols_to_build = [dict(c, family_choice=str(choices_map.get(c["bf_id"]) or "Auto (Columns)")) for c in cols]
@@ -2150,6 +2437,38 @@ def build_wizard(ctx):
                     _ui_invoke(lambda: setattr(lbl_st_status, "Text", "Open a Revit 2024 project first."))
                     _set_st_busy(False, 0, "No active document")
                     return
+                # MANDATORY PRE-BUILD ENGINEERING BRIDGE GATE (runs BEFORE Transaction.Start!)
+                target_lvs = []
+                try:
+                    from Autodesk.Revit.DB import Element as _ElLvB, FilteredElementCollector as _FECLvB, Level as _RvLvB
+                    for _lvb in _FECLvB(ad).OfClass(_RvLvB):
+                        _nmb = str(_ElLvB.Name.__get__(_lvb) or "").strip()
+                        if _nmb:
+                            target_lvs.append({"name": _nmb, "elevationFt": float(_lvb.Elevation)})
+                    target_lvs.sort(key=lambda d: d["elevationFt"])
+                except Exception:
+                    target_lvs = []
+                gate = structural_bridge.validate_and_bridge_before_build(
+                    walls_to_build, cols_to_build, beams_to_build, slabs, ftgs_to_build,
+                    target_lvs, csv_xg, csv_yg, auto_fill_typical=True,
+                    log_fn=lambda m: _ui_invoke(lambda mm=m: log(mm)),
+                )
+                for gw in (gate.get("warnings") or []):
+                    _ui_invoke(lambda wmsg=gw: log("BRIDGE WARN: " + wmsg))
+                if not gate.get("ok"):
+                    reason = "; ".join(gate.get("blocked") or ["Pre-build engineering gate failed."])
+                    _ui_invoke(lambda rr=reason: (setattr(lbl_st_status, "Text", "BUILD BLOCKED (Engineering Gate): " + rr), log("BUILD BLOCKED: " + rr)))
+                    _set_st_busy(False, 0, "Blocked by engineering gate")
+                    return
+                g_walls = gate["walls"]
+                g_cols = gate["cols"]
+                g_beams = gate["beams"]
+                g_slabs = gate["slabs"]
+                g_ftgs = gate["footings"]
+                _ui_invoke(lambda mf=gate["manifestFiles"], ms=gate["manifestSha"]: log(
+                    "BRIDGE GATE PASS: guides={0} (sha={1}) | continuous load path verified!".format(mf, ms)
+                ))
+
                 from Autodesk.Revit.DB import Transaction as _Tx
                 tx = _Tx(ad, "Beamforge: Build Full Structure (F1/C1/W1/W2/B1/S1)")
                 tx.Start()
@@ -2159,20 +2478,20 @@ def build_wizard(ctx):
                     # snap flush top-center at each ground column's exact bottom center Z!
                     _set_st_busy(True, 30, "Placing C1 columns (-15% ext) & F1 footings...")
                     c_res = grid_anchored_builder.build_columns_on_grids(
-                        ad, cols_to_build, csv_xg, csv_yg, library_dir=lib_dir,
+                        ad, g_cols, csv_xg, csv_yg, library_dir=lib_dir,
                         extend_below_pct=0.15, slab_thk_ft=0.5, beam_depth_ft=1.0)
                     f_res = grid_anchored_builder.build_footings_on_grids(
-                        ad, ftgs_to_build, csv_xg, csv_yg, library_dir=lib_dir,
+                        ad, g_ftgs, csv_xg, csv_yg, library_dir=lib_dir,
                         col_bottom_z_map=c_res.get("col_bottom_z_map"), extend_below_pct=0.15)
                     _set_st_busy(True, 55, "Placing W1/W2 walls (column-face to column-face)...")
                     # Pure Structure Phase 1: pass opening_specs=None (no doors/windows inside Structure!)
                     w_res = grid_anchored_builder.build_walls_on_grids(
-                        ad, walls_to_build, csv_xg, csv_yg, beam_depth_ft=1.0,
+                        ad, g_walls, csv_xg, csv_yg, beam_depth_ft=1.0,
                         opening_specs=None, library_dir=lib_dir, slab_thk_ft=0.5)
                     _set_st_busy(True, 75, "Placing B1 beams (under slab) & S1 slabs...")
                     b_res = grid_anchored_builder.build_beams_on_grids(
-                        ad, beams_to_build, csv_xg, csv_yg, library_dir=lib_dir, col_half_w_ft=0.5, slab_thk_ft=0.5)
-                    s_res = grid_anchored_builder.build_slabs_on_levels(ad, slabs, csv_xg, csv_yg)
+                        ad, g_beams, csv_xg, csv_yg, library_dir=lib_dir, col_half_w_ft=0.5, slab_thk_ft=0.5)
+                    s_res = grid_anchored_builder.build_slabs_on_levels(ad, g_slabs, csv_xg, csv_yg)
                     for rr in (f_res, c_res, w_res, b_res, s_res):
                         all_errs.extend(rr.get("errors") or [])
                     tagged = 0

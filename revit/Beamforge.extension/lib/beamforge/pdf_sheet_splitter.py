@@ -23,6 +23,7 @@ _ALLOWED_ROLES = (
     "ground_plan",
     "first_floor_plan",
     "second_floor_plan",
+    "roof_plan",
     "elevation",
     "section",
     "foundation",
@@ -62,7 +63,7 @@ _MULTI_VIEW_PROMPT = (
     "1. Do NOT include the outer sheet border, title block column, or legend-only boxes as separate views unless the sheet has no drawings.\n"
     "2. For each distinct drawing viewport, return:\n"
     "   - title: verbatim callout/view title printed beneath or above that drawing (e.g., 'Level 1 - Floor Plan', 'South Elevation').\n"
-    "   - role: strictly ONE of [basement_plan, ground_plan, first_floor_plan, second_floor_plan, elevation, section, foundation, schedule, reference].\n"
+    "   - role: strictly ONE of [basement_plan, ground_plan, first_floor_plan, second_floor_plan, roof_plan, elevation, section, foundation, schedule, reference].\n"
     "   - scaleHint: printed scale like '1:100', '1/8\" = 1\'-0\"', or ''.\n"
     "   - xMinNorm, yMinNorm, xMaxNorm, yMaxNorm: tight bounding box in 0..1000 normalized coordinates (0=left/top, 1000=right/bottom) including the drawing's grid bubbles and view title callout.\n"
     "3. Return views ordered left-to-right, top-to-bottom. Strict JSON only."
@@ -82,6 +83,8 @@ def normalize_role(role_raw, title_hint=""):
         return "section"
     if "foundation" in combined or "footing" in combined:
         return "foundation"
+    if "roof_plan" in combined or "roof_framing" in combined or "terrace_plan" in combined or "mumty_plan" in combined or (r == "roof" or ("roof" in combined and "roof_line" not in combined)):
+        return "roof_plan"
     if "ground" in combined or "main_level" in combined:
         return "ground_plan"
     if "1st_floor" in combined or "first_floor" in combined or "first_level" in combined or "level_2" in combined or "floor_2" in combined:
@@ -189,8 +192,7 @@ def detect_views_on_sheet(img_path, env, timeout_sec=45):
             "responseSchema": _MULTI_VIEW_SCHEMA,
         },
     }
-    url = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}".format(model, api_key)
-    raw = pdf_datum_extractor._http_post_json(url, payload, timeout_sec=timeout_sec)
+    raw, model = pdf_datum_extractor.call_gemini_with_model_fallback(model, api_key, payload, timeout_sec=timeout_sec, env=env)
     txt = raw["candidates"][0]["content"]["parts"][0]["text"]
     parsed = json.loads(txt)
     views = []
