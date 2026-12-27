@@ -6,8 +6,8 @@
 
 | Input Format | Ingestion Path | External DLL Required? |
 |---|---|---|
-| ASCII `.dxf` | Pure Python parser (`dwg_adapter.py`, IronPython 2.7 + CPython 3) and pure C# parser (`AutoCadPlanParser.cs`) | **None** |
-| Binary `.dwg` | Native Revit 2024 `doc.Link(...)` / `ImportInstance` geometry & `GraphicsStyle` layer reader executed inside `ExternalEvent` (never Teigha!), **or** user-exported DXF | **None** (uses Revit's own licensed engine only) |
+| ASCII / Binary `.dxf` | `ACadSharpDwgReader.cs` (MIT, pure managed C#) + pure Python parser (`dwg_adapter.py`, IronPython 2.7 + CPython 3) | **None** (no Teigha) |
+| Binary `.dwg` (`AC1009–AC1032`) | **`ACadSharpDwgReader.cs`** (`ACadSharp 3.8.67`, MIT License, pure managed C# — reads layers, `$INSUNITS`, nested `INSERT` blocks, `TEXT`/`MTEXT`/`DIMENSION`, generates Z-ordered Vision-ready PNG preview + `.cad.json` vector sidecar). Falls back to Revit 2024 native `ImportInstance` + `GraphicsStyle` reader via `ExternalEvent` only if needed. | **None** (zero Teigha `TD_*.dll`!) |
 
 ## 2. Units & Scale Rules
 

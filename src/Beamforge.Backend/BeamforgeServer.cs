@@ -372,13 +372,33 @@ public static class BeamforgeServer
                 var cadMime = cadExt == ".dxf" ? "image/vnd.dxf" : "application/acad";
                 var cadPlan = ctx.Repo.CreatePlanFile(floor.ProjectId, floor.Id, fileName, cadBlob, cadMime, 1);
 
-                if (AutoCadPlanParser.IsAsciiDxf(bytes))
+                try
                 {
-                    var parsed = AutoCadPlanParser.ParseAsciiDxf(bytes, cadExt.TrimStart('.'));
-                    var extPreview = AutoCadPlanParser.BuildExtractionFromCad(parsed, floor.Name, floor.FloorHeightFt);
-                    var pngBytes = AutoCadPlanParser.RenderCadPreviewPng(extPreview);
-                    var previewBlob = ctx.Blobs.PutBytes(pngBytes, ".png");
-                    ctx.Repo.SetSetting($"planPreview.{cadPlan.Id}", previewBlob.RelativePath);
+                    var tmpCad = Path.Combine(Path.GetTempPath(), $"bf_cad_{Guid.NewGuid():N}{cadExt}");
+                    await File.WriteAllBytesAsync(tmpCad, bytes, ct);
+                    try
+                    {
+                        var cadRes = ACadSharpDwgReader.ReadCadFile(tmpCad);
+                        var previewBlob = ctx.Blobs.PutBytes(cadRes.PreviewPngBytes, ".png");
+                        ctx.Repo.SetSetting($"planPreview.{cadPlan.Id}", previewBlob.RelativePath);
+                        var jsonBlob = ctx.Blobs.PutBytes(System.Text.Encoding.UTF8.GetBytes(cadRes.SummaryJson), ".json");
+                        ctx.Repo.SetSetting($"planCadJson.{cadPlan.Id}", jsonBlob.RelativePath);
+                    }
+                    finally
+                    {
+                        try { File.Delete(tmpCad); } catch { }
+                    }
+                }
+                catch
+                {
+                    if (AutoCadPlanParser.IsAsciiDxf(bytes))
+                    {
+                        var parsed = AutoCadPlanParser.ParseAsciiDxf(bytes, cadExt.TrimStart('.'));
+                        var extPreview = AutoCadPlanParser.BuildExtractionFromCad(parsed, floor.Name, floor.FloorHeightFt);
+                        var pngBytes = AutoCadPlanParser.RenderCadPreviewPng(extPreview);
+                        var previewBlob = ctx.Blobs.PutBytes(pngBytes, ".png");
+                        ctx.Repo.SetSetting($"planPreview.{cadPlan.Id}", previewBlob.RelativePath);
+                    }
                 }
 
                 return Results.Created($"/api/plans/{cadPlan.Id}", new { renderedFromPdf = false, cadPlan = true, plan = cadPlan, pages = new[] { cadPlan } });

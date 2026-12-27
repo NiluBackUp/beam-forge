@@ -7,4 +7,7 @@
     <AssemblyName>Beamforge.Core</AssemblyName>
     <RootNamespace>Beamforge.Core</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ACadSharp" Version="3.8.67" />
+  </ItemGroup>
 </Project>

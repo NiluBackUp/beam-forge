@@ -426,6 +426,54 @@ public static partial class DrawingIntakeClassifier
                     pending.Add((itemId, file, pageLabel, ext, p, totalPages, sha, thumbPath, ocrPath, fi.Length));
                 }
             }
+            else if (ext is ".dwg" or ".dxf")
+            {
+                try
+                {
+                    var cadRes = Cad.ACadSharpDwgReader.ReadCadFile(file);
+                    foreach (var cw in cadRes.Warnings)
+                        warnings.Add($"CAD ({fi.Name}): {cw}");
+
+                    var cadSheets = cadRes.Sheets;
+                    if (cadSheets is not null && cadSheets.Count > 0)
+                    {
+                        int totalCadSheets = cadSheets.Count;
+                        for (int si = 0; si < totalCadSheets; si++)
+                        {
+                            var sh = cadSheets[si];
+                            seq++;
+                            var itemId = $"drw_{seq:D3}";
+                            var thumbPath = Path.Combine(thumbDir, $"{itemId}.png");
+                            await File.WriteAllBytesAsync(thumbPath, sh.PreviewPngBytes, ct);
+                            var cadJsonPath = Path.Combine(thumbDir, $"{itemId}.cad.json");
+                            await File.WriteAllTextAsync(cadJsonPath, sh.SummaryJson, new UTF8Encoding(false), ct);
+                            await File.WriteAllTextAsync(Path.Combine(thumbDir, $"{itemId}.cadtext.txt"), sh.ExtractedText, new UTF8Encoding(false), ct);
+                            var label = totalCadSheets > 1
+                                ? $"{Path.GetFileNameWithoutExtension(fi.Name)} s{sh.SheetIndex} ({sh.Title}){ext}"
+                                : fi.Name;
+                            pending.Add((itemId, file, label, ext, sh.SheetIndex, totalCadSheets, sha, thumbPath, thumbPath, fi.Length));
+                        }
+                    }
+                    else
+                    {
+                        seq++;
+                        var itemId = $"drw_{seq:D3}";
+                        var thumbPath = Path.Combine(thumbDir, $"{itemId}.png");
+                        await File.WriteAllBytesAsync(thumbPath, cadRes.PreviewPngBytes, ct);
+                        var cadJsonPath = Path.Combine(thumbDir, $"{itemId}.cad.json");
+                        await File.WriteAllTextAsync(cadJsonPath, cadRes.SummaryJson, new UTF8Encoding(false), ct);
+                        await File.WriteAllTextAsync(Path.Combine(thumbDir, $"{itemId}.cadtext.txt"), cadRes.ExtractedText, new UTF8Encoding(false), ct);
+                        pending.Add((itemId, file, fi.Name, ext, 1, 1, sha, thumbPath, thumbPath, fi.Length));
+                    }
+                }
+                catch (Exception exCad)
+                {
+                    seq++;
+                    var itemId = $"drw_{seq:D3}";
+                    warnings.Add($"CAD read failed for {fi.Name}: {exCad.Message}");
+                    pending.Add((itemId, file, fi.Name, ext, 1, 1, sha, null, null, fi.Length));
+                }
+            }
             else
             {
                 seq++;
@@ -445,14 +493,28 @@ public static partial class DrawingIntakeClassifier
             }
         }
 
-        // Pass 2: Single-process batch offline Windows Media OCR across all pages (0 downloads, 0 API calls)
+        // Pass 2: Single-process batch offline Windows Media OCR across PDF/image pages + load vector text sidecars for CAD
         var ocrTextByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var it in pending)
+        {
+            if (it.Ext is ".dwg" or ".dxf" && it.OcrPath is not null)
+            {
+                var sidecar = Path.Combine(thumbDir, $"{it.ItemId}.cadtext.txt");
+                if (File.Exists(sidecar))
+                    ocrTextByPath[it.OcrPath] = await File.ReadAllTextAsync(sidecar, ct);
+            }
+        }
         if (runOfflineOcr && ocrTargets.Count > 0 && !string.IsNullOrWhiteSpace(batchOcrScriptPath) && File.Exists(batchOcrScriptPath))
         {
             try
             {
                 Directory.CreateDirectory(tempOcrDir);
-                ocrTextByPath = await RunBatchWindowsOcrAsync(batchOcrScriptPath, ocrTargets, tempOcrDir, ct);
+                var ocrMap = await RunBatchWindowsOcrAsync(batchOcrScriptPath, ocrTargets, tempOcrDir, ct);
+                foreach (var kv in ocrMap)
+                {
+                    if (!ocrTextByPath.ContainsKey(kv.Key) || string.IsNullOrWhiteSpace(ocrTextByPath[kv.Key]))
+                        ocrTextByPath[kv.Key] = kv.Value;
+                }
             }
             catch (Exception ex)
             {
