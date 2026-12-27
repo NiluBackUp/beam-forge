@@ -55,10 +55,10 @@ _MULTI_VIEW_SCHEMA = {
 }
 
 _MULTI_VIEW_PROMPT = (
-    "Inspect this architectural/structural PDF sheet image and detect EVERY distinct drawing viewport on the page.\n"
+    "Inspect this architectural/structural drawing sheet image (from PDF, DWG, or DXF) and detect EVERY distinct drawing viewport on the page.\n"
     "A single sheet may contain:\n"
     "- 1 single drawing (e.g., one full-sheet floor plan, cover sheet, or general notes), OR\n"
-    "- 2 or more drawings (e.g., 'Floor Plan 1' and 'Floor Plan 2' side-by-side, OR 'South Elevation' + 'Longitudinal Section').\n"
+    "- 2 or more drawings (e.g., 'Ground Floor Plan' and 'First Floor Plan' side-by-side, 'Roof Plan' + 'Section C-C', or 'Elevation W/X/Y/Z').\n"
     "Rules:\n"
     "1. Do NOT include the outer sheet border, title block column, or legend-only boxes as separate views unless the sheet has no drawings.\n"
     "2. For each distinct drawing viewport, return:\n"

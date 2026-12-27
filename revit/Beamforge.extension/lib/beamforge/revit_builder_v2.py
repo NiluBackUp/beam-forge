@@ -393,18 +393,30 @@ def build_model_v2(doc, model):
                 except Exception:
                     pass
                 top_lv = cache.get_level(w.get("topLevelId"), level_name_map) if w.get("topLevelId") else None
+                req_base_off = float(w["baseOffsetFt"]) if w.get("baseOffsetFt") is not None else 0.0
+                req_top_off = float(w["topOffsetFt"]) if w.get("topOffsetFt") is not None else 0.0
                 if top_lv is not None:
+                    raw_span = float(top_lv.Elevation) - float(lv.Elevation)
+                    if (raw_span + req_top_off - req_base_off) < 0.25:
+                        req_base_off = 0.0
+                        req_top_off = 0.0
+                try:
+                    bp = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET)
+                    if bp is not None and not bp.IsReadOnly:
+                        bp.Set(req_base_off)
+                except Exception:
+                    pass
+                if top_lv is not None and (float(top_lv.Elevation) - float(lv.Elevation)) >= 0.25:
                     try:
                         tp = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
                         if tp is not None and not tp.IsReadOnly:
                             tp.Set(top_lv.Id)
                     except Exception:
                         pass
-                if w.get("topOffsetFt") is not None:
                     try:
                         op = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
                         if op is not None and not op.IsReadOnly:
-                            op.Set(float(w["topOffsetFt"]))
+                            op.Set(req_top_off)
                     except Exception:
                         pass
                 _set_mark_and_meta(wall, w["id"], w.get("mark"), w.get("sourceSheet"))

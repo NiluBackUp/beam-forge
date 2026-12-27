@@ -3843,22 +3843,23 @@ def _create_single(doc, env, level, floor_name, floor_ht, el, geom, parms,
         )
         if is_ext:
             gctx["extWallsFlipped"] = int(gctx.get("extWallsFlipped", 0)) + (1 if flipped_w else 0)
-        # Rule 5b: Attach exterior W1 wall tops flush to top_level (zero white gap under flat roof/slab!);
-        # keep interior W2 partition tops tucked neatly beneath overhead beam soffits.
+        # Permanent Rule: default wall offsets are 0.0 (level-to-level) so short plinth stories
+        # (e.g. +0 -> +350 mm) never fail with 'The top of the Wall is lower than the base of the Wall.'.
         top_level = gctx.get("topLevel")
-        if top_level is not None and (gctx.get("beams") or []):
-            top_off_ft = 0.0 if is_ext else compute_interior_wall_top_offset_ft(
-                el, gctx.get("beams") or [], slab_thickness_in=gctx.get("slabThicknessIn", 5.0))
-            if float(top_level.Elevation) + float(top_off_ft) > float(level.Elevation) + float(base_off) + 0.5:
-                try:
-                    p_top_lvl = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
-                    if p_top_lvl is not None and not p_top_lvl.IsReadOnly:
-                        p_top_lvl.Set(top_level.Id)
-                    p_top_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
-                    if p_top_off is not None and not p_top_off.IsReadOnly:
-                        p_top_off.Set(float(top_off_ft))
-                except Exception:
-                    pass
+        if top_level is not None and float(top_level.Elevation) > float(level.Elevation) + 0.25:
+            top_off_ft = 0.0
+            try:
+                p_boff = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET)
+                if p_boff is not None and not p_boff.IsReadOnly:
+                    p_boff.Set(0.0)
+                p_top_lvl = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
+                if p_top_lvl is not None and not p_top_lvl.IsReadOnly:
+                    p_top_lvl.Set(top_level.Id)
+                p_top_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
+                if p_top_off is not None and not p_top_off.IsReadOnly:
+                    p_top_off.Set(float(top_off_ft))
+            except Exception:
+                pass
         return wall
 
     if cat in ("door", "window"):

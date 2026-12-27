@@ -1085,23 +1085,39 @@ def _set_revit_length_unit(active_doc, unit_label):
         return False, "Failed to change Revit units: " + str(ex)
 
 
+def _drawing_badge(row):
+    """Return short format badge (DWG / DXF / IMG / PDF) from extension or fileName."""
+    ext = str((row or {}).get("extension") or "").strip().lower()
+    if not ext:
+        fn = str((row or {}).get("fileName") or (row or {}).get("sourcePath") or "")
+        ext = os.path.splitext(fn)[1].strip().lower()
+    if ext == ".dwg":
+        return "DWG"
+    if ext == ".dxf":
+        return "DXF"
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+        return "IMG"
+    return "PDF"
+
+
 def _show_pdf_preview_dialog(row, on_changed=None):
-    """Open a clean WPF preview popup for a single PDF sheet row with direct Assign Level / Role control."""
+    """Open a clean WPF preview popup for a single PDF / DWG / DXF sheet row with direct Assign Level / Role control."""
     if not HAS_WPF or not row:
         return
     try:
-        fname = str(row.get("fileName") or row.get("sheetNumber") or "PDF Preview")
+        badge = _drawing_badge(row)
+        fname = str(row.get("fileName") or row.get("sheetNumber") or (badge + " Preview"))
         view_name = str(row.get("suggestedFloorName") or row.get("floorName") or "")
         role_lbl = ROLE_TO_LABEL.get(row.get("role") or "reference", "Reference")
         src_path = str(row.get("sourcePath") or row.get("filePath") or "")
         thumb_path = row.get("thumbnailPath") or row.get("imagePath") or row.get("renderedPath") or ""
 
         dlg = Window()
-        dlg.Title = "PDF Preview — " + fname
-        dlg.Width = 780
-        dlg.Height = 620
-        dlg.MinWidth = 520
-        dlg.MinHeight = 400
+        dlg.Title = badge + " Preview — " + fname
+        dlg.Width = 960
+        dlg.Height = 720
+        dlg.MinWidth = 560
+        dlg.MinHeight = 420
         dlg.Background = Brushes.White
 
         root = DockPanel()
@@ -1181,7 +1197,7 @@ def _show_pdf_preview_dialog(row, on_changed=None):
         b_assign.Height = 26
         b_assign.Padding = Thickness(12, 0, 12, 0)
         b_assign.Margin = Thickness(0, 0, 8, 0)
-        b_assign.ToolTip = "Apply the selected Level or Role directly to this PDF sheet/view."
+        b_assign.ToolTip = "Apply the selected Level or Role directly to this " + badge + " sheet/view."
         def _apply_role(s, a):
             if cmb_prev_role.SelectedItem is None:
                 return
@@ -1214,7 +1230,7 @@ def _show_pdf_preview_dialog(row, on_changed=None):
         sc = ScrollViewer()
         sc.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
         sc.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        img = _load_frozen_thumb(thumb_path, 720, 460)
+        img = _load_frozen_thumb(thumb_path, 900, 640)
         if img is not None:
             img.Margin = Thickness(8)
             img.HorizontalAlignment = HorizontalAlignment.Center
@@ -1222,7 +1238,10 @@ def _show_pdf_preview_dialog(row, on_changed=None):
             sc.Content = img
         else:
             no_prev = TextBlock()
-            no_prev.Text = "No rendered preview image available for this page.\n\nPath: " + (src_path or "(none)")
+            extra_hint = ""
+            if badge in ("DWG", "DXF"):
+                extra_hint = "\n\nTip: Restart Beamforge Backend (with ACadSharp support) and re-upload this " + badge + " file to render sheet previews and auto-split multi-view sheets."
+            no_prev.Text = "No rendered preview image available for this " + badge + " sheet.\n\nPath: " + (src_path or "(none)") + extra_hint
             no_prev.Foreground = _hex_brush(_HEX_MUTED)
             no_prev.FontSize = 11.5
             no_prev.Margin = Thickness(20)
@@ -1320,19 +1339,20 @@ def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn=None,
         sno.VerticalAlignment = VerticalAlignment.Center
         Grid.SetColumn(sno, 0); g.Children.Add(sno)
 
-        # Col 1: Clickable PDF Preview Thumbnail Button
+        # Col 1: Clickable PDF / DWG / DXF Preview Thumbnail Button
+        row_badge = _drawing_badge(row)
         btn_prev = Button()
         btn_prev.Width = 68; btn_prev.Height = 48
         btn_prev.Padding = Thickness(1); btn_prev.Margin = Thickness(0, 0, 6, 0)
         btn_prev.Background = Brushes.White
         btn_prev.BorderBrush = _hex_brush("#C8C8C8")
         btn_prev.BorderThickness = Thickness(1)
-        btn_prev.ToolTip = "Click to preview this PDF sheet."
+        btn_prev.ToolTip = "Click to preview this " + row_badge + " sheet."
         th = _load_frozen_thumb(row.get("thumbnailPath"), 64, 44)
         if th is not None:
             btn_prev.Content = th
         else:
-            pt = TextBlock(); pt.Text = "PDF"; pt.FontSize = 10
+            pt = TextBlock(); pt.Text = row_badge; pt.FontSize = 10
             pt.Foreground = b_muted; pt.HorizontalAlignment = HorizontalAlignment.Center; pt.VerticalAlignment = VerticalAlignment.Center
             btn_prev.Content = pt
         Grid.SetColumn(btn_prev, 1); g.Children.Add(btn_prev)
@@ -1362,7 +1382,7 @@ def _render_register_rows_panel(panel, reg_rows, on_changed_fn, on_move_fn=None,
                     if lbl_opt == new_lbl:
                         c_ref.SelectedIndex = ci_i
                         break
-                on_change()
+                on_changed_fn()
             b_ref.Click += lambda s, a: _show_pdf_preview_dialog(r_ref, on_changed=_on_prev_role_changed)
         _bind_prev(row, btn_prev, cmb)
 
@@ -2272,8 +2292,10 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     btn_nav_w_assign = _wiz_nav_btn("2  Assign", "Step 2: preview PDFs, assign roles & Revit view names (Ctrl+2)")
     btn_nav_w_grids = _wiz_nav_btn("3  Grids", "Step 3: study PDF context, Levels & Grids (Ctrl+3)")
     btn_nav_w_structure = _wiz_nav_btn("4  Structure", "Step 4: grid-anchored F1/C1/W1/W2/B1/S1 (Exact Z-Stack, Dual Path GLRS) (Ctrl+4)")
+    btn_nav_w_qc = _wiz_nav_btn("5  QC", "Step 5: Structural Clash & Tolerance QC — colored 3D view, markers, auto-resolve & manual review (Ctrl+5)")
     for wk, wb in (("w_intake", btn_nav_w_intake), ("w_assign", btn_nav_w_assign),
-                   ("w_grids", btn_nav_w_grids), ("w_structure", btn_nav_w_structure)):
+                   ("w_grids", btn_nav_w_grids), ("w_structure", btn_nav_w_structure),
+                   ("w_qc", btn_nav_w_qc)):
         wiz_nav_map[wk] = wb; nav_sp.Children.Add(wb)
     lbl_more_nav = TextBlock(); lbl_more_nav.Text = "Tools"; lbl_more_nav.FontSize = 10.0; lbl_more_nav.Foreground = _hex_brush(_HEX_MUTED)
     lbl_more_nav.Margin = Thickness(2, 6, 0, 4); nav_sp.Children.Add(lbl_more_nav)
@@ -2284,11 +2306,13 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
     btn_nav_csm = _nav_btn("CSM Library")
     btn_nav_settings = _nav_btn("Settings")
     btn_nav_exit = _nav_btn("Exit")
-    for nb in (btn_nav_auto, btn_nav_manual, btn_nav_csm, btn_nav_settings):
+    # Sleek sidebar: show ONLY the 5 active steps + Settings + collapsed More + Exit
+    for nb in (btn_nav_settings,):
         nav_sp.Children.Add(nb)
     nav_more = Expander(); nav_more.Header = "More"; nav_more.IsExpanded = False; nav_more.FontSize = 11.0; nav_more.Margin = Thickness(0, 2, 0, 6)
     nav_more_sp = StackPanel(); nav_more_sp.Margin = Thickness(2, 4, 0, 0)
-    nav_more_sp.Children.Add(btn_nav_agents); nav_more_sp.Children.Add(btn_nav_vg)
+    for _mb in (btn_nav_auto, btn_nav_manual, btn_nav_csm, btn_nav_agents, btn_nav_vg):
+        nav_more_sp.Children.Add(_mb)
     nav_more.Content = nav_more_sp
     nav_sp.Children.Add(nav_more)
     nav_sp.Children.Add(btn_nav_exit)
@@ -3310,7 +3334,7 @@ def build_panel_window(doc=None, floor_id=None, run_id=None, headless=False, ini
         "wiz_page_map": wiz_page_map,
         "headless": headless,
     })
-    for wk in ("w_intake", "w_assign", "w_grids", "w_structure"):
+    for wk in ("w_intake", "w_assign", "w_grids", "w_structure", "w_qc"):
         if wk in wiz_page_map:
             pages_host.Children.Add(wiz_page_map[wk])
     wiz_handles_ref["refresh"] = wiz_handles.get("refresh_assign")

@@ -35,7 +35,7 @@ try:
     from System.Windows import FontWeights, GridLength, GridUnitType, HorizontalAlignment, TextWrapping, Thickness, VerticalAlignment, Visibility
     from System.Windows.Controls import (
         Border, Button, Canvas, CheckBox, ColumnDefinition, ComboBox, Grid, GroupBox, Orientation, ProgressBar, ScrollBarVisibility,
-        ScrollViewer, StackPanel, TextBlock, TextBox, WrapPanel,
+        ScrollViewer, Slider, StackPanel, TextBlock, TextBox, WrapPanel,
     )
     from System.Windows.Media import Brushes, Color, SolidColorBrush
     from System.Windows.Media.Imaging import BitmapCacheOption, BitmapImage
@@ -380,28 +380,94 @@ def build_wizard(ctx):
     # ---------------------------------------------------------------
     # PAGE 5 — QC (Pure Structural Clash Check: Walls/Cols, Beams/Cols, Beams/Slabs, Footings/Footings)
     # ---------------------------------------------------------------
+    # PAGE 5 — QC (Full StructClashCheck port: Set A/B, Colors, Tolerance Slider, 3D View, Markers, Auto-Resolve, Review)
+    # ---------------------------------------------------------------
     pg_qc, sp_qc = _new_page()
-    sp_qc.Children.Add(_lbl("Step 5 — Structure QC: Solid Clash Check & Two-Element Isolation.", bold=True, size=13.0))
+    sp_qc.Children.Add(_lbl("Step 5 — Structural Clash & Tolerance QC (In-Revit 3D).", bold=True, size=13.0))
     hint_qc = _lbl(
-        "Pure Structural Phase 1 QC (no doors/windows). Checks real 3D solid clashes for "
-        "Walls vs Columns, Beams vs Columns, Beams vs Slabs, and Footings vs Footings. "
-        "Select any 2 elements in Revit and click 'Isolate Selected 2' to inspect visually.",
+        "Select Set A / Set B categories, override colors & tolerance (mm). Creates a colored isometric 3D clash view "
+        "with magenta clash overrides & deletable 3D clash markers, auto-resolves via JoinGeometry/soffit offsets, "
+        "then lets you inspect & mark remaining clashes as reviewed.",
         fg=_hex_brush(_HEX_MUTED))
     hint_qc.TextWrapping = TextWrapping.Wrap; hint_qc.Margin = Thickness(0, 2, 0, 8)
     sp_qc.Children.Add(hint_qc)
 
-    gb_qc, sp_qcb = _group("5 — Structural Clash QC")
+    gb_qc, sp_qcb = _group("5 — Clash settings, colored 3D view & auto-resolve")
+    # Set A / Set B category checkboxes + color combos (matching StructClashCheck script.xaml)
+    qc_grid_cfg = Grid(); qc_grid_cfg.Margin = Thickness(0, 0, 0, 6)
+    for _ci in range(2):
+        _ccd = ColumnDefinition(); _ccd.Width = GridLength(1, GridUnitType.Star)
+        qc_grid_cfg.ColumnDefinitions.Add(_ccd)
+
+    qc_cat_names = ("Beams", "Columns", "Foundations", "Walls", "Floors")
+    qc_set_a_chks = {}
+    qc_set_b_chks = {}
+
+    pnl_qca = StackPanel(); pnl_qca.Margin = Thickness(0, 0, 8, 0)
+    pnl_qca.Children.Add(_lbl("Set A Categories (e.g., Beams / Walls):", bold=True, size=10.3))
+    wp_qca = WrapPanel(); wp_qca.Margin = Thickness(0, 2, 0, 3)
+    for _cn in qc_cat_names:
+        _cb = CheckBox(); _cb.Content = _cn; _cb.FontSize = 10.0; _cb.Margin = Thickness(0, 0, 8, 2)
+        _cb.IsChecked = (_cn in ("Beams", "Walls"))
+        qc_set_a_chks[_cn] = _cb; wp_qca.Children.Add(_cb)
+    pnl_qca.Children.Add(wp_qca)
+    row_qca_c = WrapPanel()
+    row_qca_c.Children.Add(_lbl("Set A Color:", mr=4, size=10.0))
+    cmb_qc_col_a = ComboBox(); cmb_qc_col_a.Width = 96; cmb_qc_col_a.Height = 22; cmb_qc_col_a.FontSize = 10.0
+    for _clr in ("Red", "Orange", "Blue", "Magenta", "Yellow"):
+        cmb_qc_col_a.Items.Add(_clr)
+    cmb_qc_col_a.SelectedIndex = 0
+    row_qca_c.Children.Add(cmb_qc_col_a); pnl_qca.Children.Add(row_qca_c)
+    Grid.SetColumn(pnl_qca, 0); qc_grid_cfg.Children.Add(pnl_qca)
+
+    pnl_qcb = StackPanel()
+    pnl_qcb.Children.Add(_lbl("Set B Categories (e.g., Columns / Floors):", bold=True, size=10.3))
+    wp_qcb = WrapPanel(); wp_qcb.Margin = Thickness(0, 2, 0, 3)
+    for _cn in qc_cat_names:
+        _cb = CheckBox(); _cb.Content = _cn; _cb.FontSize = 10.0; _cb.Margin = Thickness(0, 0, 8, 2)
+        _cb.IsChecked = (_cn in ("Columns", "Floors", "Foundations"))
+        qc_set_b_chks[_cn] = _cb; wp_qcb.Children.Add(_cb)
+    pnl_qcb.Children.Add(wp_qcb)
+    row_qcb_c = WrapPanel()
+    row_qcb_c.Children.Add(_lbl("Set B Color:", mr=4, size=10.0))
+    cmb_qc_col_b = ComboBox(); cmb_qc_col_b.Width = 96; cmb_qc_col_b.Height = 22; cmb_qc_col_b.FontSize = 10.0
+    for _clr in ("Green", "Cyan", "Blue", "Teal", "Orange"):
+        cmb_qc_col_b.Items.Add(_clr)
+    cmb_qc_col_b.SelectedIndex = 0
+    row_qcb_c.Children.Add(cmb_qc_col_b); pnl_qcb.Children.Add(row_qcb_c)
+    Grid.SetColumn(pnl_qcb, 1); qc_grid_cfg.Children.Add(pnl_qcb)
+    sp_qcb.Children.Add(qc_grid_cfg)
+
+    # Tolerance slider (0-250 mm, default 20 mm, tick 5 mm) + only-beyond-tolerance checkbox
+    row_qc_tol = StackPanel(); row_qc_tol.Orientation = Orientation.Horizontal; row_qc_tol.Margin = Thickness(0, 2, 0, 2)
+    row_qc_tol.Children.Add(_lbl("Tolerance / Clearance (mm):", bold=True, size=10.2, mr=8))
+    lbl_qc_tol_val = _lbl("20.0 mm", bold=True, fg=_hex_brush("#1E5AA8"), size=10.4)
+    row_qc_tol.Children.Add(lbl_qc_tol_val)
+    sp_qcb.Children.Add(row_qc_tol)
+
+    sld_qc_tol = Slider(); sld_qc_tol.Minimum = 0; sld_qc_tol.Maximum = 250; sld_qc_tol.Value = 20
+    sld_qc_tol.TickFrequency = 5; sld_qc_tol.IsSnapToTickEnabled = True; sld_qc_tol.Margin = Thickness(0, 0, 0, 4)
+    sld_qc_tol.ValueChanged += lambda s, a: setattr(lbl_qc_tol_val, "Text", "{0:.1f} mm".format(float(sld_qc_tol.Value)))
+    sp_qcb.Children.Add(sld_qc_tol)
+
+    chk_qc_beyond = CheckBox()
+    chk_qc_beyond.Content = "Flag clashes where overlap / distance violates tolerance threshold"
+    chk_qc_beyond.IsChecked = True; chk_qc_beyond.FontSize = 10.1; chk_qc_beyond.Margin = Thickness(0, 0, 0, 6)
+    sp_qcb.Children.Add(chk_qc_beyond)
+
     row_qc_act = WrapPanel(); row_qc_act.Margin = Thickness(0, 0, 0, 6); sp_qcb.Children.Add(row_qc_act)
-    btn_qc_audit = _big("Run Structure QC", "Scan real 3D solid clashes across Walls vs Columns, Beams vs Columns, Beams vs Slabs, and Foundations vs Foundations.")
-    btn_qc_resolve = _big("Resolve Clashes", "Auto-resolve clashes via JoinGeometry (column cuts wall/beam) & beam soffit drop, then re-run QC.")
-    for _wb_qc in (btn_qc_audit, btn_qc_resolve):
+    btn_qc_audit = _big("Run QC & 3D View", "Check Set A vs Set B clashes, create colored isometric 3D clash view & place deletable clash markers.")
+    btn_qc_resolve = _big("Auto-Resolve Clashes", "Auto-fix via JoinGeometry (Column cuts Wall/Beam) & beam/wall soffit offsets, then re-run QC.")
+    btn_qc_clear_mk = _small("Clear Markers", "One-click delete all tagged BF_CLASH_MARKER 3D clash point markers.")
+    btn_qc_back = _small("< Back: 4 Structure", "Return to Step 4 Structure.")
+    for _wb_qc in (btn_qc_audit, btn_qc_resolve, btn_qc_clear_mk, btn_qc_back):
         row_qc_act.Children.Add(_wb_qc)
 
-    lbl_qc_status = _lbl("Click 'Run Structure QC' to scan clashes, then 'Resolve Clashes' to auto-fix.", fg=_hex_brush(_HEX_MUTED))
+    lbl_qc_status = _lbl("Click 'Run QC & 3D View' to check clashes, generate the colored 3D view & mark clash points.", fg=_hex_brush(_HEX_MUTED))
     lbl_qc_status.TextWrapping = TextWrapping.Wrap; lbl_qc_status.Margin = Thickness(0, 0, 0, 6)
     sp_qcb.Children.Add(lbl_qc_status)
 
-    _qc_cols = (60, 82, 114, 122, 60, 82, 86, 52, 62)
+    _qc_cols = (30, 58, 76, 118, 122, 58, 76, 76, 50, 74)
     qc_hdr = Border(); qc_hdr.Background = _hex_brush("#EAEAEA")
     qc_hdr.BorderBrush = _hex_brush(_HEX_BORDER); qc_hdr.BorderThickness = Thickness(1, 1, 1, 0)
     qc_hdr.Padding = Thickness(6, 3, 6, 3)
@@ -410,13 +476,13 @@ def build_wizard(ctx):
         _qcd = ColumnDefinition()
         _qcd.Width = GridLength(1, GridUnitType.Star) if _qw == 122 else GridLength(_qw, GridUnitType.Pixel)
         qchg.ColumnDefinitions.Add(_qcd)
-    for _qci, _qhl in enumerate(("Elem A", "Cat A", "Clash XYZ (ft)", "Overlap / Status", "Elem B", "Cat B", "QC Status", "View", "OK")):
-        _qht = TextBlock(); _qht.Text = _qhl; _qht.FontWeight = FontWeights.SemiBold; _qht.FontSize = 10.1
+    for _qci, _qhl in enumerate(("#", "Elem A", "Cat A", "XYZ (m)", "Status (mm)", "Elem B", "Cat B", "QC", "View", "Review")):
+        _qht = TextBlock(); _qht.Text = _qhl; _qht.FontWeight = FontWeights.SemiBold; _qht.FontSize = 9.9
         Grid.SetColumn(_qht, _qci); qchg.Children.Add(_qht)
     qc_hdr.Child = qchg; sp_qcb.Children.Add(qc_hdr)
 
     qc_rows_panel = StackPanel(); qc_rows_panel.Background = Brushes.White
-    qc_scroll = ScrollViewer(); qc_scroll.MaxHeight = 290; qc_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    qc_scroll = ScrollViewer(); qc_scroll.MaxHeight = 260; qc_scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     qc_scroll.Content = qc_rows_panel
     qc_br = Border(); qc_br.BorderBrush = _hex_brush(_HEX_BORDER); qc_br.BorderThickness = Thickness(1, 0, 1, 1)
     qc_br.Child = qc_scroll; sp_qcb.Children.Add(qc_br)
@@ -1418,12 +1484,12 @@ def build_wizard(ctx):
     # WIRING
     # ---------------------------------------------------------------
     btn_pdf.Click += lambda s, a: ctx["open_pdf"]()
-    btn_pdf.ToolTip = "Pick a PDF. It is split into pages, OCR text is read, and roles & view names are auto-imported."
+    btn_pdf.ToolTip = "Pick PDF, DWG, or DXF files. Beamforge extracts sheets/pages, renders previews, reads text or CAD layers, and auto-assigns roles & view names."
     btn_a_pdf.Click += lambda s, a: (ctx["open_pdf_append"]() if ctx.get("open_pdf_append") else ctx["open_pdf"]())
     def _split_multi_view_sheets():
         rows = state.get("regRows") or []
         if not rows:
-            lbl_a_count.Text = "No PDF sheets loaded yet. Upload a PDF first."
+            lbl_a_count.Text = "No PDF / DWG sheets loaded yet. Upload a PDF or DWG first."
             return
         btn_a_split.IsEnabled = False
         lbl_a_count.Text = "Scanning {0} sheet(s) for multiple floor plans / elevations / sections via Vision...".format(len(rows))
@@ -1462,7 +1528,7 @@ def build_wizard(ctx):
     def _run_vision_datum_study():
         rows = state.get("regRows") or []
         if not rows:
-            lbl_g_status.Text = "No PDF sheets loaded yet. Upload a PDF in Step 1 first."
+            lbl_g_status.Text = "No PDF / DWG sheets loaded yet. Upload a PDF or DWG in Step 1 first."
             return
         u_lbl = str(state.get("revitUnitsLabel") or "ft")
         lbl_g_status.Text = "Reading Floor Plan & Elevation sheet images via Gemini Vision (TLS 1.2 strict JSON schema)..."
@@ -2487,7 +2553,8 @@ def build_wizard(ctx):
                     # Pure Structure Phase 1: pass opening_specs=None (no doors/windows inside Structure!)
                     w_res = grid_anchored_builder.build_walls_on_grids(
                         ad, g_walls, csv_xg, csv_yg, beam_depth_ft=1.0,
-                        opening_specs=None, library_dir=lib_dir, slab_thk_ft=0.5)
+                        opening_specs=None, library_dir=lib_dir, slab_thk_ft=0.5,
+                        base_offset_ft=0.0, top_offset_ft=0.0)
                     _set_st_busy(True, 75, "Placing B1 beams (under slab) & S1 slabs...")
                     b_res = grid_anchored_builder.build_beams_on_grids(
                         ad, g_beams, csv_xg, csv_yg, library_dir=lib_dir, col_half_w_ft=0.5, slab_thk_ft=0.5)
@@ -2586,7 +2653,9 @@ def build_wizard(ctx):
                 # Clickable PDF thumbnail preview
                 bp = Button(); bp.Width = 66; bp.Height = 46; bp.Padding = Thickness(1); bp.Margin = Thickness(0, 0, 6, 0)
                 bp.Background = Brushes.White; bp.BorderBrush = _hex_brush("#C8C8C8"); bp.BorderThickness = Thickness(1)
-                bp.ToolTip = "Click to preview this floor plan PDF."
+                _ext = os.path.splitext(str(r.get("fileName") or r.get("sourcePath") or ""))[1].strip().lower()
+                _ov_badge = "DWG" if _ext == ".dwg" else ("DXF" if _ext == ".dxf" else "PDF")
+                bp.ToolTip = "Click to preview this floor plan " + _ov_badge + "."
                 tp = r.get("thumbnailPath") or r.get("imagePath") or r.get("renderedPath") or ""
                 if tp and os.path.isfile(str(tp)):
                     try:
@@ -2597,9 +2666,9 @@ def build_wizard(ctx):
                         im = _WpImg(); im.Source = bi; im.MaxWidth = 62; im.MaxHeight = 42
                         bp.Content = im
                     except Exception:
-                        bp.Content = _lbl("PDF", size=10.0)
+                        bp.Content = _lbl(_ov_badge, size=10.0)
                 else:
-                    bp.Content = _lbl("PDF", size=10.0)
+                    bp.Content = _lbl(_ov_badge, size=10.0)
                 def _mk_ov_prev(row_ref):
                     return lambda s, a: ctx["preview_pdf"](row_ref) if ctx.get("preview_pdf") else None
                 bp.Click += _mk_ov_prev(r)
@@ -2797,14 +2866,14 @@ def build_wizard(ctx):
                     tx = _Tx(ad, "Beamforge QC: Highlight Clash Pair (Blue/Red)")
                     tx.Start()
                     try:
-                        clash_checker.highlight_clash_pair(ad, uidoc, ida, idb)
+                        clash_checker.highlight_clash_pair(ad, uidoc, ida, idb, uiapp=uiapp)
                         tx.Commit()
                     except Exception:
                         if tx.HasStarted() and not tx.HasEnded():
                             tx.RollBack()
                         raise
                     _ui_invoke(lambda: setattr(lbl_qc_status, "Text",
-                        "Highlighted Elem A [{0}] = BLUE  |  Elem B [{1}] = RED. Inspect in Revit, then click 'Mark OK' when resolved.".format(ida, idb)))
+                        "Highlighted Elem A [{0}] = BLUE  |  Elem B [{1}] = RED. Inspect in Revit, then click 'Reviewed' when resolved.".format(ida, idb)))
                 except Exception as ex_vp:
                     _ui_invoke(lambda: setattr(lbl_qc_status, "Text", "Highlight error: " + plain_error(ex_vp)))
             runner = ctx.get("run_in_revit")
@@ -2858,31 +2927,33 @@ def build_wizard(ctx):
                 _qcd = ColumnDefinition()
                 _qcd.Width = GridLength(1, GridUnitType.Star) if _qw == 122 else GridLength(_qw, GridUnitType.Pixel)
                 rg.ColumnDefinitions.Add(_qcd)
+            xm = cl.get("xyz_m") or (cl["xyz_ft"][0] * 0.3048, cl["xyz_ft"][1] * 0.3048, cl["xyz_ft"][2] * 0.3048)
             vals = (
+                str(i + 1),
                 str(cl["id_a"]), cl["cat_a"],
-                "({0:.1f},{1:.1f},{2:.1f})".format(*cl["xyz_ft"]),
+                "({0:.2f},{1:.2f},{2:.2f})".format(*xm),
                 "{0} ({1:.1f} mm)".format(cl["status"], cl["metric_mm"]),
                 str(cl["id_b"]), cl["cat_b"], st_txt,
             )
             for ci, v in enumerate(vals):
-                tb = TextBlock(); tb.Text = v; tb.FontSize = 9.9; tb.TextWrapping = TextWrapping.Wrap
+                tb = TextBlock(); tb.Text = v; tb.FontSize = 9.8; tb.TextWrapping = TextWrapping.Wrap
                 tb.VerticalAlignment = VerticalAlignment.Center
-                if ci == 6:
+                if ci == 7:
                     tb.FontWeight = FontWeights.Bold; tb.Foreground = _hex_brush(st_hex)
                 else:
                     tb.Foreground = _hex_brush(_HEX_TEXT)
                 Grid.SetColumn(tb, ci); rg.Children.Add(tb)
 
-            b_view = Button(); b_view.Content = "View"; b_view.Height = 22; b_view.FontSize = 9.4
+            b_view = Button(); b_view.Content = "View"; b_view.Height = 22; b_view.FontSize = 9.3
             b_view.Margin = Thickness(2, 0, 1, 0); b_view.ToolTip = "Zoom & highlight Elem A (BLUE) vs Elem B (RED)"
             b_view.Click += lambda s, a, _ia=cl["id_a"], _ib=cl["id_b"]: _view_pair(_ia, _ib)
-            Grid.SetColumn(b_view, 7); rg.Children.Add(b_view)
+            Grid.SetColumn(b_view, 8); rg.Children.Add(b_view)
 
-            b_ok = Button(); b_ok.Content = "Mark OK"; b_ok.Height = 22; b_ok.FontSize = 9.2
+            b_ok = Button(); b_ok.Content = "Reviewed"; b_ok.Height = 22; b_ok.FontSize = 9.1
             b_ok.Margin = Thickness(1, 0, 1, 0); b_ok.IsEnabled = (st_tag == "CLASH")
-            b_ok.ToolTip = "Confirm manually resolved (marks YELLOW USER OK)"
+            b_ok.ToolTip = "Mark this clash manually reviewed (YELLOW USER OK)"
             b_ok.Click += lambda s, a, _pk=pk, _ia=cl["id_a"], _ib=cl["id_b"]: _mark_user_solved(_pk, _ia, _ib)
-            Grid.SetColumn(b_ok, 8); rg.Children.Add(b_ok)
+            Grid.SetColumn(b_ok, 9); rg.Children.Add(b_ok)
 
             br.Child = rg; qc_rows_panel.Children.Add(br)
 
@@ -2891,31 +2962,108 @@ def build_wizard(ctx):
         lbl_qc_status.Text = msg; log("STRUCTURE QC: " + msg)
 
     def _audit_qc_doors_windows():
-        ad = ctx.get("doc")
-        if ad is None:
-            lbl_qc_status.Text = "Open a Revit 2024 project first."
+        set_a = [n for n, cb in qc_set_a_chks.items() if bool(cb.IsChecked)]
+        set_b = [n for n, cb in qc_set_b_chks.items() if bool(cb.IsChecked)]
+        if not set_a or not set_b:
+            lbl_qc_status.Text = "Select at least one category in both Set A and Set B."
             return
-        try:
-            from beamforge import clash_checker
-            rows_cl = []
-            # Dedicated quota per structural category pair so NO pair ever starves another!
-            for set_a, set_b in (
-                (["Walls"], ["Columns"]),
-                (["Beams"], ["Columns"]),
-                (["Beams"], ["Floors"]),
-                (["Foundations"], ["Foundations"]),
-            ):
-                rows_cl.extend(clash_checker.run_category_pair_clash_check(
-                    ad, set_a, set_b, tol_ft=0.0, max_results=40))
-            _render_qc_clash_rows(rows_cl, "Structure QC")
-        except Exception as ex_qc:
-            em = plain_error(ex_qc); lbl_qc_status.Text = "Structure QC error: " + em; log("STRUCTURE QC ERR: " + em)
+        tol_mm = float(sld_qc_tol.Value)
+        only_beyond = bool(chk_qc_beyond.IsChecked)
+        col_a_nm = str(cmb_qc_col_a.SelectedItem or "Red")
+        col_b_nm = str(cmb_qc_col_b.SelectedItem or "Green")
+
+        def _job_qc(uiapp):
+            try:
+                uidoc = uiapp.ActiveUIDocument if uiapp is not None else None
+                ad = uidoc.Document if uidoc is not None else ctx.get("doc")
+                if ad is None:
+                    _ui_invoke(lambda: setattr(lbl_qc_status, "Text", "Open a Revit 2024 project first."))
+                    return
+                from Autodesk.Revit.DB import Transaction as _Tx
+                from beamforge import clash_checker
+                rows_cl = clash_checker.run_category_pair_clash_check(
+                    ad, set_a, set_b, tol_mm=tol_mm, only_beyond_tol=only_beyond, max_results=120
+                )
+                view_name = ""
+                n_mk = 0
+                if uidoc is not None:
+                    tx = _Tx(ad, "Beamforge QC: Colored 3D Clash View & Markers")
+                    tx.Start()
+                    try:
+                        clash_checker.clear_clash_point_markers(ad)
+                        v3d = clash_checker.create_colored_clash_3d_view(
+                            ad, uidoc, set_a, set_b, rows_cl, tol_mm=tol_mm,
+                            color_a_name=col_a_nm, color_b_name=col_b_nm,
+                        )
+                        if rows_cl:
+                            n_mk = clash_checker.place_clash_point_markers(ad, rows_cl)
+                        tx.Commit()
+                        if v3d is not None:
+                            view_name = str(clash_checker._get_name(v3d))
+                            uidoc.ActiveView = v3d
+                            if rows_cl:
+                                from Autodesk.Revit.DB import ElementId as _Eid
+                                from System.Collections.Generic import List as _NetList
+                                ids = _NetList[_Eid]()
+                                seen_i = set()
+                                for r_c in rows_cl:
+                                    for iv in (r_c["id_a"], r_c["id_b"]):
+                                        if iv not in seen_i:
+                                            seen_i.add(iv)
+                                            ids.Add(clash_checker._eid(iv))
+                                clash_checker.focus_revit_view_and_select(uidoc, uiapp, ids, pad_ft=4.0)
+                    except Exception:
+                        if tx.HasStarted() and not tx.HasEnded():
+                            tx.RollBack()
+                        raise
+                lbl_t = "Structure QC [{0} | {1} markers | {2:.0f}mm]".format(view_name or "Active", n_mk, tol_mm)
+                _ui_invoke(lambda: _render_qc_clash_rows(rows_cl, lbl_t))
+            except Exception as ex_qc:
+                em = plain_error(ex_qc)
+                _ui_invoke(lambda: (setattr(lbl_qc_status, "Text", "Structure QC error: " + em), log("STRUCTURE QC ERR: " + em)))
+
+        runner = ctx.get("run_in_revit")
+        if runner is not None and not headless:
+            lbl_qc_status.Text = "Checking clashes ({0:.0f} mm) & creating colored 3D view...".format(tol_mm)
+            runner(_job_qc)
+        else:
+            _job_qc(None)
+
+    def _qc_clear_markers():
+        def _job_cm(uiapp):
+            try:
+                ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else ctx.get("doc")
+                if ad is None:
+                    return
+                from Autodesk.Revit.DB import Transaction as _Tx
+                from beamforge import clash_checker
+                tx = _Tx(ad, "Beamforge QC: Clear Clash Markers")
+                tx.Start()
+                try:
+                    cnt = clash_checker.clear_clash_point_markers(ad)
+                    tx.Commit()
+                except Exception:
+                    if tx.HasStarted() and not tx.HasEnded():
+                        tx.RollBack()
+                    raise
+                _ui_invoke(lambda: (setattr(lbl_qc_status, "Text", "Removed {0} clash marker(s).".format(cnt)), log("QC: cleared {0} clash marker(s).".format(cnt))))
+            except Exception as ex_cm:
+                _ui_invoke(lambda: setattr(lbl_qc_status, "Text", "Clear markers failed: " + plain_error(ex_cm)))
+        runner = ctx.get("run_in_revit")
+        if runner is not None and not headless:
+            runner(_job_cm)
+        else:
+            _job_cm(None)
 
     def _qc_resolve_clashes():
         rows_cl = list(state.get("qcClashRows") or [])
         if not rows_cl:
-            lbl_qc_status.Text = "No clashes loaded yet. Click 'Run Structure QC' first."
+            lbl_qc_status.Text = "No clashes loaded yet. Click 'Run QC & 3D View' first."
             return
+        set_a = [n for n, cb in qc_set_a_chks.items() if bool(cb.IsChecked)]
+        set_b = [n for n, cb in qc_set_b_chks.items() if bool(cb.IsChecked)]
+        tol_mm = float(sld_qc_tol.Value)
+        only_beyond = bool(chk_qc_beyond.IsChecked)
         def _job_res(uiapp):
             try:
                 ad = uiapp.ActiveUIDocument.Document if (uiapp is not None and uiapp.ActiveUIDocument is not None) else ctx.get("doc")
@@ -2935,22 +3083,29 @@ def build_wizard(ctx):
                 solved_map = state.setdefault("qcSolvedMap", {})
                 for pk in res.get("resolved_pairs") or []:
                     solved_map[pk] = "AUTO"
-                _ui_invoke(lambda: (
-                    _render_qc_clash_rows(rows_cl, "Structure QC (After Auto-Resolve)"),
-                    log("AUTO-RESOLVE: resolved {0} clash pair(s) via JoinGeometry / beam soffit drop.".format(res.get("resolved_count", 0))),
-                ))
+                # Re-run QC automatically to show remaining unresolved clashes for manual review!
+                remaining = clash_checker.run_category_pair_clash_check(
+                    ad, set_a, set_b, tol_mm=tol_mm, only_beyond_tol=only_beyond, max_results=120
+                )
+                def _after():
+                    _render_qc_clash_rows(remaining, "After Auto-Resolve ({0} fixed)".format(res.get("resolved_count", 0)))
+                    log("AUTO-RESOLVE: fixed {0} pair(s); {1} clash(es) remain for manual review.".format(
+                        res.get("resolved_count", 0), len(remaining)))
+                _ui_invoke(_after)
             except Exception as ex_rr:
                 em = plain_error(ex_rr)
                 _ui_invoke(lambda: (setattr(lbl_qc_status, "Text", "Resolve error: " + em), log("RESOLVE ERR: " + em)))
         runner = ctx.get("run_in_revit")
         if runner is not None and not headless:
-            lbl_qc_status.Text = "Auto-resolving clashes (JoinGeometry & beam soffit offsets)..."
+            lbl_qc_status.Text = "Auto-resolving clashes (JoinGeometry & soffit offsets) & re-checking..."
             runner(_job_res)
         else:
             _job_res(None)
 
     btn_qc_audit.Click += lambda s, a: _audit_qc_doors_windows()
     btn_qc_resolve.Click += lambda s, a: _qc_resolve_clashes()
+    btn_qc_clear_mk.Click += lambda s, a: _qc_clear_markers()
+    btn_qc_back.Click += lambda s, a: switch_page("w_structure")
 
     btn_o_approve.Click += _on_approve_click
     btn_o_back.Click += lambda s, a: (_analyze_grids_levels(), switch_page("w_grids"))

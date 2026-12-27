@@ -227,14 +227,81 @@ def _resolve_level(levels_by_name, levels_norm, levels_sorted, target_name):
     return best_lv
 
 
+def compute_safe_wall_level_span(
+    base_elev_ft,
+    top_elev_ft=None,
+    requested_base_off_ft=0.0,
+    requested_top_off_ft=0.0,
+    default_height_ft=9.186,
+    min_height_ft=0.25,
+):
+    """Pure Revit-free wall constraint solver guaranteeing Top > Base ALWAYS.
+
+    Beamforge permanent rule:
+      - Default base offset = 0.0 and default top offset = 0.0 (strictly level-to-level).
+      - Even if a caller requests non-zero offsets, if they would ever collapse or invert
+        the wall ((top_elev + top_off) - (base_elev + base_off) < min_height_ft), both
+        offsets are reset to 0.0 and, if levels are still too close, the top constraint is
+        detached so Revit NEVER throws 'The top of the Wall is lower than the base of the Wall.'.
+
+    Returns dict: {"attach_top": bool, "base_offset_ft": float, "top_offset_ft": float,
+                   "height_ft": float, "clamped": bool}
+    """
+    b_el = float(base_elev_ft or 0.0)
+    b_off = float(requested_base_off_ft or 0.0)
+    t_off = float(requested_top_off_ft or 0.0)
+    min_h = max(0.25, float(min_height_ft or 0.25))
+    clamped = False
+
+    if top_elev_ft is not None:
+        t_el = float(top_elev_ft)
+        raw_span = t_el - b_el
+        eff_h = (t_el + t_off) - (b_el + b_off)
+        if eff_h < min_h:
+            # Reset offsets to 0.0 first (strict level-to-level)
+            if abs(b_off) > 1e-6 or abs(t_off) > 1e-6:
+                b_off = 0.0
+                t_off = 0.0
+                clamped = True
+                eff_h = raw_span
+        if eff_h >= min_h:
+            return {
+                "attach_top": True,
+                "base_offset_ft": round(b_off, 4),
+                "top_offset_ft": round(t_off, 4),
+                "height_ft": round(eff_h, 4),
+                "clamped": clamped,
+            }
+        # Levels coincide or are inverted -> detach top constraint and use safe unconnected height
+        return {
+            "attach_top": False,
+            "base_offset_ft": 0.0,
+            "top_offset_ft": 0.0,
+            "height_ft": max(min_h, float(default_height_ft or 9.186)),
+            "clamped": True,
+        }
+
+    return {
+        "attach_top": False,
+        "base_offset_ft": 0.0,
+        "top_offset_ft": 0.0,
+        "height_ft": max(min_h, float(default_height_ft or 9.186)),
+        "clamped": False,
+    }
+
+
 def build_walls_on_grids(
     doc, wall_specs, x_grids, y_grids, beam_depth_ft=1.0,
     opening_specs=None, library_dir=None,
     w1_type_name=None, w2_type_name=None, door_choice=None, window_choice=None,
     slab_thk_ft=0.5,
+    base_offset_ft=0.0,
+    top_offset_ft=0.0,
 ):
     """Create Basic Concrete W1 (Core Face: Exterior) & W2 (Core Face: Interior) walls + Door/Window cutouts.
 
+    Permanent Rule: walls default to base_offset_ft=0.0 and top_offset_ft=0.0 (level-to-level),
+    so plinth/short stories (e.g. +0 -> +350 mm) NEVER fail with 'top of the Wall is lower than base'.
     Caller must run inside an active Revit Transaction (via ExternalEvent for modeless WPF).
     """
     if not HAS_REVIT:
@@ -275,8 +342,8 @@ def build_walls_on_grids(
             if base_lv is None:
                 errors.append("Missing base level '{0}' for wall {1}".format(sp.get("base_level"), sp.get("bf_id")))
                 continue
-            if top_lv is None or top_lv.Elevation <= base_lv.Elevation:
-                higher = [l for l in levels_sorted if l.Elevation > base_lv.Elevation + 0.5]
+            if top_lv is None or top_lv.Elevation <= base_lv.Elevation + 0.05:
+                higher = [l for l in levels_sorted if l.Elevation > base_lv.Elevation + 0.25]
                 if higher:
                     top_lv = higher[0]
 
@@ -299,17 +366,25 @@ def build_walls_on_grids(
                     wall_by_bf_id[bf_id_dup] = covered_by
                 continue
 
-            top_drop_ft = float(slab_thk_ft or 0.5) + float(beam_depth_ft or 1.0)
             is_topmost_lv = bool(levels_sorted) and (base_lv.Id.IntegerValue == levels_sorted[-1].Id.IntegerValue)
-            if top_lv is not None and top_lv.Elevation > base_lv.Elevation:
-                height_ft = max(1.0, (top_lv.Elevation - base_lv.Elevation) - top_drop_ft)
-            elif is_topmost_lv:
+            req_base_off = float(sp.get("base_offset_ft") if sp.get("base_offset_ft") is not None else (base_offset_ft or 0.0))
+            req_top_off = float(sp.get("top_offset_ft") if sp.get("top_offset_ft") is not None else (top_offset_ft or 0.0))
+            if is_topmost_lv and (top_lv is None or top_lv.Elevation <= base_lv.Elevation + 0.25):
                 # Topmost roof level: W1 perimeter becomes 1.20 m (3.94 ft) parapet; skip interior W2 partitions!
                 if code != "W1":
                     continue
-                height_ft = 3.937
+                span = compute_safe_wall_level_span(base_lv.Elevation, None, 0.0, 0.0, default_height_ft=3.937)
             else:
-                height_ft = 9.186
+                span = compute_safe_wall_level_span(
+                    base_lv.Elevation,
+                    top_lv.Elevation if top_lv is not None else None,
+                    requested_base_off_ft=req_base_off,
+                    requested_top_off_ft=req_top_off,
+                    default_height_ft=9.186,
+                )
+            if span["clamped"]:
+                errors.append("Clamped wall {0} offsets to 0.0 (level-to-level) to prevent top < base error.".format(sp.get("bf_id")))
+            height_ft = span["height_ft"]
 
             w_pref = str(sp.get("type_name") or "").strip() or (w1_type_name if code == "W1" else w2_type_name) or ""
             wt_key = "{0}:{1:g}:{2}".format(code, thk_in, w_pref)
@@ -325,7 +400,7 @@ def build_walls_on_grids(
                 XYZ(sx + wux * w_trim, sy + wuy * w_trim, base_lv.Elevation),
                 XYZ(ex - wux * w_trim, ey - wuy * w_trim, base_lv.Elevation),
             )
-            wall = Wall.Create(doc, line, wt.Id, base_lv.Id, height_ft, 0.0, False, code == "W1")
+            wall = Wall.Create(doc, line, wt.Id, base_lv.Id, height_ft, span["base_offset_ft"], False, code == "W1")
 
             # Set exact Wall Location Line per locked rule:
             # W1 exterior -> Core Face: Exterior | W2 interior -> Core Face: Interior
@@ -335,13 +410,17 @@ def build_walls_on_grids(
                 val = int(WallLocationLine.CoreExterior) if loc_key == "CoreExterior" else int(WallLocationLine.CoreInterior)
                 p_loc.Set(val)
 
-            if top_lv is not None and top_lv.Elevation > base_lv.Elevation:
+            # Enforce explicit Base Offset -> Top Constraint -> Top Offset order (defaults 0.0 / 0.0 level-to-level!)
+            p_boff = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET)
+            if p_boff is not None and not p_boff.IsReadOnly:
+                p_boff.Set(float(span["base_offset_ft"]))
+            if span["attach_top"] and top_lv is not None:
                 p_top = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
                 p_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
                 if p_top is not None and not p_top.IsReadOnly:
                     p_top.Set(top_lv.Id)
                 if p_off is not None and not p_off.IsReadOnly:
-                    p_off.Set(-top_drop_ft)
+                    p_off.Set(float(span["top_offset_ft"]))
 
             bf_id = str(sp.get("bf_id") or "")
             w_info = (wall, base_lv, (sx, sy), (ex, ey), length)
@@ -625,7 +704,8 @@ def build_columns_on_grids(doc, col_specs, x_grids, y_grids, library_dir=None, e
                 if p_top is not None and not p_top.IsReadOnly:
                     p_top.Set(top_lv.Id)
                 if p_off is not None and not p_off.IsReadOnly:
-                    p_off.Set(top_drop_ft if (story_h > abs(top_drop_ft) + 1.0) else -float(slab_thk_ft or 0.5))
+                    safe_top_off = top_drop_ft if (story_h > abs(top_drop_ft) + 0.5) else 0.0
+                    p_off.Set(safe_top_off)
             p_boff = inst.get_Parameter(BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM)
             if p_boff is not None and not p_boff.IsReadOnly:
                 p_boff.Set(base_off_ft)
