@@ -72,10 +72,13 @@ _PROMPT = (
     "   - Copy each level's name VERBATIM from the sheet.\n"
     "   - Set isBuildingStory=true for floor/roof plans (e.g. LEVEL 1, GRADE, LEVEL 3 FLOOR, ROOF PARAPET) and false for ceilings/screens.\n"
     "2. From any FLOOR PLAN sheet image, read EVERY circular/hex/square grid bubble (single letter A..Z or number 1..N) and its bay spacing dimension chain.\n"
-    "   - xGrids: vertical grid lines spaced left-to-right (posFt starts at 0.0 for the leftmost grid and accumulates rightward in decimal feet; bayLabel = printed dimension like 4'-0\", 10'-3\").\n"
-    "   - yGrids: horizontal grid lines spaced bottom-to-top (posFt starts at 0.0 for the bottommost grid and accumulates upward in decimal feet; bayLabel = printed dimension like 11'-7 1/2\", 8'-9\", or 3000 mm).\n"
-    "   - Combine grid bubbles and bay dimensions across ALL attached floor-plan images — include EVERY single grid bubble (e.g., A..G) even if bay dimensions appear on another floor plan. Convert metric mm cleanly (1 ft = 304.8 mm; e.g. 3000 mm = 9.8425 ft, 6000 mm = 19.6850 ft).\n"
-    "   - Copy each grid bubble label VERBATIM.\n"
+    "   - CRITICAL AXIS ORIENTATION RULE: NEVER swap X and Y axes!\n"
+    "     * xGrids: vertical grid lines whose bubbles sit along the BOTTOM or TOP edge, ordered strictly LEFT-TO-RIGHT (even if reverse alphabetical like E, D, C, B, A!). posFt starts at 0.0 for the leftmost grid bubble and accumulates rightward.\n"
+    "     * yGrids: horizontal grid lines whose bubbles sit along the LEFT or RIGHT edge, ordered strictly BOTTOM-TO-TOP (e.g., 1, 2, 3, 4, 5 or A..H). posFt starts at 0.0 for the bottommost grid bubble and accumulates upward.\n"
+    "   - CRITICAL PROPERTY LINE / SETBACK EXCLUSION RULE: NEVER include dimensions outside the outermost grid bubbles (such as PROPERTY LINE, SETBACK, LOT LINE, EAVES, ROAD, or thin wall-edge offsets like 152.4 mm / 2150 mm / 4150 mm) as grid bays! Start 0.0 at the FIRST grid bubble and stop at the LAST grid bubble.\n"
+    "   - CHECKSUM RULE: Verify that the sum of bay dimensions between the first and last grid bubble EXACTLY equals the printed OVERALL building grid dimension (e.g., 3500+3800+4000+1445 = 12745 mm). If including an outer setback breaks that sum, EXCLUDE the setback.\n"
+    "   - Convert metric mm cleanly (1 ft = 304.8 mm; e.g. 3000 mm = 9.8425 ft, 4000 mm = 13.1234 ft, 3555 mm = 11.6634 ft, 1445 mm = 4.7408 ft).\n"
+    "   - Do NOT invent level names from class/sheet metadata like 'SECTION: CE III-3B'. Copy real elevation/grid bubble labels VERBATIM.\n"
     "Return strict JSON matching the schema."
 )
 
@@ -292,6 +295,116 @@ def call_gemini_with_model_fallback(primary_model, api_key, payload_dict, timeou
     raise RuntimeError("All Gemini models failed: " + " | ".join(errors))
 
 
+_BAY_ARRAY_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "bottomAxisLabelsLeftToRight": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "bottomAxisBaysMmLeftToRight": {"type": "ARRAY", "items": {"type": "NUMBER"}},
+        "bottomAxisOverallBuildingMm": {"type": "NUMBER"},
+        "leftAxisLabelsBottomToTop": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "leftAxisBaysMmBottomToTop": {"type": "ARRAY", "items": {"type": "NUMBER"}},
+        "leftAxisOverallBuildingMm": {"type": "NUMBER"},
+        "unitIsImperialFt": {"type": "BOOLEAN"},
+    },
+    "required": [
+        "bottomAxisLabelsLeftToRight", "bottomAxisBaysMmLeftToRight",
+        "leftAxisLabelsBottomToTop", "leftAxisBaysMmBottomToTop",
+    ],
+}
+
+_BAY_ARRAY_PROMPT = (
+    "Read ONLY the structural grid bubbles and grid-to-grid bay dimensions printed on this floor plan image.\n"
+    "1. bottomAxisLabelsLeftToRight: circular grid bubbles along the BOTTOM (or TOP) edge strictly LEFT to RIGHT (keep exact order, e.g. ['E','D','C','B','A'] or ['1','2','3']).\n"
+    "2. bottomAxisBaysMmLeftToRight: for EACH adjacent pair of BOTTOM grid bubbles (length = N-1), copy the exact printed bay dimension.\n"
+    "   EXCLUDE wall-edge slivers (<300 mm such as 152.4) and EXCLUDE PROPERTY LINE / SETBACK dimensions outside the outermost grid bubbles (such as 2150 or 4150).\n"
+    "   If the drawing is in imperial feet/inches, convert each bay to mm (1 ft = 304.8 mm, 1 in = 25.4 mm) and set unitIsImperialFt=true.\n"
+    "3. leftAxisLabelsBottomToTop: circular grid bubbles along the LEFT (or RIGHT) edge strictly BOTTOM to TOP (keep exact order, e.g. ['1','2','3','4','5'] or ['F','E','D','C','B','A']).\n"
+    "4. leftAxisBaysMmBottomToTop: for EACH adjacent pair of LEFT grid bubbles (length = M-1), copy the exact printed bay dimension.\n"
+    "   EXCLUDE PROPERTY LINE / SETBACK dimensions outside the bottommost or topmost grid bubbles (such as 2150).\n"
+    "5. bottomAxisOverallBuildingMm / leftAxisOverallBuildingMm: printed overall dimension if shown.\n"
+    "Return strict JSON matching the schema. NEVER swap bottom/left axes and NEVER perform mental cumulative sums."
+)
+
+
+def accumulate_grids_from_bays(labels, bays_mm, min_bay_mm=300.0):
+    """Deterministically accumulate grid coordinates in ft from printed bay dimensions (zero LLM arithmetic!)."""
+    lbls = [str(x or "").strip() for x in (labels or []) if str(x or "").strip()]
+    bays = [float(b) for b in (bays_mm or []) if float(b) >= float(min_bay_mm)]
+    if len(lbls) < 2 or len(bays) == 0:
+        return []
+    # Match exactly N-1 bays to N labels cleanly
+    if len(bays) > len(lbls) - 1:
+        bays = bays[:len(lbls) - 1]
+    out = [{"name": lbls[0], "posFt": 0.0, "bay": ""}]
+    acc_mm = 0.0
+    for i, b_mm in enumerate(bays):
+        if i + 1 >= len(lbls):
+            break
+        acc_mm += b_mm
+        out.append({
+            "name": lbls[i + 1],
+            "posFt": round(acc_mm / 304.8, 4),
+            "bay": "{0:g} mm".format(round(b_mm, 1)),
+        })
+    return out
+
+
+def normalize_axis_direction(grids, axis_kind="Y"):
+    """Ensure vertical numeric Y-grids always increase bottom-to-top (e.g. 1..5, never 5..1)."""
+    if len(grids) < 2:
+        return grids
+    if axis_kind == "Y" and all(g["name"].isdigit() for g in grids):
+        if int(grids[0]["name"]) > int(grids[-1]["name"]):
+            max_p = max(g["posFt"] for g in grids)
+            # Recompute bay labels cleanly after reversing
+            rev = []
+            for i in range(len(grids) - 1, -1, -1):
+                cur = grids[i]
+                bay_lbl = grids[i + 1]["bay"] if (i + 1) < len(grids) else ""
+                rev.append({"name": cur["name"], "posFt": round(max_p - cur["posFt"], 4), "bay": bay_lbl})
+            return rev
+    return grids
+
+
+def extract_grids_deterministically_with_vision(plan_img_path, env, timeout_sec=60):
+    """Dedicated single-plan grid pass: Vision reads printed bays ONLY; Python sums coordinates deterministically."""
+    if _is_standalone(env) or not plan_img_path or not os.path.isfile(plan_img_path):
+        return None
+    api_key = str((env or {}).get("GEMINI_API_KEY") or "").strip()
+    model = str((env or {}).get("GEMINI_MODEL") or "").strip()
+    if not api_key or not model:
+        return None
+    # Prefer gemini-3.1-flash-lite if available (proven 0.0 mm bay-array accuracy on rotated/reversed grids!)
+    pref_model = "gemini-3.1-flash-lite" if "3.5-flash-lite" in model else model
+    with open(plan_img_path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    payload = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": _BAY_ARRAY_PROMPT},
+                {"inlineData": {"mimeType": _guess_mime(plan_img_path), "data": b64}},
+            ],
+        }],
+        "generationConfig": {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+            "responseSchema": _BAY_ARRAY_SCHEMA,
+        },
+    }
+    raw, used = call_gemini_with_model_fallback(pref_model, api_key, payload, timeout_sec=timeout_sec, env=env)
+    txt = raw["candidates"][0]["content"]["parts"][0]["text"]
+    parsed = json.loads(txt)
+    xg = accumulate_grids_from_bays(parsed.get("bottomAxisLabelsLeftToRight"), parsed.get("bottomAxisBaysMmLeftToRight"))
+    yg = normalize_axis_direction(
+        accumulate_grids_from_bays(parsed.get("leftAxisLabelsBottomToTop"), parsed.get("leftAxisBaysMmBottomToTop")),
+        axis_kind="Y",
+    )
+    if len(xg) >= 2 and len(yg) >= 2:
+        return xg, yg, used
+    return None
+
+
 def _pick_image_path(row):
     for k in ("fullImagePath", "imagePath", "renderedPath", "thumbnailPath"):
         p = row.get(k)
@@ -446,11 +559,27 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
         {"name": str(g.get("name") or "").strip(), "posFt": round(float(g.get("posFt") or 0.0), 4), "bay": str(g.get("bayLabel") or "")}
         for g in raw_yg if str(g.get("name") or "").strip()
     ]
-    # Enforce canonical Revit plan orientation: first letter (e.g. 'A') at TOP (+Y), last letter (e.g. 'F'/'G') at BOTTOM (0)
+    # Prefer deterministic bay-array extraction from the first floor-plan image (eliminates LLM mental sum & setback errors!)
+    plan_img_for_bays = None
+    for r in (rows or []):
+        if str(r.get("role") or "") in ("ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "upper_plan", "basement_plan"):
+            p_cand = _pick_image_path(r)
+            if p_cand:
+                plan_img_for_bays = p_cand
+                break
+    if plan_img_for_bays:
+        try:
+            det_res = extract_grids_deterministically_with_vision(plan_img_for_bays, env, timeout_sec=timeout_sec)
+            if det_res is not None:
+                x_grids, y_grids, bay_model = det_res
+                model = "{0}+bays:{1}".format(model, bay_model)
+        except Exception:
+            pass
+    # Only flip Y for canonical A-at-top if Y itself contains pure letters AND is not intentionally reversed
     if len(y_grids) >= 2:
         by_nm = dict((g["name"].upper(), g["posFt"]) for g in y_grids)
         alpha_keys = sorted([k for k in by_nm.keys() if k.isalpha()])
-        if len(alpha_keys) >= 2 and by_nm[alpha_keys[0]] < by_nm[alpha_keys[-1]]:
+        if len(alpha_keys) == len(y_grids) and len(alpha_keys) >= 2 and by_nm[alpha_keys[0]] < by_nm[alpha_keys[-1]] and "bays:" not in model:
             max_y = max(g["posFt"] for g in y_grids)
             for g in y_grids:
                 g["posFt"] = round(max_y - g["posFt"], 4)

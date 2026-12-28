@@ -494,19 +494,49 @@ def clear_clash_pair_override(doc, view, id_a, id_b):
 
 
 def auto_resolve_structural_clashes(doc, clash_rows):
-    """Auto-resolve structural clashes using native Revit geometry joining & soffit offsets.
+    """Multi-pass structural clash auto-resolver using native Revit JoinGeometry, soffit drops & regeneration.
 
-    - Walls vs Columns / Beams vs Columns: JoinGeometry (Column cuts Wall/Beam cleanly).
-    - Beams vs Floors (Slabs): drop beam end offsets downward by slab thickness (0.5 ft).
-    - Walls vs Beams: drop wall top offset beneath beam soffit (-0.5 ft).
-    - Foundations vs Foundations: intentionally left flagged for manual engineering review.
-    Returns dict: {"resolved_pairs": set, "resolved_count": int, "errors": list}
+    Handles ALL structural clash pairs:
+      1. Walls vs Columns / Beams vs Columns -> JoinGeometry (Column cuts Wall/Beam cleanly).
+      2. Columns vs Floors (Slabs)           -> trim column top offset to slab soffit (or JoinGeometry).
+      3. Beams vs Floors (Slabs)             -> drop beam end offsets flush below slab soffit.
+      4. Walls vs Beams                      -> drop wall top offset beneath beam soffit (only if wall stays >= 0.75 ft!).
+      5. Beams vs Beams                      -> JoinGeometry clean miter/butt joint.
+      6. Walls vs Walls                      -> JoinGeometry clean corner/overlap join.
+      7. Foundations vs Columns              -> JoinGeometry (Column seats cleanly on Footing).
+      8. Foundations vs Foundations          -> intentionally left flagged for manual engineering review.
+    Returns dict: {"resolved_pairs": set, "resolved_count": int, "skipped_manual": int, "errors": list}
     """
     if not HAS_REVIT or doc is None:
-        return {"resolved_pairs": set(), "resolved_count": 0, "errors": []}
+        return {"resolved_pairs": set(), "resolved_count": 0, "skipped_manual": 0, "errors": []}
     resolved_pairs = set()
+    skipped_manual = 0
     errors = []
 
+    def _safe_join(cutter, cut_target):
+        if not JoinGeometryUtils.AreElementsJoined(doc, cutter, cut_target):
+            JoinGeometryUtils.JoinGeometry(doc, cutter, cut_target)
+        if not JoinGeometryUtils.IsCuttingElementInJoin(doc, cutter, cut_target):
+            try:
+                JoinGeometryUtils.SwitchJoinOrder(doc, cutter, cut_target)
+            except Exception:
+                pass
+        return JoinGeometryUtils.AreElementsJoined(doc, cutter, cut_target)
+
+    def _overlap_height_ft(ea, eb):
+        try:
+            ba = ea.get_BoundingBox(None)
+            bb = eb.get_BoundingBox(None)
+            if ba is not None and bb is not None:
+                ov = min(float(ba.Max.Z), float(bb.Max.Z)) - max(float(ba.Min.Z), float(bb.Min.Z))
+                if 0.02 < ov < 3.0:
+                    return ov
+        except Exception:
+            pass
+        return 0.5
+
+    # Pass 1: Offset adjustments (Beams vs Floors, Columns vs Floors, Walls vs Beams)
+    offset_changed = False
     for cl in (clash_rows or []):
         ida = int(cl.get("id_a", -1))
         idb = int(cl.get("id_b", -1))
@@ -518,41 +548,98 @@ def auto_resolve_structural_clashes(doc, clash_rows):
             continue
         pk = tuple(sorted((ida, idb)))
         try:
-            # 1. Walls/Beams vs Columns -> JoinGeometry (Column cuts cleanly!)
+            if (ca == "Structural Framing" and cb == "Floors") or (cb == "Structural Framing" and ca == "Floors"):
+                beam = ea if ca == "Structural Framing" else eb
+                slab = eb if ca == "Structural Framing" else ea
+                drop_ft = max(0.25, min(1.5, _overlap_height_ft(beam, slab)))
+                changed = False
+                for bip in (BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION, BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION):
+                    p = beam.get_Parameter(bip)
+                    if p is not None and not p.IsReadOnly:
+                        p.Set(float(p.AsDouble()) - drop_ft)
+                        changed = True
+                if changed:
+                    resolved_pairs.add(pk)
+                    offset_changed = True
+            elif (ca == "Structural Columns" and cb == "Floors") or (cb == "Structural Columns" and ca == "Floors"):
+                col = ea if ca == "Structural Columns" else eb
+                slab = eb if ca == "Structural Columns" else ea
+                drop_ft = max(0.25, min(1.5, _overlap_height_ft(col, slab)))
+                p_top = col.get_Parameter(BuiltInParameter.FAMILY_TOP_LEVEL_OFFSET_PARAM)
+                p_b = col.get_BoundingBox(None)
+                col_h = (float(p_b.Max.Z) - float(p_b.Min.Z)) if p_b is not None else 10.0
+                if p_top is not None and not p_top.IsReadOnly and col_h > drop_ft + 0.75:
+                    p_top.Set(float(p_top.AsDouble()) - drop_ft)
+                    resolved_pairs.add(pk)
+                    offset_changed = True
+                elif _safe_join(slab, col):
+                    resolved_pairs.add(pk)
+            elif (ca == "Walls" and cb == "Structural Framing") or (cb == "Walls" and ca == "Structural Framing"):
+                wall = ea if ca == "Walls" else eb
+                beam = eb if ca == "Walls" else ea
+                drop_ft = max(0.25, min(2.0, _overlap_height_ft(wall, beam)))
+                p = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
+                p_ht = wall.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)
+                cur_h = float(p_ht.AsDouble()) if (p_ht is not None) else 0.0
+                if p is not None and not p.IsReadOnly and cur_h >= drop_ft + 0.75:
+                    p.Set(float(p.AsDouble()) - drop_ft)
+                    resolved_pairs.add(pk)
+                    offset_changed = True
+                elif _safe_join(beam, wall):
+                    resolved_pairs.add(pk)
+        except Exception as ex:
+            errors.append("{0}/{1}: {2}".format(ida, idb, ex))
+
+    if offset_changed:
+        try:
+            doc.Regenerate()
+        except Exception:
+            pass
+
+    # Pass 2: Native JoinGeometry across Walls/Beams vs Columns, Beams vs Beams, Walls vs Walls, Foundations vs Columns
+    for cl in (clash_rows or []):
+        ida = int(cl.get("id_a", -1))
+        idb = int(cl.get("id_b", -1))
+        ca = str(cl.get("cat_a") or "")
+        cb = str(cl.get("cat_b") or "")
+        pk = tuple(sorted((ida, idb)))
+        if pk in resolved_pairs:
+            continue
+        ea = doc.GetElement(_eid(ida))
+        eb = doc.GetElement(_eid(idb))
+        if ea is None or eb is None:
+            continue
+        try:
             if (ca in ("Walls", "Structural Framing") and cb == "Structural Columns") or (
                 cb in ("Walls", "Structural Framing") and ca == "Structural Columns"
             ):
                 col = eb if cb == "Structural Columns" else ea
                 other = ea if col.Id == eb.Id else eb
-                if not JoinGeometryUtils.AreElementsJoined(doc, col, other):
-                    JoinGeometryUtils.JoinGeometry(doc, col, other)
-                if not JoinGeometryUtils.IsCuttingElementInJoin(doc, col, other):
-                    try:
-                        JoinGeometryUtils.SwitchJoinOrder(doc, col, other)
-                    except Exception:
-                        pass
-                resolved_pairs.add(pk)
-            # 2. Beams vs Floors (Slabs) -> drop beam end offsets below slab soffit
-            elif (ca == "Structural Framing" and cb == "Floors") or (cb == "Structural Framing" and ca == "Floors"):
-                beam = ea if ca == "Structural Framing" else eb
-                changed = False
-                for bip in (BuiltInParameter.STRUCTURAL_BEAM_END0_ELEVATION, BuiltInParameter.STRUCTURAL_BEAM_END1_ELEVATION):
-                    p = beam.get_Parameter(bip)
-                    if p is not None and not p.IsReadOnly:
-                        p.Set(float(p.AsDouble()) - 0.5)
-                        changed = True
-                if changed:
+                if _safe_join(col, other):
                     resolved_pairs.add(pk)
-            # 3. Walls vs Beams -> drop wall top offset below beam soffit (only if wall stays >= 0.5 ft tall!)
-            elif (ca == "Walls" and cb == "Structural Framing") or (cb == "Walls" and ca == "Structural Framing"):
-                wall = ea if ca == "Walls" else eb
-                p = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
-                p_ht = wall.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)
-                cur_h = float(p_ht.AsDouble()) if (p_ht is not None) else 0.0
-                if p is not None and not p.IsReadOnly and cur_h >= 1.0:
-                    p.Set(float(p.AsDouble()) - 0.5)
+            elif (ca == "Structural Columns" and cb == "Structural Foundation") or (
+                cb == "Structural Columns" and ca == "Structural Foundation"
+            ):
+                col = ea if ca == "Structural Columns" else eb
+                ftg = eb if col.Id == ea.Id else ea
+                if _safe_join(col, ftg):
                     resolved_pairs.add(pk)
+            elif (ca == "Structural Framing" and cb == "Structural Framing") or (ca == "Walls" and cb == "Walls"):
+                if _safe_join(ea, eb):
+                    resolved_pairs.add(pk)
+            elif ca == "Structural Foundation" and cb == "Structural Foundation":
+                skipped_manual += 1
         except Exception as ex:
             errors.append("{0}/{1}: {2}".format(ida, idb, ex))
 
-    return {"resolved_pairs": resolved_pairs, "resolved_count": len(resolved_pairs), "errors": errors}
+    try:
+        doc.Regenerate()
+    except Exception:
+        pass
+
+    return {
+        "resolved_pairs": resolved_pairs,
+        "resolved_count": len(resolved_pairs),
+        "skipped_manual": skipped_manual,
+        "errors": errors,
+    }

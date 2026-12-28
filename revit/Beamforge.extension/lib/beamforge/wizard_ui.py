@@ -1652,12 +1652,69 @@ def build_wizard(ctx):
 
     _st_refresh_ref = [None]
 
+    def _resolve_active_lib_and_label():
+        u_lbl_cur = str(state.get("revitUnitsLabel") or "ft").strip()
+        is_met = u_lbl_cur.lower() in ("mm", "cm", "m", "metric", "metric-mm")
+        ld = structure_type_catalog.resolve_library_dir_for_units(
+            env_lib_dir=str(env.get("REVIT_LIBRARY_DIR") or "").strip(),
+            unit_label=u_lbl_cur,
+            libraries_root=str(env.get("REVIT_LIBRARIES_ROOT") or "").strip(),
+        )
+        mode_lbl = "US Metric (English\\US)" if is_met else "US Imperial (English-Imperial\\US)"
+        return ld, mode_lbl
+
+    def _collect_doc_types_for_cat(ck):
+        out_t = []
+        ad = ctx.get("doc")
+        if ad is None:
+            return out_t
+        try:
+            from Autodesk.Revit.DB import BuiltInCategory as _BIC, Element as _El, FamilySymbol as _FS, FilteredElementCollector as _FEC, FloorType as _FT
+            if ck == "slab":
+                for ft in _FEC(ad).OfCategory(_BIC.OST_Floors).OfClass(_FT):
+                    nm = str(_El.Name.__get__(ft) or "").strip()
+                    if nm and "standard" not in nm.lower():
+                        out_t.append(nm)
+            else:
+                bic_map = {
+                    "column": _BIC.OST_StructuralColumns,
+                    "beam": _BIC.OST_StructuralFraming,
+                    "foundation": _BIC.OST_StructuralFoundation,
+                }
+                if ck in bic_map:
+                    for sym in _FEC(ad).OfCategory(bic_map[ck]).OfClass(_FS):
+                        try:
+                            fn = str(_El.Name.__get__(sym.Family) or "").strip()
+                            tn = str(_El.Name.__get__(sym) or "").strip()
+                            if fn and tn:
+                                out_t.append("{0} : {1}".format(fn, tn))
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        return out_t
+
     def _refresh_type_catalog_ui():
         sp_types_body.Children.Clear()
         cat = state.setdefault("stTypeCatalog", structure_type_catalog.default_catalog())
+        active_lib_dir, lib_mode_lbl = _resolve_active_lib_and_label()
+        # Show resolved library banner right inside Section 1!
+        lib_banner = TextBlock()
+        lib_banner.Text = "Active library: {0}  —  {1}".format(
+            lib_mode_lbl, active_lib_dir if active_lib_dir else "not found (set REVIT_LIBRARY_DIR in .env)"
+        )
+        lib_banner.FontSize = 9.8
+        lib_banner.Foreground = _hex_brush("#1B5E20" if active_lib_dir else "#C62828")
+        lib_banner.Margin = Thickness(2, 0, 0, 4)
+        lib_banner.TextWrapping = TextWrapping.Wrap
+        sp_types_body.Children.Add(lib_banner)
+
         for ck in structure_type_catalog.CATEGORIES:
             meta = structure_type_catalog.CATEGORY_META[ck]
             entries = cat.get(ck) or []
+            fam_choices = structure_type_catalog.scan_library_families(
+                active_lib_dir, ck, extra_doc_types=_collect_doc_types_for_cat(ck)
+            )
             box = Border(); box.Background = _hex_brush("#FAFAFA")
             box.BorderBrush = _hex_brush("#DCDCDC"); box.BorderThickness = Thickness(1)
             box.Padding = Thickness(6, 4, 6, 4); box.Margin = Thickness(0, 0, 0, 4)
@@ -1669,7 +1726,7 @@ def build_wizard(ctx):
             hdr_t.FontWeight = FontWeights.SemiBold; hdr_t.FontSize = 10.6
             hdr_t.VerticalAlignment = VerticalAlignment.Center; hdr_t.Margin = Thickness(0, 0, 10, 0)
             hdr_row.Children.Add(hdr_t)
-            btn_add = _small("+", "Add a new {0} type mark in mm.".format(ck))
+            btn_add = _small("+", "Add a new {0} type mark with its own library dropdown.".format(ck))
             btn_add.Width = 26; btn_add.FontWeight = FontWeights.Bold
             def _on_add(s, a, _ck=ck, _meta=meta, _entries=entries):
                 try:
@@ -1681,9 +1738,10 @@ def build_wizard(ctx):
                         new_mk = "{0}{1}".format(_meta["default_mark_prefix"], n)
                     ref_entry = _entries[-1] if _entries else {}
                     dims = dict((fk, float(ref_entry.get(fk) or 300.0)) for fk, _ in _meta["fields"])
-                    ent = structure_type_catalog.add_or_update_type(cat, _ck, new_mk, dims)
+                    fc = str(ref_entry.get("family_choice") or "")
+                    ent = structure_type_catalog.add_or_update_type(cat, _ck, new_mk, dims, family_choice=fc)
                     structure_type_catalog.save_catalog(cat)
-                    lbl_types_msg.Text = "Added {0} type '{1}' ({2}). Edit values and click Save.".format(
+                    lbl_types_msg.Text = "Added {0} type '{1}' ({2}). Pick family & click Save.".format(
                         _ck, ent["mark"], structure_type_catalog.format_type_dims_mm(ent, _ck)
                     )
                     _refresh_type_catalog_ui()
@@ -1707,9 +1765,9 @@ def build_wizard(ctx):
             hdr_row.Children.Add(btn_sub)
             inner.Children.Add(hdr_row)
 
-            # Existing defined types ONLY (default: exactly 1 per category — C1, B1, S1, F1) with S.No.
+            # Existing defined types (default: 1 per category — C1, B1, S1, F1) with S.No. + Library Family Dropdown!
             for ei, entry in enumerate(entries):
-                row_e = WrapPanel(); row_e.Margin = Thickness(0, 0, 0, 2)
+                row_e = WrapPanel(); row_e.Margin = Thickness(0, 0, 0, 3)
                 lbl_sno = TextBlock(); lbl_sno.Text = "{0}.".format(ei + 1); lbl_sno.Width = 20
                 lbl_sno.FontSize = 10.0; lbl_sno.FontWeight = FontWeights.SemiBold
                 lbl_sno.Foreground = _hex_brush(_HEX_MUTED); lbl_sno.Margin = Thickness(0, 3, 2, 0)
@@ -1726,17 +1784,46 @@ def build_wizard(ctx):
                     row_e.Children.Add(lf); row_e.Children.Add(tf)
                     field_boxes[fkey] = tf
 
-                btn_upd = _small("Save", "Update this type mark's mm dimensions and persist.")
-                def _on_upd(s, a, _ck=ck, _old_mk=entry["mark"], _tbmk=tb_mk, _fboxes=field_boxes):
+                # Per-type-mark Revit Content Library dropdown (US Metric / US Imperial!)
+                lbl_fam = TextBlock(); lbl_fam.Text = "Family"; lbl_fam.FontSize = 10.0; lbl_fam.Margin = Thickness(0, 3, 4, 0)
+                cmb_fam = ComboBox(); cmb_fam.Width = 235; cmb_fam.Height = 22; cmb_fam.FontSize = 9.8
+                cmb_fam.Margin = Thickness(0, 0, 8, 0)
+                cmb_fam.ToolTip = "Select Revit family/type from {0}.".format(lib_mode_lbl)
+                cur_fc = str(entry.get("family_choice") or "").strip()
+                sel_fi = 0
+                for fi_i, fc_opt in enumerate(fam_choices):
+                    cmb_fam.Items.Add(fc_opt)
+                    if cur_fc and fc_opt.lower() == cur_fc.lower():
+                        sel_fi = fi_i
+                cmb_fam.SelectedIndex = sel_fi
+
+                def _on_fam_sel(s, a, _ck=ck, _mk=entry["mark"], _cmb=cmb_fam):
+                    try:
+                        picked = str(_cmb.SelectedItem or "").strip()
+                        ent_cur = structure_type_catalog.get_type(cat, _ck, _mk)
+                        if ent_cur is not None:
+                            ent_cur["family_choice"] = picked
+                            structure_type_catalog.save_catalog(cat)
+                            lbl_types_msg.Text = "Assigned '{0}' to {1} type '{2}'.".format(picked, _ck, _mk)
+                    except Exception:
+                        pass
+                cmb_fam.SelectionChanged += _on_fam_sel
+                row_e.Children.Add(lbl_fam); row_e.Children.Add(cmb_fam)
+
+                btn_upd = _small("Save", "Update this type mark's dimensions & library family and persist.")
+                def _on_upd(s, a, _ck=ck, _old_mk=entry["mark"], _tbmk=tb_mk, _fboxes=field_boxes, _cmb=cmb_fam):
                     try:
                         dims = dict((fk, fb.Text) for fk, fb in _fboxes.items())
+                        fc_sel = str(_cmb.SelectedItem or "").strip()
                         new_mk = str(_tbmk.Text or "").strip().upper()
                         if new_mk != str(_old_mk).upper():
                             structure_type_catalog.remove_type(cat, _ck, _old_mk)
-                        structure_type_catalog.add_or_update_type(cat, _ck, new_mk, dims)
+                        structure_type_catalog.add_or_update_type(cat, _ck, new_mk, dims, family_choice=fc_sel)
                         structure_type_catalog.save_catalog(cat)
-                        lbl_types_msg.Text = "Saved {0} type '{1}' ({2}).".format(
-                            _ck, new_mk, structure_type_catalog.format_type_dims_mm(structure_type_catalog.get_type(cat, _ck, new_mk), _ck)
+                        lbl_types_msg.Text = "Saved {0} type '{1}' ({2} | {3}).".format(
+                            _ck, new_mk,
+                            structure_type_catalog.format_type_dims_mm(structure_type_catalog.get_type(cat, _ck, new_mk), _ck),
+                            fc_sel or "Auto",
                         )
                         _refresh_type_catalog_ui()
                     except Exception as ex_u:
@@ -2215,6 +2302,10 @@ def build_wizard(ctx):
                                     "code": {"type": "STRING"},
                                     "start_grid": {"type": "STRING"},
                                     "end_grid": {"type": "STRING"},
+                                    "start_frac_x": {"type": "NUMBER"},
+                                    "start_frac_y": {"type": "NUMBER"},
+                                    "end_frac_x": {"type": "NUMBER"},
+                                    "end_frac_y": {"type": "NUMBER"},
                                     "thickness_in": {"type": "NUMBER"},
                                 },
                                 "required": ["bf_id", "code", "start_grid", "end_grid", "thickness_in"],
@@ -2254,6 +2345,19 @@ def build_wizard(ctx):
                             "properties": {
                                 "min_grid": {"type": "STRING"},
                                 "max_grid": {"type": "STRING"},
+                                "boundary_grids": {"type": "ARRAY", "items": {"type": "STRING"}},
+                                "openings": {
+                                    "type": "ARRAY",
+                                    "items": {
+                                        "type": "OBJECT",
+                                        "properties": {
+                                            "label": {"type": "STRING"},
+                                            "min_grid": {"type": "STRING"},
+                                            "max_grid": {"type": "STRING"},
+                                        },
+                                        "required": ["min_grid", "max_grid"],
+                                    },
+                                },
                                 "thickness_in": {"type": "NUMBER"},
                             },
                             "required": ["min_grid", "max_grid", "thickness_in"],
@@ -2298,14 +2402,16 @@ def build_wizard(ctx):
                     prompt_body = (
                         type_hint_block + "\n\n"
                         "Analyze this floor plan ({0}) using AIA/NCS architectural & structural drawing symbols (Structure Phase 1 ONLY — NO doors or windows) and extract:\n"
-                        "1. ALL structural concrete exterior walls (code='W1', 8-12 in, S-WALL / CoreExterior) strictly on perimeter grid lines.\n"
-                        "2. ALL interior partition walls (code='W2', 5-8 in, A-WALL / CoreInterior) dividing EVERY room, bedroom, bathroom, kitchen, lobby, corridor, and staircase core — DO NOT skip interior partitions!\n"
-                        "3. ALL structural columns/piers (code='C1', S-COLS, solid/hatched squares on grid intersections; uniform square size matching ext wall thickness).\n"
-                        "4. Structural framing beams (code='B1', S-BEAM, connecting supporting columns along grid lines with no abrupt stub ends, width matching column width, depth 12-18 in).\n"
-                        "5. Floor slab perimeter (S-SLAB, slab.min_grid, slab.max_grid, thickness_in=5-8 in). Frame staircase/lift openings on all 4 sides with beams.\n"
+                        "1. ALL structural concrete exterior walls (code='W1', 8-12 in, S-WALL / CoreExterior) tracing the EXACT outer perimeter (including 45-deg diagonal/chamfered walls, L/T/U steps, and angled corners).\n"
+                        "2. ALL interior partition walls (code='W2', 5-8 in, A-WALL / CoreInterior) dividing EVERY room, bedroom, bathroom, kitchen, lobby, corridor, balcony edge, and staircase core — DO NOT skip interior partitions! "
+                        "For mid-bay W2 partitions NOT lying exactly on a grid line, ALWAYS provide start_frac_x, start_frac_y, end_frac_x, end_frac_y in 0.0..1.0 across the grid envelope (0.0=leftmost X/bottommost Y grid, 1.0=rightmost X/topmost Y grid) so each partition lands EXACTLY where drawn.\n"
+                        "3. ALL structural columns/piers (code='C1', S-COLS): emit a column ONLY where a solid or double-lined SQUARE/RECTANGULAR column box is physically drawn at a grid intersection — NEVER invent columns at empty T-junctions or missing corners (e.g. open balcony edges with no square box).\n"
+                        "4. Structural framing beams (code='B1', S-BEAM, connecting supporting columns along grid lines and angled exterior edges with no abrupt stub ends, width matching column width, depth 12-18 in).\n"
+                        "5. EXACT floor slab polygon (NEVER blindly assume a rectangle!): trace the ENTIRE occupied floor outline — INCLUDING 45-deg diagonal chamfered corners, L/T/U setbacks, AND balconies/porches — as ordered CCW grid intersections in slab.boundary_grids, PLUS slab.openings for EVERY staircase shaft, lift core, or lightwell void cutout (thickness_in=5-8 in). NEVER extend the slab into PROPERTY LINE setbacks outside the building walls. Also fill min_grid/max_grid as fallback.\n"
                         "6. Do NOT invent missing concrete grade, steel grade, rebar, stirrups, cover, or anchorage (emit RFI note in evidence instead).\n"
-                        "STRICT GRID RULE: Use ONLY exact X-grids [{1}] and Y-grids [{2}]. Every grid label MUST combine one X label from [{1}] and one Y label from [{2}] (e.g. '3C', '3AB'). "
-                        "If anything extends past the outermost grid, stop at the outermost valid grid — NEVER invent new grid labels. "
+                        "STRICT GRID RULE: Verify axis orientation directly from the bubbles printed on this sheet! "
+                        "Combine one X label from [{1}] and one Y label from [{2}] (e.g., if X='E' and Y='4', label is 'E4'). "
+                        "NEVER swap X and Y axes and NEVER invent new grid labels. "
                         "Prefix every bf_id with '{3}-'. Return strict JSON matching the schema."
                     ).format(str(fp_row.get("suggestedFloorName") or fp_row.get("fileName") or prefix), x_names, y_names, prefix)
                     try:
@@ -2336,19 +2442,35 @@ def build_wizard(ctx):
                             wid = prefix + "-" + wid
                         sg = str(w.get("start_grid") or "").strip()
                         eg = str(w.get("end_grid") or "").strip()
-                        if sg.upper() == eg.upper():
+                        if sg.upper() == eg.upper() and w.get("start_frac_x") is None:
                             continue
-                        if not _grid_pt_ok(sg) or not _grid_pt_ok(eg):
-                            skipped_bad_grids.append("{0} ({1}->{2})".format(wid, sg, eg))
-                            skipped_wall_ids.add(wid)
-                            continue
-                        all_walls.append({
+                        w_rec = {
                             "bf_id": wid, "code": cd,
                             "start_grid": sg, "end_grid": eg,
                             "thickness_in": float(w.get("thickness_in") or (10.0 if cd == "W1" else 6.0)),
                             "base_level": base_nm, "top_level": top_nm,
                             "location_line": "CoreExterior" if cd == "W1" else "CoreInterior",
-                        })
+                        }
+                        # For mid-bay W2 partitions, map normalized 0..1 fractions onto locked grid coordinates!
+                        if cd == "W2" and all(w.get(k) is not None for k in ("start_frac_x", "start_frac_y", "end_frac_x", "end_frac_y")) and csv_xg and csv_yg:
+                            xs_env = [float(g.get("posFt", 0.0)) for g in csv_xg]
+                            ys_env = [float(g.get("posFt", 0.0)) for g in csv_yg]
+                            gx0, gx1 = min(xs_env), max(xs_env)
+                            gy0, gy1 = min(ys_env), max(ys_env)
+                            sfx = max(0.0, min(1.0, float(w["start_frac_x"])))
+                            sfy = max(0.0, min(1.0, float(w["start_frac_y"])))
+                            efx = max(0.0, min(1.0, float(w["end_frac_x"])))
+                            efy = max(0.0, min(1.0, float(w["end_frac_y"])))
+                            sx_ft, sy_ft = gx0 + sfx * (gx1 - gx0), gy0 + sfy * (gy1 - gy0)
+                            ex_ft, ey_ft = gx0 + efx * (gx1 - gx0), gy0 + efy * (gy1 - gy0)
+                            if abs(ex_ft - sx_ft) + abs(ey_ft - sy_ft) >= 0.5:
+                                w_rec["start_xy_ft"] = [round(sx_ft, 3), round(sy_ft, 3)]
+                                w_rec["end_xy_ft"] = [round(ex_ft, 3), round(ey_ft, 3)]
+                        if not w_rec.get("start_xy_ft") and (not _grid_pt_ok(sg) or not _grid_pt_ok(eg)):
+                            skipped_bad_grids.append("{0} ({1}->{2})".format(wid, sg, eg))
+                            skipped_wall_ids.add(wid)
+                            continue
+                        all_walls.append(w_rec)
                     for c in (parsed.get("columns") or []):
                         # Never spawn full-height upper columns sticking out above the topmost roof slab!
                         if is_roof_row and lv_idx == len(story_lvs) - 1:
@@ -2398,13 +2520,25 @@ def build_wizard(ctx):
                     sl = parsed.get("slab") or {}
                     s_min = str(sl.get("min_grid") or "").strip()
                     s_max = str(sl.get("max_grid") or "").strip()
-                    if _grid_pt_ok(s_min) and _grid_pt_ok(s_max):
-                        all_slabs.append({
+                    s_poly = [str(g).strip() for g in (sl.get("boundary_grids") or []) if _grid_pt_ok(g)]
+                    s_ops = []
+                    for sop in (sl.get("openings") or []):
+                        omin = str(sop.get("min_grid") or "").strip()
+                        omax = str(sop.get("max_grid") or "").strip()
+                        if _grid_pt_ok(omin) and _grid_pt_ok(omax):
+                            s_ops.append({"label": str(sop.get("label") or "Void"), "min_grid": omin, "max_grid": omax})
+                    if len(s_poly) >= 3 or (_grid_pt_ok(s_min) and _grid_pt_ok(s_max)):
+                        sl_rec = {
                             "bf_id": "{0}-S1-01".format(prefix), "code": "S1",
                             "min_grid": s_min, "max_grid": s_max,
                             "thickness_in": float(sl.get("thickness_in") or 6.0),
                             "level": base_nm,
-                        })
+                        }
+                        if len(s_poly) >= 3:
+                            sl_rec["boundary_grids"] = s_poly
+                        if s_ops:
+                            sl_rec["openings"] = s_ops
+                        all_slabs.append(sl_rec)
                     for op in (parsed.get("openings") or []):
                         oid = str(op.get("bf_id") or "")
                         if not oid.startswith(prefix + "-"):
@@ -2486,10 +2620,11 @@ def build_wizard(ctx):
             cols, beams, slabs, footings, _active_cat, marks_map=state.get("stRowMarks") or {}
         )
         choices_map = state.get("stRowChoices") or {}
-        ftgs_to_build = [dict(f, family_choice=str(choices_map.get(f["bf_id"]) or "Auto (Foundations)")) for f in footings]
-        cols_to_build = [dict(c, family_choice=str(choices_map.get(c["bf_id"]) or "Auto (Columns)")) for c in cols]
-        walls_to_build = [dict(w, type_name=str(choices_map.get(w["bf_id"]) or "Auto (Concrete)")) for w in walls]
-        beams_to_build = [dict(b, family_choice=str(choices_map.get(b["bf_id"]) or "Auto (Framing)")) for b in beams]
+        ftgs_to_build = [dict(f, family_choice=str(choices_map.get(f["bf_id"]) or f.get("family_choice") or "Auto (Foundations)")) for f in footings]
+        cols_to_build = [dict(c, family_choice=str(choices_map.get(c["bf_id"]) or c.get("family_choice") or "Auto (Columns)")) for c in cols]
+        walls_to_build = [dict(w, type_name=str(choices_map.get(w["bf_id"]) or w.get("type_name") or "Auto (Concrete)")) for w in walls]
+        beams_to_build = [dict(b, family_choice=str(choices_map.get(b["bf_id"]) or b.get("family_choice") or "Auto (Beams)")) for b in beams]
+        slabs_to_build = [dict(sl, family_choice=str(choices_map.get(sl["bf_id"]) or sl.get("family_choice") or "Auto (Concrete Slab)")) for sl in slabs]
         ops_to_build = [
             dict(o, family_choice=str(choices_map.get(o["bf_id"]) or ("Auto (Doors)" if str(o.get("code") or "").upper().startswith("D") else "Auto (Windows)")))
             for o in ops
@@ -2515,7 +2650,7 @@ def build_wizard(ctx):
                 except Exception:
                     target_lvs = []
                 gate = structural_bridge.validate_and_bridge_before_build(
-                    walls_to_build, cols_to_build, beams_to_build, slabs, ftgs_to_build,
+                    walls_to_build, cols_to_build, beams_to_build, slabs_to_build, ftgs_to_build,
                     target_lvs, csv_xg, csv_yg, auto_fill_typical=True,
                     log_fn=lambda m: _ui_invoke(lambda mm=m: log(mm)),
                 )
@@ -2543,37 +2678,53 @@ def build_wizard(ctx):
                     # Permanent rule: build C1 columns FIRST (extended -15% underground) so F1 rectangular footings
                     # snap flush top-center at each ground column's exact bottom center Z!
                     _set_st_busy(True, 30, "Placing C1 columns (-15% ext) & F1 footings...")
+                    # Derive exact slab thickness & beam depth from active user-defined Structure Type Catalog!
+                    _act_slab_thk_ft = max(
+                        [float(s.get("thickness_in") or 6.0) / 12.0 for s in (g_slabs or [])] or [0.5]
+                    )
+                    _act_beam_depth_ft = max(
+                        [float(b.get("depth_in") or 12.0) / 12.0 for b in (g_beams or [])] or [1.0]
+                    )
+                    _act_col_half_w_ft = max(
+                        [float(c.get("width_in") or 12.0) / 24.0 for c in (g_cols or [])] or [0.5]
+                    )
                     c_res = grid_anchored_builder.build_columns_on_grids(
                         ad, g_cols, csv_xg, csv_yg, library_dir=lib_dir,
-                        extend_below_pct=0.15, slab_thk_ft=0.5, beam_depth_ft=1.0)
+                        extend_below_pct=0.15, slab_thk_ft=_act_slab_thk_ft, beam_depth_ft=_act_beam_depth_ft)
                     f_res = grid_anchored_builder.build_footings_on_grids(
                         ad, g_ftgs, csv_xg, csv_yg, library_dir=lib_dir,
                         col_bottom_z_map=c_res.get("col_bottom_z_map"), extend_below_pct=0.15)
-                    _set_st_busy(True, 55, "Placing W1/W2 walls (column-face to column-face)...")
-                    # Pure Structure Phase 1: pass opening_specs=None (no doors/windows inside Structure!)
+                    _set_st_busy(True, 55, "Placing W1/W2 infill walls (column-face to column-face, under beam soffit)...")
+                    # Pure Structure Phase 1: pass opening_specs=None; slice strictly around columns & stop under beams!
                     w_res = grid_anchored_builder.build_walls_on_grids(
-                        ad, g_walls, csv_xg, csv_yg, beam_depth_ft=1.0,
-                        opening_specs=None, library_dir=lib_dir, slab_thk_ft=0.5,
-                        base_offset_ft=0.0, top_offset_ft=0.0)
+                        ad, g_walls, csv_xg, csv_yg, beam_depth_ft=_act_beam_depth_ft,
+                        opening_specs=None, library_dir=lib_dir, slab_thk_ft=_act_slab_thk_ft,
+                        base_offset_ft=0.0, top_offset_ft=0.0,
+                        level_cols=g_cols, level_beams=g_beams, stop_at_beam_soffit=True)
                     _set_st_busy(True, 75, "Placing B1 beams (under slab) & S1 slabs...")
                     b_res = grid_anchored_builder.build_beams_on_grids(
-                        ad, g_beams, csv_xg, csv_yg, library_dir=lib_dir, col_half_w_ft=0.5, slab_thk_ft=0.5)
-                    s_res = grid_anchored_builder.build_slabs_on_levels(ad, g_slabs, csv_xg, csv_yg)
+                        ad, g_beams, csv_xg, csv_yg, library_dir=lib_dir,
+                        col_half_w_ft=_act_col_half_w_ft, slab_thk_ft=_act_slab_thk_ft)
+                    s_res = grid_anchored_builder.build_slabs_on_levels(ad, g_slabs, csv_xg, csv_yg, level_walls=g_walls, level_cols=g_cols)
                     for rr in (f_res, c_res, w_res, b_res, s_res):
                         all_errs.extend(rr.get("errors") or [])
                     tagged = 0
                     if do_tag and uiapp is not None and uiapp.ActiveUIDocument is not None:
-                        _set_st_busy(True, 90, "Auto-tagging elements...")
+                        _set_st_busy(True, 90, "Loading library tags & auto-tagging elements...")
                         av = uiapp.ActiveUIDocument.ActiveView
                         el_objs = []
                         from Autodesk.Revit.DB import ElementId as _Eid
-                        for item in ((c_res.get("created") or []) + (w_res.get("created") or []) + (b_res.get("created") or [])):
+                        for item in ((f_res.get("created") or []) + (c_res.get("created") or []) + (w_res.get("created") or []) + (b_res.get("created") or []) + (s_res.get("created") or [])):
                             try:
                                 el_objs.append(ad.GetElement(_Eid(int(item["element_id"]))))
                             except Exception:
                                 pass
-                        t_res = grid_anchored_builder.auto_tag_elements_in_view(ad, av, el_objs)
+                        t_res = grid_anchored_builder.auto_tag_elements_in_view(ad, av, el_objs, library_dir=lib_dir)
                         tagged = t_res.get("tagged", 0)
+                        if t_res.get("loaded_tags"):
+                            _ui_invoke(lambda lt=t_res["loaded_tags"]: log("AUTO-TAG LIB: loaded {0}".format(", ".join(lt))))
+                        if t_res.get("errors"):
+                            all_errs.extend(t_res["errors"][:5])
                     tx.Commit()
                 except Exception:
                     if tx.HasStarted() and not tx.HasEnded():
@@ -3083,14 +3234,30 @@ def build_wizard(ctx):
                 solved_map = state.setdefault("qcSolvedMap", {})
                 for pk in res.get("resolved_pairs") or []:
                     solved_map[pk] = "AUTO"
-                # Re-run QC automatically to show remaining unresolved clashes for manual review!
+                # Re-run QC automatically and refresh 3D clash markers to show only remaining clashes!
                 remaining = clash_checker.run_category_pair_clash_check(
                     ad, set_a, set_b, tol_mm=tol_mm, only_beyond_tol=only_beyond, max_results=120
                 )
+                if uiapp is not None and uiapp.ActiveUIDocument is not None:
+                    tx_m = _Tx(ad, "Beamforge QC: Update Clash Markers")
+                    tx_m.Start()
+                    try:
+                        clash_checker.clear_clash_point_markers(ad)
+                        if remaining:
+                            clash_checker.place_clash_point_markers(ad, remaining)
+                        tx_m.Commit()
+                    except Exception:
+                        if tx_m.HasStarted() and not tx_m.HasEnded():
+                            tx_m.RollBack()
+                n_fix = int(res.get("resolved_count", 0))
+                n_man = int(res.get("skipped_manual", 0))
+                errs_ar = list(res.get("errors") or [])
                 def _after():
-                    _render_qc_clash_rows(remaining, "After Auto-Resolve ({0} fixed)".format(res.get("resolved_count", 0)))
-                    log("AUTO-RESOLVE: fixed {0} pair(s); {1} clash(es) remain for manual review.".format(
-                        res.get("resolved_count", 0), len(remaining)))
+                    _render_qc_clash_rows(remaining, "After Auto-Resolve ({0} fixed, {1} manual)".format(n_fix, n_man))
+                    log("AUTO-RESOLVE: fixed {0} pair(s); {1} clash(es) remain ({2} foundation manual review).".format(
+                        n_fix, len(remaining), n_man))
+                    if errs_ar:
+                        log("AUTO-RESOLVE WARN: " + "; ".join(errs_ar[:5]))
                 _ui_invoke(_after)
             except Exception as ex_rr:
                 em = plain_error(ex_rr)

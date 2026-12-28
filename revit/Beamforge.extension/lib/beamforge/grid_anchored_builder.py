@@ -290,6 +290,285 @@ def compute_safe_wall_level_span(
     }
 
 
+def resolve_wall_endpoints(sp, x_grids, y_grids):
+    """Resolve wall (sx, sy, ex, ey) in feet from exact mid-bay XY OR grid intersection labels.
+
+    Allows interior W2 partition walls dividing rooms/toilets/corridors between grids to land
+    EXACTLY where drawn on the floor plan, while keeping perimeter W1 walls grid-locked.
+    """
+    sxy = sp.get("start_xy_ft")
+    exy = sp.get("end_xy_ft")
+    if isinstance(sxy, (list, tuple)) and len(sxy) == 2 and isinstance(exy, (list, tuple)) and len(exy) == 2:
+        return (float(sxy[0]), float(sxy[1]), float(exy[0]), float(exy[1]))
+    sx, sy = resolve_grid_point(sp["start_grid"], x_grids, y_grids)
+    ex, ey = resolve_grid_point(sp["end_grid"], x_grids, y_grids)
+    return (sx, sy, ex, ey)
+
+
+def compute_slab_polygon_ft(sp, x_grids, y_grids, level_walls=None, level_cols=None):
+    """Revit-free polygonal slab solver returning (outer_pts_xy, opening_loops_xy).
+
+    Priority (NEVER blindly forces a full-grid rectangle when non-rectangular cues exist!):
+      1. Explicit `boundary_points_ft`: ordered [[x, y], ...] CCW polygon.
+      2. Explicit `boundary_grids`: ordered grid intersection labels ['1A', '4A', '4D', '6D', '6F', '1F'].
+      3. Derived convex hull from actual occupied wall/column points on that level (tight to building!).
+      4. Fallback to `min_grid` / `max_grid` rectangle ONLY when no polygon or wall/col points exist.
+    Also extracts any `openings` (stair/lift/lightwell void cutout loops).
+    """
+    def _clean_loop(pts):
+        out = []
+        for p in (pts or []):
+            if not isinstance(p, (list, tuple)) or len(p) < 2:
+                continue
+            xy = (round(float(p[0]), 4), round(float(p[1]), 4))
+            if not out or math.hypot(xy[0] - out[-1][0], xy[1] - out[-1][1]) > 0.08:
+                out.append(xy)
+        if len(out) >= 2 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) <= 0.08:
+            out.pop()
+        return out
+
+    def _signed_area(pts):
+        a = 0.0
+        n = len(pts)
+        for i in range(n):
+            x0, y0 = pts[i]
+            x1, y1 = pts[(i + 1) % n]
+            a += x0 * y1 - x1 * y0
+        return 0.5 * a
+
+    def _convex_hull(pts):
+        uniq = sorted(set((round(float(p[0]), 3), round(float(p[1]), 3)) for p in pts))
+        if len(uniq) < 3:
+            return []
+        def _cross(o, a, b):
+            return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+        lower = []
+        for p in uniq:
+            while len(lower) >= 2 and _cross(lower[-2], lower[-1], p) <= 0:
+                lower.pop()
+            lower.append(p)
+        upper = []
+        for p in reversed(uniq):
+            while len(upper) >= 2 and _cross(upper[-2], upper[-1], p) <= 0:
+                upper.pop()
+            upper.append(p)
+        return lower[:-1] + upper[:-1]
+
+    outer = []
+    if sp.get("boundary_points_ft"):
+        outer = _clean_loop(sp.get("boundary_points_ft"))
+    if len(outer) < 3 and sp.get("boundary_grids"):
+        gpts = []
+        for gl in (sp.get("boundary_grids") or []):
+            try:
+                gpts.append(resolve_grid_point(gl, x_grids, y_grids))
+            except Exception:
+                pass
+        outer = _clean_loop(gpts)
+    if len(outer) < 3 and (level_walls or level_cols):
+        occ = []
+        for w in (level_walls or []):
+            try:
+                sx, sy, ex, ey = resolve_wall_endpoints(w, x_grids, y_grids)
+                occ.append((sx, sy)); occ.append((ex, ey))
+            except Exception:
+                pass
+        for c in (level_cols or []):
+            try:
+                occ.append(resolve_grid_point(c["grid"], x_grids, y_grids))
+            except Exception:
+                pass
+        if len(occ) >= 3:
+            outer = _clean_loop(_convex_hull(occ))
+    if len(outer) < 3 and sp.get("min_grid") and sp.get("max_grid"):
+        x0, y0 = resolve_grid_point(sp["min_grid"], x_grids, y_grids)
+        x1, y1 = resolve_grid_point(sp["max_grid"], x_grids, y_grids)
+        mnx, mxx = min(x0, x1), max(x0, x1)
+        mny, mxy = min(y0, y1), max(y0, y1)
+        if (mxx - mnx) >= 1.0 and (mxy - mny) >= 1.0:
+            outer = [(mnx, mny), (mxx, mny), (mxx, mxy), (mnx, mxy)]
+
+    if len(outer) >= 3 and _signed_area(outer) < 0:
+        outer.reverse()
+
+    openings = []
+    for op_raw in (sp.get("openings") or []):
+        loop_pts = []
+        if isinstance(op_raw, dict):
+            if op_raw.get("points_ft"):
+                loop_pts = _clean_loop(op_raw["points_ft"])
+            elif op_raw.get("grids"):
+                gp = []
+                for gl in op_raw["grids"]:
+                    try:
+                        gp.append(resolve_grid_point(gl, x_grids, y_grids))
+                    except Exception:
+                        pass
+                loop_pts = _clean_loop(gp)
+            elif op_raw.get("min_grid") and op_raw.get("max_grid"):
+                try:
+                    ox0, oy0 = resolve_grid_point(op_raw["min_grid"], x_grids, y_grids)
+                    ox1, oy1 = resolve_grid_point(op_raw["max_grid"], x_grids, y_grids)
+                    mnx, mxx = min(ox0, ox1), max(ox0, ox1)
+                    mny, mxy = min(oy0, oy1), max(oy0, oy1)
+                    if (mxx - mnx) >= 0.5 and (mxy - mny) >= 0.5:
+                        loop_pts = [(mnx, mny), (mxx, mny), (mxx, mxy), (mnx, mxy)]
+                except Exception:
+                    pass
+        elif isinstance(op_raw, (list, tuple)):
+            if op_raw and isinstance(op_raw[0], (str,)):
+                gp = []
+                for gl in op_raw:
+                    try:
+                        gp.append(resolve_grid_point(gl, x_grids, y_grids))
+                    except Exception:
+                        pass
+                loop_pts = _clean_loop(gp)
+            else:
+                loop_pts = _clean_loop(op_raw)
+        if len(loop_pts) >= 3 and abs(_signed_area(loop_pts)) >= 1.0:
+            # Revit Floor.Create expects inner void loops wound OPPOSITE (CW) to CCW outer loop
+            if _signed_area(loop_pts) > 0:
+                loop_pts.reverse()
+            openings.append(loop_pts)
+
+    return outer, openings
+
+
+def _get_or_duplicate_sized_symbol(doc, base_sym, code_mark, kind, width_in=None, depth_in=None, thickness_in=None):
+    """Duplicate a unique sized Revit FamilySymbol (e.g. C1-300x450, B1-230x450, F1-1500x1500x450)."""
+    if base_sym is None or not HAS_REVIT:
+        return base_sym
+    try:
+        mk = str(code_mark or kind.upper()).strip().upper()
+        w_mm = int(round(float(width_in or 0.0) * 25.4))
+        d_mm = int(round(float(depth_in or 0.0) * 25.4))
+        t_mm = int(round(float(thickness_in or 0.0) * 25.4))
+        if kind == "column" and w_mm > 0 and d_mm > 0:
+            tgt = "{0}-{1}x{2}".format(mk, w_mm, d_mm)
+        elif kind == "beam" and w_mm > 0 and d_mm > 0:
+            tgt = "{0}-{1}x{2}".format(mk, w_mm, d_mm)
+        elif kind == "footing" and w_mm > 0 and d_mm > 0 and t_mm > 0:
+            tgt = "{0}-{1}x{2}x{3}".format(mk, w_mm, d_mm, t_mm)
+        else:
+            return base_sym
+
+        fam = base_sym.Family
+        if fam is not None:
+            for sid in fam.GetFamilySymbolIds():
+                cand = doc.GetElement(sid)
+                if cand is not None and _get_name(cand).lower() == tgt.lower():
+                    return cand
+
+        dup = base_sym.Duplicate(tgt)
+        w_ft = float(width_in) / 12.0 if width_in else 0.0
+        d_ft = float(depth_in) / 12.0 if depth_in else 0.0
+        t_ft = float(thickness_in) / 12.0 if thickness_in else 0.0
+
+        def _set_first_param(el, names, val_ft):
+            if val_ft <= 0.0:
+                return
+            for nm in names:
+                p = el.LookupParameter(nm)
+                if p is not None and not p.IsReadOnly:
+                    try:
+                        p.Set(val_ft)
+                        return
+                    except Exception:
+                        pass
+
+        if kind == "column":
+            _set_first_param(dup, ("b", "Width", "Column Width", "Depth1"), w_ft)
+            _set_first_param(dup, ("h", "Depth", "Column Depth", "Length"), d_ft)
+        elif kind == "beam":
+            _set_first_param(dup, ("b", "Width", "Beam Width"), w_ft)
+            _set_first_param(dup, ("h", "Depth", "Height", "Beam Depth"), d_ft)
+        elif kind == "footing":
+            _set_first_param(dup, ("Width", "b", "Footing Width"), w_ft)
+            _set_first_param(dup, ("Length", "l", "Depth", "Footing Length"), d_ft)
+            _set_first_param(dup, ("Foundation Thickness", "Thickness", "h", "Height"), t_ft)
+        return dup
+    except Exception:
+        return base_sym
+
+
+def slice_wall_segment_around_columns(
+    sx, sy, ex, ey, col_boxes, tol_perp_ft=0.65, clearance_ft=0.02, min_seg_ft=0.25
+):
+    """Pure Revit-free ACI 318 / BIMForum LOD 300 infill-wall slicer.
+
+    Slices ANY wall line (sx, sy) -> (ex, ey) — horizontal, vertical, or 45-deg diagonal —
+    cleanly around every column face along its path so NO wall ever runs end-to-end through
+    or hides a structural column face.
+
+    `col_boxes`: iterable of (cx, cy, half_w_ft, half_d_ft).
+    Returns list of dicts:
+      [{"x0": float, "y0": float, "x1": float, "y1": float,
+        "touch_start": bool, "touch_end": bool}, ...]
+    """
+    length = math.hypot(float(ex) - float(sx), float(ey) - float(sy))
+    if length < min_seg_ft:
+        return []
+    ux = (float(ex) - float(sx)) / length
+    uy = (float(ey) - float(sy)) / length
+
+    cuts = []
+    for cb in (col_boxes or []):
+        cx, cy, hw, hd = float(cb[0]), float(cb[1]), max(0.2, float(cb[2])), max(0.2, float(cb[3]))
+        dx = cx - float(sx)
+        dy = cy - float(sy)
+        # Signed distance along wall & perpendicular distance from centerline
+        t_proj = dx * ux + dy * uy
+        perp = abs(dx * (-uy) + dy * ux)
+        proj_half = abs(ux) * hw + abs(uy) * hd
+        if perp > (max(hw, hd) + float(tol_perp_ft)):
+            continue
+        t0 = t_proj - proj_half - float(clearance_ft)
+        t1 = t_proj + proj_half + float(clearance_ft)
+        if t1 <= 0.0 or t0 >= length:
+            continue
+        cuts.append((max(0.0, t0), min(length, t1)))
+
+    if not cuts:
+        return [{"x0": float(sx), "y0": float(sy), "x1": float(ex), "y1": float(ey), "touch_start": False, "touch_end": False}]
+
+    # Merge overlapping cut intervals
+    cuts.sort(key=lambda c: c[0])
+    merged = [list(cuts[0])]
+    for c0, c1 in cuts[1:]:
+        if c0 <= merged[-1][1] + 0.05:
+            merged[-1][1] = max(merged[-1][1], c1)
+        else:
+            merged.append([c0, c1])
+
+    # Keep complement infill spans strictly between column faces!
+    segs = []
+    cur = 0.0
+    touch_prev = False
+    for c0, c1 in merged:
+        if (c0 - cur) >= min_seg_ft:
+            segs.append({
+                "x0": float(sx) + ux * cur,
+                "y0": float(sy) + uy * cur,
+                "x1": float(sx) + ux * c0,
+                "y1": float(sy) + uy * c0,
+                "touch_start": touch_prev,
+                "touch_end": True,
+            })
+        cur = max(cur, c1)
+        touch_prev = True
+    if (length - cur) >= min_seg_ft:
+        segs.append({
+            "x0": float(sx) + ux * cur,
+            "y0": float(sy) + uy * cur,
+            "x1": float(ex),
+            "y1": float(ey),
+            "touch_start": touch_prev,
+            "touch_end": False,
+        })
+    return segs
+
+
 def build_walls_on_grids(
     doc, wall_specs, x_grids, y_grids, beam_depth_ft=1.0,
     opening_specs=None, library_dir=None,
@@ -297,11 +576,18 @@ def build_walls_on_grids(
     slab_thk_ft=0.5,
     base_offset_ft=0.0,
     top_offset_ft=0.0,
+    level_cols=None,
+    level_beams=None,
+    stop_at_beam_soffit=True,
 ):
-    """Create Basic Concrete W1 (Core Face: Exterior) & W2 (Core Face: Interior) walls + Door/Window cutouts.
+    """Create Basic Concrete W1 (Core Face: Exterior) & W2 (Core Face: Interior) infill walls.
 
-    Permanent Rule: walls default to base_offset_ft=0.0 and top_offset_ft=0.0 (level-to-level),
-    so plinth/short stories (e.g. +0 -> +350 mm) NEVER fail with 'top of the Wall is lower than base'.
+    Permanent BIMForum LOD 300 / ACI 318 Rules:
+      1. EVERY wall is sliced cleanly from column face to column face (`slice_wall_segment_around_columns`)
+         with `DisallowWallJoinAtEnd` ONLY at column-touching ends — zero walls piercing column faces!
+      2. Wall top stops strictly flush UNDERNEATH the beam soffit (`-(slab_thk_ft + beam_depth_ft)`)
+         on every normal story (`story_h > drop + 1.0 ft`). On short plinth stories (e.g. +0 -> +350 mm),
+         offset safely stays `0.0` so Revit NEVER throws 'The top of the Wall is lower than the base'.
     Caller must run inside an active Revit Transaction (via ExternalEvent for modeless WPF).
     """
     if not HAS_REVIT:
@@ -317,6 +603,50 @@ def build_walls_on_grids(
         levels_sorted.append(lv)
     levels_sorted.sort(key=lambda l: float(l.Elevation))
 
+    # Pre-index column footprints (cx, cy, half_w_ft, half_d_ft) per base level for column-face wall slicing!
+    col_boxes_by_lv = {}
+    for csp in (level_cols or []):
+        try:
+            cx_c, cy_c = resolve_grid_point(csp["grid"], x_grids, y_grids)
+            clv = _resolve_level(levels, levels_norm, levels_sorted, csp.get("base_level"))
+            if clv is None:
+                continue
+            hw_c = max(0.25, float(csp.get("width_in") or 12.0) / 24.0)
+            hd_c = max(0.25, float(csp.get("depth_in") or 12.0) / 24.0)
+            col_boxes_by_lv.setdefault(clv.Id.IntegerValue, []).append((cx_c, cy_c, hw_c, hd_c))
+        except Exception:
+            continue
+    # Also scan live Structural Columns already placed in doc so callers without level_cols still slice cleanly!
+    if not col_boxes_by_lv:
+        for cel in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_StructuralColumns).WhereElementIsNotElementType():
+            try:
+                bb = cel.get_BoundingBox(None)
+                if bb is None:
+                    continue
+                cx_c = (bb.Min.X + bb.Max.X) * 0.5
+                cy_c = (bb.Min.Y + bb.Max.Y) * 0.5
+                hw_c = max(0.25, (bb.Max.X - bb.Min.X) * 0.5)
+                hd_c = max(0.25, (bb.Max.Y - bb.Min.Y) * 0.5)
+                lv_id_c = cel.LevelId.IntegerValue if cel.LevelId is not None else -1
+                if lv_id_c != -1:
+                    col_boxes_by_lv.setdefault(lv_id_c, []).append((cx_c, cy_c, hw_c, hd_c))
+            except Exception:
+                continue
+
+    # Pre-index max beam depth per upper level so wall tops stop strictly flush under beam soffit!
+    max_beam_depth_by_lv = {}
+    for bsp in (level_beams or []):
+        try:
+            blv = _resolve_level(levels, levels_norm, levels_sorted, bsp.get("level"))
+            if blv is None:
+                continue
+            bd_ft = max(0.0, float(bsp.get("depth_in") or 12.0) / 12.0)
+            cur_mx = max_beam_depth_by_lv.get(blv.Id.IntegerValue, 0.0)
+            if bd_ft > cur_mx:
+                max_beam_depth_by_lv[blv.Id.IntegerValue] = bd_ft
+        except Exception:
+            continue
+
     wall_type_cache = {}
     wall_by_bf_id = {}
     placed_wall_segs = []
@@ -331,8 +661,7 @@ def build_walls_on_grids(
         try:
             code = str(sp.get("code") or "W1").strip().upper()
             thk_in = float(sp.get("thickness_in") or (10.0 if code == "W1" else 6.0))
-            sx, sy = resolve_grid_point(sp["start_grid"], x_grids, y_grids)
-            ex, ey = resolve_grid_point(sp["end_grid"], x_grids, y_grids)
+            sx, sy, ex, ey = resolve_wall_endpoints(sp, x_grids, y_grids)
             length = math.hypot(ex - sx, ey - sy)
             if length < 0.25:
                 errors.append("Skipped zero-length wall: {0}".format(sp.get("bf_id")))
@@ -369,6 +698,14 @@ def build_walls_on_grids(
             is_topmost_lv = bool(levels_sorted) and (base_lv.Id.IntegerValue == levels_sorted[-1].Id.IntegerValue)
             req_base_off = float(sp.get("base_offset_ft") if sp.get("base_offset_ft") is not None else (base_offset_ft or 0.0))
             req_top_off = float(sp.get("top_offset_ft") if sp.get("top_offset_ft") is not None else (top_offset_ft or 0.0))
+            # Smart Beam-Soffit Stop: drop wall top strictly beneath beam soffit when story is tall enough,
+            # while keeping 0.0 offset safely on short plinth stories (zero 'top < base' errors!).
+            if stop_at_beam_soffit and top_lv is not None and top_lv.Elevation > base_lv.Elevation + 0.25 and abs(req_top_off) < 1e-6:
+                eff_beam_d = max_beam_depth_by_lv.get(top_lv.Id.IntegerValue, float(beam_depth_ft or 0.0))
+                soffit_drop = float(slab_thk_ft or 0.0) + eff_beam_d
+                story_h = float(top_lv.Elevation) - float(base_lv.Elevation)
+                if soffit_drop > 0.05 and story_h > (soffit_drop + 1.0):
+                    req_top_off = -round(soffit_drop, 4)
             if is_topmost_lv and (top_lv is None or top_lv.Elevation <= base_lv.Elevation + 0.25):
                 # Topmost roof level: W1 perimeter becomes 1.20 m (3.94 ft) parapet; skip interior W2 partitions!
                 if code != "W1":
@@ -393,47 +730,73 @@ def build_walls_on_grids(
                     doc, code, thk_in, preferred_type_name=w_pref)
             wt = wall_type_cache[wt_key]
 
-            # Trim wall ends slightly inward so walls stop cleanly at column faces (zero column overlap!)
-            w_trim = min(0.5, length * 0.15)
-            wux, wuy = (ex - sx) / length, (ey - sy) / length
-            line = Line.CreateBound(
-                XYZ(sx + wux * w_trim, sy + wuy * w_trim, base_lv.Elevation),
-                XYZ(ex - wux * w_trim, ey - wuy * w_trim, base_lv.Elevation),
+            # Slice this wall cleanly around EVERY column on base_lv (column-face to column-face — ZERO piercing!)
+            infill_segs = slice_wall_segment_around_columns(
+                sx, sy, ex, ey,
+                col_boxes_by_lv.get(base_lv.Id.IntegerValue) or [],
+                tol_perp_ft=0.65, clearance_ft=0.02, min_seg_ft=0.25,
             )
-            wall = Wall.Create(doc, line, wt.Id, base_lv.Id, height_ft, span["base_offset_ft"], False, code == "W1")
+            if not infill_segs:
+                continue
 
-            # Set exact Wall Location Line per locked rule:
-            # W1 exterior -> Core Face: Exterior | W2 interior -> Core Face: Interior
+            from Autodesk.Revit.DB import WallUtils as _WallUtils
             loc_key = resolve_wall_location_line(code, sp.get("location_line"))
-            p_loc = wall.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM)
-            if p_loc is not None and not p_loc.IsReadOnly:
-                val = int(WallLocationLine.CoreExterior) if loc_key == "CoreExterior" else int(WallLocationLine.CoreInterior)
-                p_loc.Set(val)
-
-            # Enforce explicit Base Offset -> Top Constraint -> Top Offset order (defaults 0.0 / 0.0 level-to-level!)
-            p_boff = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET)
-            if p_boff is not None and not p_boff.IsReadOnly:
-                p_boff.Set(float(span["base_offset_ft"]))
-            if span["attach_top"] and top_lv is not None:
-                p_top = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
-                p_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
-                if p_top is not None and not p_top.IsReadOnly:
-                    p_top.Set(top_lv.Id)
-                if p_off is not None and not p_off.IsReadOnly:
-                    p_off.Set(float(span["top_offset_ft"]))
-
             bf_id = str(sp.get("bf_id") or "")
-            w_info = (wall, base_lv, (sx, sy), (ex, ey), length)
-            wall_by_bf_id[bf_id] = w_info
-            placed_wall_segs.append((base_lv.Id.IntegerValue, c_min, c_max, c_perp, is_h, w_info))
-            created.append({
-                "bf_id": bf_id,
-                "code": code,
-                "wall_type": _get_name(wt),
-                "element_id": wall.Id.IntegerValue,
-                "location_line": loc_key,
-                "length_ft": round(length, 3),
-            })
+            primary_w_info = None
+            for seg_i, sg_d in enumerate(infill_segs):
+                seg_len = math.hypot(sg_d["x1"] - sg_d["x0"], sg_d["y1"] - sg_d["y0"])
+                if seg_len < 0.25:
+                    continue
+                line = Line.CreateBound(
+                    XYZ(sg_d["x0"], sg_d["y0"], base_lv.Elevation),
+                    XYZ(sg_d["x1"], sg_d["y1"], base_lv.Elevation),
+                )
+                wall = Wall.Create(doc, line, wt.Id, base_lv.Id, height_ft, span["base_offset_ft"], False, code == "W1")
+
+                # W1 exterior -> Core Face: Exterior | W2 interior -> Core Face: Interior
+                p_loc = wall.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM)
+                if p_loc is not None and not p_loc.IsReadOnly:
+                    val = int(WallLocationLine.CoreExterior) if loc_key == "CoreExterior" else int(WallLocationLine.CoreInterior)
+                    p_loc.Set(val)
+
+                # Strict Revit write order: Base Offset -> Top Constraint -> Top Offset (flush under beam soffit!)
+                p_boff = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET)
+                if p_boff is not None and not p_boff.IsReadOnly:
+                    p_boff.Set(float(span["base_offset_ft"]))
+                if span["attach_top"] and top_lv is not None:
+                    p_top = wall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE)
+                    p_off = wall.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET)
+                    if p_top is not None and not p_top.IsReadOnly:
+                        p_top.Set(top_lv.Id)
+                    if p_off is not None and not p_off.IsReadOnly:
+                        p_off.Set(float(span["top_offset_ft"]))
+
+                # DisallowWallJoinAtEnd ONLY at column-touching ends so Revit never extends wall back into column!
+                try:
+                    if sg_d["touch_start"]:
+                        _WallUtils.DisallowWallJoinAtEnd(wall, 0)
+                    if sg_d["touch_end"]:
+                        _WallUtils.DisallowWallJoinAtEnd(wall, 1)
+                except Exception:
+                    pass
+
+                seg_bf = bf_id if len(infill_segs) == 1 else "{0}-s{1}".format(bf_id, seg_i + 1)
+                w_info = (wall, base_lv, (sg_d["x0"], sg_d["y0"]), (sg_d["x1"], sg_d["y1"]), seg_len)
+                if primary_w_info is None:
+                    primary_w_info = w_info
+                wall_by_bf_id[seg_bf] = w_info
+                created.append({
+                    "bf_id": seg_bf,
+                    "code": code,
+                    "wall_type": _get_name(wt),
+                    "element_id": wall.Id.IntegerValue,
+                    "location_line": loc_key,
+                    "length_ft": round(seg_len, 3),
+                    "top_offset_ft": round(float(span["top_offset_ft"]), 4),
+                })
+            if primary_w_info is not None:
+                wall_by_bf_id[bf_id] = primary_w_info
+                placed_wall_segs.append((base_lv.Id.IntegerValue, c_min, c_max, c_perp, is_h, primary_w_info))
         except Exception as ex:
             errors.append("Wall {0} failed: {1}".format(sp.get("bf_id"), ex))
 
@@ -672,17 +1035,22 @@ def build_columns_on_grids(doc, col_specs, x_grids, y_grids, library_dir=None, e
                 continue
 
             pick = str(sp.get("family_choice") or "Auto (Columns)").strip()
-            if pick not in sym_cache:
-                s = _get_or_load_struct_symbol(
+            mk_c = str(sp.get("code") or "C1").strip().upper()
+            cw_in = float(sp.get("width_in") or 0.0)
+            cd_in = float(sp.get("depth_in") or 0.0)
+            ckey = "{0}|{1}|{2:g}x{3:g}".format(pick, mk_c, cw_in, cd_in)
+            if ckey not in sym_cache:
+                base_s = _get_or_load_struct_symbol(
                     doc, BuiltInCategory.OST_StructuralColumns, preferred_name=pick,
                     library_dir=library_dir, sub_dir="Structural Columns", fallback_rels=fb_cols)
+                s = _get_or_duplicate_sized_symbol(doc, base_s, mk_c, "column", width_in=cw_in, depth_in=cd_in)
                 if s is not None and not s.IsActive:
                     try:
                         s.Activate()
                     except Exception:
                         pass
-                sym_cache[pick] = s
-            sym = sym_cache[pick]
+                sym_cache[ckey] = s
+            sym = sym_cache[ckey]
             if sym is None:
                 errors.append("No Structural Column family available for {0}".format(sp.get("bf_id")))
                 continue
@@ -777,17 +1145,22 @@ def build_beams_on_grids(doc, beam_specs, x_grids, y_grids, library_dir=None, co
                 continue
 
             pick = str(sp.get("family_choice") or "Auto (Beams)").strip()
-            if pick not in sym_cache:
-                s = _get_or_load_struct_symbol(
+            mk_b = str(sp.get("code") or "B1").strip().upper()
+            bw_in = float(sp.get("width_in") or 0.0)
+            bd_in = float(sp.get("depth_in") or 0.0)
+            bkey = "{0}|{1}|{2:g}x{3:g}".format(pick, mk_b, bw_in, bd_in)
+            if bkey not in sym_cache:
+                base_s = _get_or_load_struct_symbol(
                     doc, BuiltInCategory.OST_StructuralFraming, preferred_name=pick,
                     library_dir=library_dir, sub_dir="Structural Framing", fallback_rels=fb_beams)
+                s = _get_or_duplicate_sized_symbol(doc, base_s, mk_b, "beam", width_in=bw_in, depth_in=bd_in)
                 if s is not None and not s.IsActive:
                     try:
                         s.Activate()
                     except Exception:
                         pass
-                sym_cache[pick] = s
-            sym = sym_cache[pick]
+                sym_cache[bkey] = s
+            sym = sym_cache[bkey]
             if sym is None:
                 errors.append("No Structural Framing family available for {0}".format(sp.get("bf_id")))
                 continue
@@ -806,8 +1179,12 @@ def build_beams_on_grids(doc, beam_specs, x_grids, y_grids, library_dir=None, co
     return {"created": created, "errors": errors}
 
 
-def build_slabs_on_levels(doc, slab_specs, x_grids, y_grids):
-    """Create structural Floor Slabs (S1) from bounding grid intersections on each level."""
+def build_slabs_on_levels(doc, slab_specs, x_grids, y_grids, level_walls=None, level_cols=None):
+    """Create true polygonal structural Floor Slabs (S1/S2) with optional void cutouts (stairs/lifts/shafts).
+
+    Respects `boundary_points_ft`, `boundary_grids`, derived occupied wall/column hull, and `openings`
+    instead of forcing a blind full-grid rectangle. Duplicates concrete FloorType to match exact thickness_in.
+    """
     if not HAS_REVIT:
         raise RuntimeError("Revit API unavailable outside Revit.")
     from Autodesk.Revit.DB import CurveLoop, Floor, FloorType
@@ -821,16 +1198,20 @@ def build_slabs_on_levels(doc, slab_specs, x_grids, y_grids):
     base_ft = next((ft for ft in ftypes if "concrete" in _get_name(ft).lower()), None)
     if base_ft is None:
         base_ft = next((ft for ft in ftypes if "standard" not in _get_name(ft).lower()), ftypes[0])
+    ftype_cache = {}
+    walls_by_lv = {}
+    for w in (level_walls or []):
+        lk = _normalize_level_name(w.get("base_level") or "")
+        walls_by_lv.setdefault(lk, []).append(w)
+    cols_by_lv = {}
+    for c in (level_cols or []):
+        lk = _normalize_level_name(c.get("base_level") or "")
+        cols_by_lv.setdefault(lk, []).append(c)
+
     created = []
     errors = []
     for sp in (slab_specs or []):
         try:
-            x0, y0 = resolve_grid_point(sp["min_grid"], x_grids, y_grids)
-            x1, y1 = resolve_grid_point(sp["max_grid"], x_grids, y_grids)
-            min_x, max_x = min(x0, x1), max(x0, x1)
-            min_y, max_y = min(y0, y1), max(y0, y1)
-            if (max_x - min_x) < 1.0 or (max_y - min_y) < 1.0:
-                continue
             lv = _resolve_level(levels, levels_norm, levels_sorted, sp.get("level"))
             if lv is None:
                 errors.append("Missing level '{0}' for slab {1}".format(sp.get("level"), sp.get("bf_id")))
@@ -839,18 +1220,68 @@ def build_slabs_on_levels(doc, slab_specs, x_grids, y_grids):
             has_ffl_above = any(("f.f.l" in _get_name(l).lower() or "ffl" in _get_name(l).lower()) and l.Elevation > lv.Elevation + 0.5 for l in levels_sorted)
             if float(lv.Elevation) <= 0.1 and has_ffl_above:
                 continue
+
+            lv_norm = _normalize_level_name(_get_name(lv))
+            outer_pts, opening_loops = compute_slab_polygon_ft(
+                sp, x_grids, y_grids,
+                level_walls=walls_by_lv.get(lv_norm),
+                level_cols=cols_by_lv.get(lv_norm),
+            )
+            if len(outer_pts) < 3:
+                errors.append("Skipped slab {0}: fewer than 3 valid boundary vertices.".format(sp.get("bf_id")))
+                continue
+
+            # Pick user-selected FloorType OR duplicate concrete FloorType sized to exact thickness_mm!
+            pick = str(sp.get("family_choice") or "").strip()
+            thk_in = float(sp.get("thickness_in") or 6.0)
+            mk_s = str(sp.get("code") or "S1").strip().upper()
+            chosen_ft = None
+            if pick and not pick.lower().startswith("auto"):
+                chosen_ft = next((ft for ft in ftypes if _get_name(ft).lower() == pick.lower()), None)
+            if chosen_ft is None:
+                ft_key = "{0}-{1}mm".format(mk_s, int(round(thk_in * 25.4)))
+                if ft_key in ftype_cache:
+                    chosen_ft = ftype_cache[ft_key]
+                else:
+                    existing_ft = next((ft for ft in ftypes if _get_name(ft).lower() == ft_key.lower()), None)
+                    if existing_ft is not None:
+                        chosen_ft = existing_ft
+                    else:
+                        try:
+                            dup = base_ft.Duplicate(ft_key)
+                            cs = dup.GetCompoundStructure()
+                            if cs is not None and cs.LayerCount > 0:
+                                cs.SetLayerWidth(0, thk_in / 12.0)
+                                dup.SetCompoundStructure(cs)
+                            chosen_ft = dup
+                        except Exception:
+                            chosen_ft = base_ft
+                    ftype_cache[ft_key] = chosen_ft
+
             z = lv.Elevation
-            p0 = XYZ(min_x, min_y, z); p1 = XYZ(max_x, min_y, z)
-            p2 = XYZ(max_x, max_y, z); p3 = XYZ(min_x, max_y, z)
-            loop = CurveLoop()
-            loop.Append(Line.CreateBound(p0, p1))
-            loop.Append(Line.CreateBound(p1, p2))
-            loop.Append(Line.CreateBound(p2, p3))
-            loop.Append(Line.CreateBound(p3, p0))
             loops = _NetList[CurveLoop]()
-            loops.Add(loop)
-            fl = Floor.Create(doc, loops, base_ft.Id, lv.Id)
-            created.append({"bf_id": str(sp.get("bf_id") or ""), "element_id": fl.Id.IntegerValue})
+            outer_loop = CurveLoop()
+            n_o = len(outer_pts)
+            for i in range(n_o):
+                p0 = XYZ(outer_pts[i][0], outer_pts[i][1], z)
+                p1 = XYZ(outer_pts[(i + 1) % n_o][0], outer_pts[(i + 1) % n_o][1], z)
+                outer_loop.Append(Line.CreateBound(p0, p1))
+            loops.Add(outer_loop)
+            for hole in opening_loops:
+                h_loop = CurveLoop()
+                n_h = len(hole)
+                for i in range(n_h):
+                    hp0 = XYZ(hole[i][0], hole[i][1], z)
+                    hp1 = XYZ(hole[(i + 1) % n_h][0], hole[(i + 1) % n_h][1], z)
+                    h_loop.Append(Line.CreateBound(hp0, hp1))
+                loops.Add(h_loop)
+            fl = Floor.Create(doc, loops, chosen_ft.Id, lv.Id)
+            created.append({
+                "bf_id": str(sp.get("bf_id") or ""),
+                "element_id": fl.Id.IntegerValue,
+                "vertices": len(outer_pts),
+                "openings": len(opening_loops),
+            })
         except Exception as ex:
             errors.append("Slab {0} failed: {1}".format(sp.get("bf_id"), ex))
     return {"created": created, "errors": errors}
@@ -886,32 +1317,38 @@ def build_footings_on_grids(doc, footing_specs, x_grids, y_grids, library_dir=No
             if not is_lowest:
                 continue
             pick = str(sp.get("family_choice") or "Auto (Foundations)").strip()
-            if pick not in sym_cache:
+            mk_f = str(sp.get("code") or "F1").strip().upper()
+            fw_in = float(sp.get("width_in") or 0.0)
+            fd_in = float(sp.get("depth_in") or 0.0)
+            ft_in = float(sp.get("thickness_in") or 0.0)
+            fkey = "{0}|{1}|{2:g}x{3:g}x{4:g}".format(pick, mk_f, fw_in, fd_in, ft_in)
+            if fkey not in sym_cache:
                 pref = "" if pick.lower().startswith("auto") else pick
-                s = _get_or_load_struct_symbol(
+                base_s = _get_or_load_struct_symbol(
                     doc, BuiltInCategory.OST_StructuralFoundation, preferred_name=pref,
                     library_dir=library_dir, sub_dir="Structural Foundations", fallback_rels=fb_ftgs)
-                if s is None and library_dir:
+                if base_s is None and library_dir:
                     # Last-resort scan for ANY *Footing-Rectangular*.rfa (handles both M_ metric & imperial!)
                     sf_dir = os.path.join(str(library_dir), "Structural Foundations")
                     if os.path.isdir(sf_dir):
                         for root, _, files in os.walk(sf_dir):
                             for fn in files:
                                 if "footing-rectangular" in fn.lower() and fn.lower().endswith(".rfa"):
-                                    s = _get_or_load_struct_symbol(
+                                    base_s = _get_or_load_struct_symbol(
                                         doc, BuiltInCategory.OST_StructuralFoundation, preferred_name=fn,
                                         library_dir=library_dir, sub_dir="Structural Foundations", fallback_rels=fb_ftgs)
-                                    if s is not None:
+                                    if base_s is not None:
                                         break
-                            if s is not None:
+                            if base_s is not None:
                                 break
+                s = _get_or_duplicate_sized_symbol(doc, base_s, mk_f, "footing", width_in=fw_in, depth_in=fd_in, thickness_in=ft_in)
                 if s is not None and not s.IsActive:
                     try:
                         s.Activate()
                     except Exception:
                         pass
-                sym_cache[pick] = s
-            sym = sym_cache[pick]
+                sym_cache[fkey] = s
+            sym = sym_cache[fkey]
             if sym is None:
                 errors.append("No Structural Foundation family available for {0}".format(sp.get("bf_id")))
                 continue
@@ -942,18 +1379,98 @@ def build_footings_on_grids(doc, footing_specs, x_grids, y_grids, library_dir=No
     return {"created": created, "errors": errors}
 
 
-def auto_tag_elements_in_view(doc, view, elements):
-    """Automatically place AIA/NCS IndependentTag annotations for created Revit elements."""
-    if not HAS_REVIT or view is None:
-        return {"tagged": 0, "errors": []}
-    tagged = 0
+def load_library_tag_symbols(doc, library_dir):
+    """Load official Structural & Architectural Tag .rfa families from the user's Revit Content Library.
+
+    Matches unit library automatically (M_* tags for English\\US metric, non-M_* for English-Imperial\\US).
+    Returns dict: {"loaded": [rel_paths], "errors": [str]}.
+    """
+    import os
+    loaded = []
     errors = []
+    if not HAS_REVIT or doc is None or not library_dir or not os.path.isdir(str(library_dir)):
+        return {"loaded": loaded, "errors": errors}
+    tag_specs = (
+        (BuiltInCategory.OST_StructuralColumnTags, (
+            os.path.join("Annotations", "Structural", "M_Structural Column Tag.rfa"),
+            os.path.join("Annotations", "Structural", "Structural Column Tag.rfa"),
+        )),
+        (BuiltInCategory.OST_StructuralFramingTags, (
+            os.path.join("Annotations", "Structural", "M_Structural Framing Tag.rfa"),
+            os.path.join("Annotations", "Structural", "Structural Framing Tag.rfa"),
+        )),
+        (BuiltInCategory.OST_StructuralFoundationTags, (
+            os.path.join("Annotations", "Structural", "M_Structural Foundation Tag.rfa"),
+            os.path.join("Annotations", "Structural", "Structural Foundation Tag.rfa"),
+        )),
+        (BuiltInCategory.OST_WallTags, (
+            os.path.join("Annotations", "Architectural", "M_Wall Tag.rfa"),
+            os.path.join("Annotations", "Architectural", "Wall Tag.rfa"),
+        )),
+        (BuiltInCategory.OST_FloorTags, (
+            os.path.join("Annotations", "Structural", "M_Slab Tag.rfa"),
+            os.path.join("Annotations", "Structural", "Slab Tag.rfa"),
+            os.path.join("Annotations", "Architectural", "M_Floor Tag.rfa"),
+            os.path.join("Annotations", "Architectural", "Floor Tag.rfa"),
+        )),
+    )
+    import clr
+    for bic, rels in tag_specs:
+        existing = list(FilteredElementCollector(doc).OfCategory(bic).OfClass(FamilySymbol))
+        if existing:
+            continue
+        for rel in rels:
+            full_p = os.path.join(str(library_dir), rel)
+            if not os.path.isfile(full_p):
+                continue
+            try:
+                fam_ref = clr.Reference[Family]()
+                if doc.LoadFamily(full_p, fam_ref) and fam_ref.Value is not None:
+                    for sid in fam_ref.Value.GetFamilySymbolIds():
+                        sym = doc.GetElement(sid)
+                        if sym is not None and not sym.IsActive:
+                            try:
+                                sym.Activate()
+                            except Exception:
+                                pass
+                    loaded.append(rel)
+                    break
+            except Exception as ex:
+                errors.append("{0}: {1}".format(rel, ex))
+    return {"loaded": loaded, "errors": errors}
+
+
+def auto_tag_elements_in_view(doc, view, elements, library_dir=None):
+    """Automatically load official annotation tags from library_dir and place IndependentTags in view."""
+    if not HAS_REVIT or view is None:
+        return {"tagged": 0, "loaded_tags": [], "errors": []}
+    # Ensure official tag families from D:\revit contents\Libraries\... are loaded first!
+    tag_load = load_library_tag_symbols(doc, library_dir) if library_dir else {"loaded": [], "errors": []}
+    # Unlocked 3D views cannot host IndependentTag annotations in Revit 2024
+    try:
+        from Autodesk.Revit.DB import View3D
+        if isinstance(view, View3D) and not view.IsLocked:
+            return {
+                "tagged": 0,
+                "loaded_tags": tag_load["loaded"],
+                "errors": ["Active 3D view is unlocked — switch to a Floor Plan view (or lock 3D view) to place tags."] + tag_load["errors"],
+            }
+    except Exception:
+        pass
+    tagged = 0
+    errors = list(tag_load["errors"])
     for el in (elements or []):
         try:
-            loc = el.Location
-            if loc is None:
+            if el is None:
                 continue
-            pt = loc.Point if hasattr(loc, "Point") else (loc.Curve.Evaluate(0.5, True) if hasattr(loc, "Curve") else None)
+            loc = el.Location
+            pt = None
+            if loc is not None:
+                pt = loc.Point if hasattr(loc, "Point") else (loc.Curve.Evaluate(0.5, True) if hasattr(loc, "Curve") else None)
+            if pt is None:
+                bb = el.get_BoundingBox(view) or el.get_BoundingBox(None)
+                if bb is not None:
+                    pt = XYZ((bb.Min.X + bb.Max.X) * 0.5, (bb.Min.Y + bb.Max.Y) * 0.5, (bb.Min.Z + bb.Max.Z) * 0.5)
             if pt is None:
                 continue
             IndependentTag.Create(
@@ -963,4 +1480,4 @@ def auto_tag_elements_in_view(doc, view, elements):
             tagged += 1
         except Exception as ex:
             errors.append(str(ex))
-    return {"tagged": tagged, "errors": errors}
+    return {"tagged": tagged, "loaded_tags": tag_load["loaded"], "errors": errors}

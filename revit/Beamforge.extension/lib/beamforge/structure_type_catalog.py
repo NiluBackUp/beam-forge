@@ -97,7 +97,7 @@ def _positive_float(val, field_name):
     return round(v, 2)
 
 
-def add_or_update_type(catalog, category, mark, dims_mm):
+def add_or_update_type(catalog, category, mark, dims_mm, family_choice=None):
     """Add a new type mark or update an existing one in the given category (all values in mm)."""
     cat = str(category or "").strip().lower()
     if cat not in CATEGORY_META:
@@ -112,7 +112,16 @@ def add_or_update_type(catalog, category, mark, dims_mm):
             raise ValueError("{0} ({1}) is required for {2} '{3}'.".format(flbl, fkey, cat, mk))
         entry[fkey] = _positive_float(dims_mm[fkey], flbl)
 
+    # Preserve or update library family selection per type mark!
+    existing_fc = ""
     lst = catalog.setdefault(cat, [])
+    for existing in lst:
+        if _norm_mark(existing.get("mark")) == mk:
+            existing_fc = str(existing.get("family_choice") or "").strip()
+            break
+    fc = family_choice if family_choice is not None else dims_mm.get("family_choice", existing_fc)
+    entry["family_choice"] = str(fc or "").strip()
+
     for i, existing in enumerate(lst):
         if _norm_mark(existing.get("mark")) == mk:
             lst[i] = entry
@@ -214,6 +223,8 @@ def inherit_type_into_element(el, category, catalog, preferred_mark=None, fallba
         return out
 
     out["code"] = _norm_mark(entry["mark"])
+    if entry.get("family_choice"):
+        out["family_choice"] = str(entry["family_choice"]).strip()
     if cat == "column":
         out["width_in"] = mm_to_in(entry["width_mm"])
         out["depth_in"] = mm_to_in(entry["depth_mm"])
@@ -301,6 +312,108 @@ def build_prompt_type_hint(catalog):
         parts = ["{0} ({1})".format(e["mark"], format_type_dims_mm(e, cat)) for e in entries]
         lines.append("- {0} ({1}): {2}".format(meta["title"], len(entries), ", ".join(parts)))
     return "\n".join(lines)
+
+
+def resolve_library_dir_for_units(env_lib_dir="", unit_label="ft", libraries_root=""):
+    """Resolve official Revit library folder matching project units:
+    - Metric ('mm', 'cm', 'm', 'metric', 'metric-mm') -> <Libraries>\\English\\US
+    - Imperial ('ft', 'ft-in', 'in', 'imperial', 'imperial-ft') -> <Libraries>\\English-Imperial\\US
+    Zero hardcoded personal paths; probes libraries_root, env_lib_dir, and standard drive roots.
+    """
+    u = str(unit_label or "ft").strip().lower()
+    is_metric = u in ("mm", "cm", "m", "metric", "metric-mm")
+    target_sub = os.path.join("English", "US") if is_metric else os.path.join("English-Imperial", "US")
+    roots = []
+    if libraries_root and os.path.isdir(str(libraries_root)):
+        roots.append(str(libraries_root))
+    if env_lib_dir:
+        p = str(env_lib_dir).strip().strip('"').strip("'").rstrip("\\/")
+        if os.path.isdir(os.path.join(p, target_sub)):
+            roots.append(p)
+        p2 = os.path.dirname(os.path.dirname(p))
+        if p2 and os.path.isdir(os.path.join(p2, target_sub)):
+            roots.append(p2)
+    for drv in ("C:\\", "D:\\", "E:\\", "F:\\"):
+        cand = os.path.join(drv, "revit contents", "Libraries")
+        if os.path.isdir(cand) and cand not in roots:
+            roots.append(cand)
+    for rt in roots:
+        sub_p = os.path.join(rt, target_sub)
+        if os.path.isdir(sub_p):
+            return sub_p
+    if env_lib_dir:
+        p = str(env_lib_dir).strip().strip('"').strip("'")
+        if os.path.isdir(p):
+            return p
+    return ""
+
+
+def scan_library_families(library_dir, category, extra_doc_types=None):
+    """Return sorted list of family/type dropdown choices for a Structure category from library_dir.
+
+    Concrete / rectangular / footing families are sorted first so sensible defaults appear at top.
+    """
+    cat = ROW_KIND_TO_CATEGORY.get(str(category or "").strip().lower(), str(category or "").strip().lower())
+    choices = []
+    seen = set()
+
+    def _add(lbl):
+        s = str(lbl or "").strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            choices.append(s)
+
+    if cat == "column":
+        _add("Auto (Columns)")
+        sub_dirs = ("Structural Columns", "Columns")
+    elif cat == "beam":
+        _add("Auto (Beams)")
+        sub_dirs = ("Structural Framing",)
+    elif cat == "foundation":
+        _add("Auto (Foundations)")
+        sub_dirs = ("Structural Foundations",)
+    elif cat == "slab":
+        _add("Auto (Concrete Slab)")
+        sub_dirs = ()
+    else:
+        return ["Auto"]
+
+    for dt in (extra_doc_types or []):
+        _add(dt)
+
+    if library_dir and os.path.isdir(str(library_dir)) and sub_dirs:
+        found = []
+        for sub in sub_dirs:
+            full_sub = os.path.join(str(library_dir), sub)
+            if not os.path.isdir(full_sub):
+                continue
+            for root, _, files in os.walk(full_sub):
+                for fn in files:
+                    if fn.lower().endswith(".rfa"):
+                        found.append(fn)
+
+        def _rank(fn):
+            low = fn.lower()
+            if cat == "column":
+                if "concrete-rectangular" in low or "concrete-square" in low:
+                    return (0, low)
+                if "concrete" in low:
+                    return (1, low)
+            elif cat == "beam":
+                if "concrete-rectangular" in low:
+                    return (0, low)
+                if "concrete" in low:
+                    return (1, low)
+            elif cat == "foundation":
+                if "footing-rectangular" in low:
+                    return (0, low)
+                if "footing" in low or "pile cap-rectangular" in low:
+                    return (1, low)
+            return (2, low)
+
+        for fn in sorted(found, key=_rank):
+            _add(fn)
+    return choices
 
 
 def default_catalog_path():
