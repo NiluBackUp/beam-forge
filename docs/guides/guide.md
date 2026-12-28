@@ -293,3 +293,88 @@ Steps **1 Intake → 2 Assign (PDF / DWG / DXF) → 3 Grids & Levels → 4 Struc
   - `WALL_SPAN_PLAYTEST_PASS (5/5)`, `HORIZUN_MULTI_AGENT_TESTS_PASS (6/6)`, `V2_PIPELINE_E2E_TESTS_PASS (6/6)`, `STRUCTURE_TYPE_CATALOG_TESTS_PASS (7/7)`, `RULE_ENGINE_V2_TESTS_PASS`, `BUILDING_MODEL_V2_TESTS_PASS (8/8)`, `DWG_ADAPTER_TESTS_PASS (3/3)`.
   - `Beamforge.Backend` & `Beamforge.Tests`: `0 Warning(s), 0 Error(s)`; `Beamforge.Tests` `65 passed, 0 failed, 1 blocked` (`07. Installer` blocked only while Revit 2024 is open).
 
+### 15. Unit-Matched Library Dropdowns, Library Annotation Tags, Multi-Pass QC Auto-Resolve, Polygonal Slabs & Mid-Bay `W2` Partitions (2026-12-28)
+- **Unit-Matched Revit Content Libraries (`structure_type_catalog.py`, `wizard_ui.py`):**
+  - **Rule:** Automatically pick the unit-matched official Revit library folder — never leave type marks without a library dropdown:
+    - Metric (`mm`, `cm`, `m`, `metric`, `metric-mm`) → `<Libraries>\English\US` (`M_*` families & tags)
+    - Imperial (`ft`, `ft-in`, `in`, `imperial`, `imperial-ft`) → `<Libraries>\English-Imperial\US` (imperial families & tags)
+  - `resolve_library_dir_for_units(env_lib_dir, unit_label, libraries_root)` probes `REVIT_LIBRARIES_ROOT`, `REVIT_LIBRARY_DIR` (and its sibling root when pointing inside `English\US` / `English-Imperial\US`), and `<drive>:\revit contents\Libraries` — zero hardcoded personal paths.
+  - Step **4 Structure → `1. Define types`** displays the active library banner (`US Metric (English\US)` vs `US Imperial (English-Imperial\US)`) and gives **every type-mark row** (`C1`, `+ C2`, `B1`, `+ B2`, `S1`, `+ S2`, `F1`, `+ F2`) its own **Library Family `ComboBox`** sorted with concrete/rectangular/footing families first. Selecting a family or clicking `Save` persists `family_choice` in `%LOCALAPPDATA%\Beamforge\structure-types.json` and inherits it directly into Revit builds.
+  - `_get_or_duplicate_sized_symbol(...)` duplicates unique sized types (`C1-300x450`, `B1-230x450`, `F1-1500x1500x450`) from the chosen library `.rfa` family.
+- **Library-Backed Auto-Tagging (`grid_anchored_builder.py`):**
+  - `load_library_tag_symbols(doc, library_dir)` loads official US Metric / US Imperial tag `.rfa` families before calling `IndependentTag.Create(...)`:
+    - `Annotations\Structural\{M_}Structural Column Tag.rfa`
+    - `Annotations\Structural\{M_}Structural Framing Tag.rfa`
+    - `Annotations\Structural\{M_}Structural Foundation Tag.rfa`
+    - `Annotations\Architectural\{M_}Wall Tag.rfa`
+    - `Annotations\Structural\{M_}Slab Tag.rfa` (fallback `{M_}Floor Tag.rfa`)
+  - Uses `clr.Reference[Family]()` safely in IronPython 2.7, tags all 5 categories (footings, columns, walls, beams, slabs), and skips cleanly with an explicit message if the active `View3D` is unlocked.
+- **Multi-Pass QC `Auto-Resolve Clashes` (`clash_checker.py`, `wizard_ui.py`):**
+  - **Pass 1 (Offset adjustments + `doc.Regenerate()`):**
+    - `Beams vs Floors`: measure actual Z overlap height (`0.25..1.5 ft`) and drop `STRUCTURAL_BEAM_END0/1_ELEVATION` flush beneath slab soffit.
+    - `Columns vs Floors`: trim `FAMILY_TOP_LEVEL_OFFSET_PARAM` below slab soffit (only when column stays `> drop + 0.75 ft`), else `JoinGeometry`.
+    - `Walls vs Beams`: drop `WALL_TOP_OFFSET` below beam soffit (only when wall stays `>= drop + 0.75 ft`), else `JoinGeometry`.
+  - **Pass 2 (`JoinGeometry` + `SwitchJoinOrder` + `doc.Regenerate()`):**
+    - `Walls/Beams vs Columns` (Column cuts cleanly), `Columns vs Foundations`, `Beams vs Beams`, `Walls vs Walls`.
+    - `Foundations vs Foundations` remain intentionally flagged for manual engineering review (`skipped_manual`).
+  - Re-runs clash detection automatically and refreshes the `BF_CLASH_MARKER` cubes so only genuinely unresolved clashes stay marked red.
+- **True Polygonal Slabs + Void Cutouts (`grid_anchored_builder.py`, `elements_csv_bus.py`, `wizard_ui.py`):**
+  - **Rule:** Never blindly emit a full-grid bounding rectangle for `S1/S2` floor slabs.
+  - Vision schema extracts ordered CCW `boundary_grids` (L/T/U/stepped shapes, setbacks) **and** `openings` (staircase shafts, lift cores, lightwells).
+  - `compute_slab_polygon_ft(...)` resolves priority: (1) `boundary_points_ft`, (2) `boundary_grids`, (3) convex hull derived from actual occupied walls/columns on that level, (4) `min_grid`/`max_grid` fallback only if no polygon or frame exists.
+  - Enforces **CCW outer loop** + **CW inner void loops** for `Floor.Create(doc, loops, ft.Id, lv.Id)` and duplicates a concrete `FloorType` sized to exact `thickness_mm`.
+- **Exact Mid-Bay Interior Partition Walls `W2` (`grid_anchored_builder.py`, `elements_csv_bus.py`, `wizard_ui.py`):**
+  - Interior `W2` partitions dividing bedrooms, bathrooms, kitchens, corridors, and shafts rarely sit on structural grid centerlines. Vision emits optional normalized `start_frac_x/y`, `end_frac_x/y` (`0..1` across the locked grid envelope), mapped to exact `start_xy_ft`/`end_xy_ft` in `elements_csv_bus.py` and consumed directly by `resolve_wall_endpoints(...)`, while keeping perimeter `W1` walls grid-locked and all wall defaults at `Base Offset = 0.0`, `Top Offset = 0.0`.
+- **Verified Live Rehearsal (Revit 2024, rolled back cleanly):**
+  - `8/8` official `.rfa` families & annotation tags loaded with `0` errors.
+  - L-shaped 6-vertex concrete `Floor` slab with 1 rectangular stair shaft void (`2` `CurveLoop`s) accepted natively.
+  - Mid-bay `W2` wall (`0.0 / 0.0` offsets) + `JoinGeometry` column cut passed (`joinOk=true`).
+  - Python suites: `LIBS_SLABS_W2_PLAYTEST_PASS (5/5)`, `STRUCTURE_TYPE_CATALOG_TESTS_PASS (7/7)`, `HORIZUN_MULTI_AGENT_TESTS_PASS (6/6)`, `V2_PIPELINE_E2E_TESTS_PASS (6/6)`.
+
+### 16. Deterministic Printed Bay-Array Grid Extraction, Setback Exclusion & Non-Rectangular Slab Playbook (2026-12-28)
+Verified live against a rotated/chamfered `2ND FLOOR PLAN` residential sheet (`scribsave-531489410.pdf`, `E..A × 1..5`, `mm`, **0.0 mm grid error, 0 Revit warnings**):
+- **Mistakes Caught & Root Causes:**
+  1. **Property-line setbacks & wall-edge slivers leaked into grids:** Old Vision prompt returned cumulative `posFt` directly, accidentally treating `2150 mm` / `4150 mm` property-line setbacks and `152.4 mm` wall-edge offsets as grid bays (shifting `1..5` by `+2150 mm` and inflating `E..A` from `12745 mm` to `15450 mm`).
+  2. **LLM mental addition errors & swapped axes:** Light Vision models mis-added bay chains when asked for cumulative `posFt` and sometimes swapped horizontal `X` / vertical `Y` axes or reversed numeric `Y` labels (`5..1`).
+  3. **Forced rectangular slabs & dropped mid-bay walls:** Diagonal/chamfered corners (`D4 → C5`), balcony overhangs (`B1 → A1 → A3`), and staircase shaft void cutouts were lost when slabs assumed `min_grid/max_grid`.
+  4. **Wall-in-beam / column-in-wall warnings:** Continuous walls running through columns or up into `B1` beam zones fired `"One element is completely inside another"` warnings.
+- **Permanent Rules Added (`pdf_datum_extractor.py`, `grid_anchored_builder.py`, `wizard_ui.py`):**
+  - **Zero LLM Mental Arithmetic:** `_BAY_ARRAY_PROMPT` + `_BAY_ARRAY_SCHEMA` asks Vision **only** for the printed bubble arrays (`bottomAxisLabelsLeftToRight`, `leftAxisLabelsBottomToTop`) and adjacent bay arrays (`bottomAxisBaysMmLeftToRight`, `leftAxisBaysMmBottomToTop`), explicitly excluding `<300 mm` wall-edge slivers and `PROPERTY LINE` / `SETBACK` dimensions outside the outermost bubbles.
+  - **Deterministic Python Accumulation:** `accumulate_grids_from_bays(...)` sums `posFt` directly in Python (`0.0 mm` rounding error), preferring `gemini-3.1-flash-lite` for the dedicated bay pass, and `normalize_axis_direction(...)` ensures numeric `Y` grids always run bottom-to-top (`1..5`, never `5..1`) while preserving intentional horizontal bubble order (e.g. `E, D, C, B, A`).
+  - **Non-Rectangular Slab & Void Rule:** Vision prompt traces exact outer corners including `45°` diagonal chamfers, L/T/U setbacks, and balconies (never property lines) into CCW `boundary_grids`, plus CW `openings` for stair/lift/lightwell void cutouts.
+  - **Column-Only Rule:** Emit `C1` strictly where a square/rectangular column box is physically drawn — never invent columns on empty balcony edges or wall T-junctions.
+  - **Zero-Warning Wall/Beam Finish:** Slice walls/beams cleanly column-face to column-face (`DisallowWallJoinAtEnd` at column-touching ends), keep default wall offsets `0.0 / 0.0` level-to-level, and let QC `Auto-Resolve` drop walls flush to beam soffits (`-500 mm` on a `3200 mm` story with `150 mm` slab + `350 mm` beam) whenever `cur_h >= drop + 0.75 ft`.
+- **Live Revit 2024 Verification (`Project1`, `0` warnings, `0` errors):**
+  - Grids: `E=0, D=3500, C=7300, B=11300, A=12745 mm` × `1=0, 2=4000, 3=7555, 4=9000, 5=12555 mm` (`0.0 mm` error vs printed overall `12745 mm` and bay chain `12555 mm`).
+  - Model: `15` `C1-300x300` columns, `21` column-face-sliced `W1/W2` walls (including `45°` diagonal `D4→C5` and mid-bay Bedroom/Bath partitions), `21` `B1-250x350` beams under slab soffit, `1` 7-vertex polygonal `S1` concrete slab (`125.59 m²`) with staircase shaft void cutout.
+  - Visually verified both `2ND FLOOR` plan view and `{3D}` view side-by-side against the input PDF.
+
+### 17. BIMForum LOD 300 / ACI 318 Infill-Wall Slicing & Smart Beam-Soffit Stop (2026-12-28)
+- **Engineering Standards Basis (BIMForum LOD 300 + ACI 318):**
+  - Never run a single continuous wall through structural column cores (prevents unintended composite restraint / short-column effect in moment frames). Terminate every infill wall cleanly at the adjacent **column face** with `WallUtils.DisallowWallJoinAtEnd` at column-touching ends (`AllowWallJoinAtEnd` at free wall-to-wall corners).
+  - Stop infill wall tops **strictly underneath the beam soffit** (`-(slab_thk_ft + beam_depth_ft)`) on normal stories to prevent beam-in-wall clash and short-column/deflection restraint.
+- **Reconciling Short Plinth Stories with Beam-Soffit Stops (`grid_anchored_builder.py`, `wizard_ui.py`):**
+  - `slice_wall_segment_around_columns(...)` automatically splits ANY continuous wall (horizontal, vertical, or `45°` diagonal) around every column footprint `(cx, cy, half_w_ft, half_d_ft)` on that level, exposing every column face cleanly (`clearance = 0.02 ft`).
+  - `build_walls_on_grids(..., level_cols=g_cols, level_beams=g_beams, stop_at_beam_soffit=True)` drops `WALL_TOP_OFFSET = -(slab_thk_ft + eff_beam_depth_ft)` (derived from actual user `S1`/`B1` catalog dimensions!) whenever `story_h > soffit_drop + 1.0 ft` (e.g., `4000 - 150 - 350 = 3500 mm`), while clamping safely to `0.0` on short plinth stories (e.g., `+0 → +350 mm`) so Revit **never** throws `"The top of the Wall is lower than the base of the Wall."`.
+  - If `level_cols` is omitted by a caller, `build_walls_on_grids` automatically scans live `OST_StructuralColumns` already placed in the Revit document so walls still slice cleanly around column faces.
+- **Verified Baselines:** `COL_FACE_SLICER_PLAYTEST_PASS (4/4)`, `STRUCTURE_TYPE_CATALOG_TESTS_PASS (7/7)`, `HORIZUN_MULTI_AGENT_TESTS_PASS (6/6)`, `V2_PIPELINE_E2E_TESTS_PASS (6/6)`.
+
+### 18. Structural BIM Intelligence Engine (SBIE) — Phase 0 Audit, Licence Register & Phase 1 Core (2026-12-28)
+Developed on recoverable branch `sbie/phase1-foundation` (leaving `main` untouched) with zero redundant agent bloat:
+- **Phase 0 Documentation (`docs/sbie/`):**
+  - [01-existing-architecture-audit.md](../sbie/01-existing-architecture-audit.md): 20-point audit across 41 Python modules, 6 C# projects, 5 JSON schemas, bottlenecks, risks, and keep/refactor/replace matrix.
+  - [02-research-and-licence-register.md](../sbie/02-research-and-licence-register.md): Verified 15+ external repos & licences:
+    - **Commercial-safe active stack:** `ACadSharp 3.8.67` (MIT), `Horizun` pattern (Apache-2.0), `PaddleOCR` (Apache-2.0, Phase 2 sidecar), `Docling` code (MIT, Phase 2 sidecar), `NetworkX` pattern (BSD-3), `Pydantic` pattern (MIT), `manicotti` pattern (Clear BSD), `buildingSMART IDS`, `IfcOpenShell`/`IfcTester` (LGPL-3.0+, Phase 3 optional sidecar), Gemini API ToS.
+    - **Flagged / excluded from closed bundling:** `CubiCasa5k` (`CC BY-NC 4.0`), `Ultralytics YOLO` (`AGPL-3.0` without Enterprise licence), `PN-EngineeringDatasets` (Research/Training Only), `Struct2BIM` (unavailable under exact URL).
+  - [03-sbie-architecture-and-roadmap.md](../sbie/03-sbie-architecture-and-roadmap.md): 6-layer SBIE architecture mapping 12 conceptual agent roles onto the existing 7-agent Horizun orchestra + deterministic pure-Python engines, 14-step dependency DAG, and Phase 2/3 roadmap.
+- **Phase 1 Pure-Python Core (`revit/Beamforge.extension/lib/beamforge/`, IronPython 2.7 & CPython 3 safe):**
+  - `structural_graph.py` (Layer 4): NetworkX-style directed graph (`BELONGS_TO_LEVEL`, `ON_GRID`, `ASSOCIATED_FOUNDATION`, `SUPPORTS`, `FRAMES_INTO`, `SUPPORTED_BY`, `CONTAINS_OPENING`, `HOSTED_IN`) catching `orphan_beam`, `floating_column`, `missing_foundation`, `unsupported_slab`, `duplicate_node`, `contradictory_category`, and `dangling_edge`, plus `topological_build_order()`.
+  - `sbie_ir_and_ids.py` (Layers 5 & 7): Versioned `sbie-ir-1.0` contract + buildingSMART IDS structural rules (`column`, `beam`, `foundation`, `slab`, `wall`), configurable scale-relative tolerances (`compute_scale_tolerances`), **5-state status model** (`modeled`, `modeled_unverified`, `awaiting_confirmation`, `failed`, `not_in_source`), and `export_structural_ids_xml(...)` for `IfcTester`.
+  - `sbie_source_validator.py` (Layer 8): Source-to-model comparison reporting precision, recall, F1, count accuracy, coordinate MAE/max (mm), dimension MAE (mm), level/type mismatches, missing/extra/duplicate lists, and corrective actions.
+- **Verified Baselines (`ALL_7_SUITES_PASSED`):**
+  - `SBIE_CORE_TESTS_PASS (7/7)`, `STRUCTURE_TYPE_CATALOG_TESTS_PASS (7/7)`, `HORIZUN_MULTI_AGENT_TESTS_PASS (6/6)`, `V2_PIPELINE_E2E_TESTS_PASS (6/6)`, `BUILDING_MODEL_V2_TESTS_PASS (8/8)`, `RULE_ENGINE_V2_TESTS_PASS`, `DWG_ADAPTER_TESTS_PASS (3/3)`.
+
+
+
+
+
