@@ -298,84 +298,385 @@ def call_gemini_with_model_fallback(primary_model, api_key, payload_dict, timeou
 _BAY_ARRAY_SCHEMA = {
     "type": "OBJECT",
     "properties": {
-        "bottomAxisLabelsLeftToRight": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "bottomAxisBaysMmLeftToRight": {"type": "ARRAY", "items": {"type": "NUMBER"}},
-        "bottomAxisOverallBuildingMm": {"type": "NUMBER"},
-        "leftAxisLabelsBottomToTop": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "leftAxisBaysMmBottomToTop": {"type": "ARRAY", "items": {"type": "NUMBER"}},
-        "leftAxisOverallBuildingMm": {"type": "NUMBER"},
-        "unitIsImperialFt": {"type": "BOOLEAN"},
+        "dimensionUnit": {"type": "STRING"},
+        "xAxisLabelsLeftToRight": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "xAxisBayLabelsLeftToRight": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "xAxisOverallLabel": {"type": "STRING"},
+        "yAxisLabelsTopToBottom": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "yAxisBayLabelsTopToBottom": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "yAxisOverallLabel": {"type": "STRING"},
+        "roomAreaHintSqm": {"type": "NUMBER"},
     },
     "required": [
-        "bottomAxisLabelsLeftToRight", "bottomAxisBaysMmLeftToRight",
-        "leftAxisLabelsBottomToTop", "leftAxisBaysMmBottomToTop",
+        "dimensionUnit",
+        "xAxisLabelsLeftToRight", "xAxisBayLabelsLeftToRight",
+        "yAxisLabelsTopToBottom", "yAxisBayLabelsTopToBottom",
     ],
 }
 
 _BAY_ARRAY_PROMPT = (
-    "Read ONLY the structural grid bubbles and grid-to-grid bay dimensions printed on this floor plan image.\n"
-    "1. bottomAxisLabelsLeftToRight: circular grid bubbles along the BOTTOM (or TOP) edge strictly LEFT to RIGHT (keep exact order, e.g. ['E','D','C','B','A'] or ['1','2','3']).\n"
-    "2. bottomAxisBaysMmLeftToRight: for EACH adjacent pair of BOTTOM grid bubbles (length = N-1), copy the exact printed bay dimension.\n"
-    "   EXCLUDE wall-edge slivers (<300 mm such as 152.4) and EXCLUDE PROPERTY LINE / SETBACK dimensions outside the outermost grid bubbles (such as 2150 or 4150).\n"
-    "   If the drawing is in imperial feet/inches, convert each bay to mm (1 ft = 304.8 mm, 1 in = 25.4 mm) and set unitIsImperialFt=true.\n"
-    "3. leftAxisLabelsBottomToTop: circular grid bubbles along the LEFT (or RIGHT) edge strictly BOTTOM to TOP (keep exact order, e.g. ['1','2','3','4','5'] or ['F','E','D','C','B','A']).\n"
-    "4. leftAxisBaysMmBottomToTop: for EACH adjacent pair of LEFT grid bubbles (length = M-1), copy the exact printed bay dimension.\n"
-    "   EXCLUDE PROPERTY LINE / SETBACK dimensions outside the bottommost or topmost grid bubbles (such as 2150).\n"
-    "5. bottomAxisOverallBuildingMm / leftAxisOverallBuildingMm: printed overall dimension if shown.\n"
-    "Return strict JSON matching the schema. NEVER swap bottom/left axes and NEVER perform mental cumulative sums."
+    "You are a senior structural BIM engineer reading structural GRID bubbles and printed BAY dimensions.\n"
+    "Do NOT do mental arithmetic or cumulative sums — copy the exact printed strings verbatim.\n"
+    "1. dimensionUnit: identify the EXACT drawing dimension unit from context (room areas, wall thickness, scale, ticks):\n"
+    "   - 'ft-in' if dimensions look like 14'-0\", 11'-7 1/2\", 4'-6\"\n"
+    "   - 'mm' if typical bay dimensions are 2400..12000 (e.g., 3500, 4000, 1445) and walls are 100..300\n"
+    "   - 'cm' if typical bay dimensions are 240..1200 (e.g., 500, 333, 450) and walls are 15..40 (NOTE: 500 on a 1:100 plan with 41 M2 room IS 500 cm = 5000 mm, NOT 500 mm!)\n"
+    "   - 'm' if typical bay dimensions are 2.4..12.0 (e.g., 5.00, 3.33, 4.20)\n"
+    "   - 'in' if pure inches (e.g., 144, 168)\n"
+    "2. xAxisLabelsLeftToRight: EVERY vertical grid line bubble printed along the TOP OR BOTTOM edge, strictly LEFT to RIGHT (keep exact printed order — e.g., ['A','B','C','D'], ['E','D','C','B','A'], or ['1','2','3','4','5','6','7','8','9','10']).\n"
+    "3. xAxisBayLabelsLeftToRight: for EACH adjacent pair of xAxis bubbles (EXACTLY len(xAxisLabels)-1 strings!), copy the printed bay dimension verbatim (e.g., ['500','333','500'] or ['3500','3800','4000','1445'] or [\"4'-0\\\"\",\"14'-0\\\"\"]).\n"
+    "   NEVER include outer wall-edge slivers (<250 mm like 152.4 / 10 / 40) or PROPERTY LINE / SETBACK dimensions outside the outermost grid bubbles (like 2150 or 4150 or 275).\n"
+    "4. yAxisLabelsTopToBottom: EVERY horizontal grid line bubble printed along the LEFT OR RIGHT edge, strictly TOP to BOTTOM (keep exact printed order — e.g., ['1','2','3','4'] if 1 is at top, OR ['5','4','3','2','1'] if 5 is at top, OR ['A','B','C','D','E','F']).\n"
+    "5. yAxisBayLabelsTopToBottom: for EACH adjacent pair of yAxis bubbles (EXACTLY len(yAxisLabels)-1 strings!), copy the printed bay dimension verbatim going TOP to BOTTOM.\n"
+    "   If a bay is subdivided (e.g., 167 + 167 = 334), read the GRID-TO-GRID total chain (334 or 333), NOT interior door/window sub-dimensions!\n"
+    "   NEVER include PROPERTY LINE / SETBACK dimensions outside the topmost or bottommost grid bubbles.\n"
+    "6. xAxisOverallLabel / yAxisOverallLabel: printed overall building dimension (if shown, else '').\n"
+    "7. roomAreaHintSqm: one printed room area in m^2 if visible (e.g., 41 for '41 M2'), else 0.\n"
+    "Return strict JSON matching the schema. Verify len(bayLabels) == len(labels) - 1 BEFORE returning!"
 )
 
 
-def accumulate_grids_from_bays(labels, bays_mm, min_bay_mm=300.0):
-    """Deterministically accumulate grid coordinates in ft from printed bay dimensions (zero LLM arithmetic!)."""
+def parse_dim_token_to_mm(token, unit_hint="mm"):
+    """Parse any printed architectural dimension string (imperial ft-in, mm, cm, m, in) to mm deterministically."""
+    import re as _re
+    s = str(token or "").strip()
+    if not s:
+        return None
+    s = s.replace(",", "").replace("\u2019", "'").replace("\u201d", '"').replace("\u2032", "'").replace("\u2033", '"')
+    # 1. Imperial feet-inches (with optional fraction): e.g. 11'-7 1/2", 14'-0", 10' 6", 4'
+    m_imp = _re.match(r"^\s*(\d+(?:\.\d+)?)\s*'\s*(?:-\s*|\s*)?(?:(\d+)(?:\s+(\d+)\s*/\s*(\d+))?\s*\"?)?\s*$", s)
+    if m_imp and ("'" in s or str(unit_hint).lower() in ("ft-in", "ft")):
+        ft = float(m_imp.group(1))
+        inch = float(m_imp.group(2)) if m_imp.group(2) else 0.0
+        if m_imp.group(3) and m_imp.group(4) and float(m_imp.group(4)) != 0.0:
+            inch += float(m_imp.group(3)) / float(m_imp.group(4))
+        return (ft * 12.0 + inch) * 25.4
+    # 2. Explicit unit suffix
+    m_suf = _re.match(r"^\s*(\d+(?:\.\d+)?)\s*(mm|cm|m|in|\")\s*$", s, _re.I)
+    if m_suf:
+        val = float(m_suf.group(1))
+        u = m_suf.group(2).lower()
+        if u == "mm":
+            return val
+        if u == "cm":
+            return val * 10.0
+        if u == "m":
+            return val * 1000.0
+        if u in ("in", '"'):
+            return val * 25.4
+    # 3. Bare number scaled by unit_hint
+    m_num = _re.search(r"(\d+(?:\.\d+)?)", s)
+    if not m_num:
+        return None
+    val = float(m_num.group(1))
+    uh = str(unit_hint or "mm").strip().lower()
+    if uh == "cm":
+        return val * 10.0
+    if uh == "m":
+        return val * 1000.0
+    if uh == "in":
+        return val * 25.4
+    if uh in ("ft", "ft-in"):
+        return val * 304.8
+    return val
+
+
+def normalize_bays_to_mm(bay_labels, declared_unit="mm"):
+    """Parse raw bay strings to mm AND apply hard structural-bay physics check against 10x/1000x unit errors."""
+    u = str(declared_unit or "mm").strip().lower()
+    if any("'" in str(bl or "") for bl in (bay_labels or [])):
+        u = "ft-in"
+    # Parse raw numeric values FIRST (without unit scaling) when bare numbers might be cm/m/mm
+    raw_vals = []
+    explicit_unit = (u == "ft-in")
+    for bl in (bay_labels or []):
+        s = str(bl or "").strip().lower()
+        if any(tok in s for tok in ("mm", "cm", "m", "in", "'", '"')):
+            explicit_unit = True
+        v = parse_dim_token_to_mm(bl, unit_hint="mm" if not explicit_unit else u)
+        if v is not None and v > 0.0:
+            raw_vals.append(v)
+    if not raw_vals:
+        return [], u
+    if explicit_unit:
+        vals = []
+        for bl in (bay_labels or []):
+            v = parse_dim_token_to_mm(bl, unit_hint=u)
+            if v is not None and v > 0.0:
+                vals.append(v)
+        return vals, u
+
+    # Bare numeric array: apply physics check directly on raw median (real bays: 2.4 m .. 12.0 m!)
+    svals = sorted(raw_vals)
+    med = svals[len(svals) // 2]
+    mx = max(svals)
+    if med >= 1800.0:
+        # Unambiguously millimeters (e.g., 3500, 3800, 4000, 1445)
+        return raw_vals, "mm"
+    if 150.0 <= med <= 999.0 and mx < 1600.0:
+        # Unambiguously centimeters (e.g., 500, 333, 500 -> 5000, 3330, 5000 mm!)
+        return [v * 10.0 for v in raw_vals], "cm"
+    if 1.5 <= med <= 15.0 and mx < 30.0:
+        # Unambiguously meters (e.g., 5.0, 3.33, 5.0 -> 5000, 3330, 5000 mm!)
+        return [v * 1000.0 for v in raw_vals], "m"
+    # Otherwise honor declared unit
+    scale = 10.0 if u == "cm" else (1000.0 if u == "m" else (25.4 if u == "in" else 1.0))
+    return [v * scale for v in raw_vals], u
+
+
+def accumulate_grids_from_bays(labels, bays_mm, min_bay_mm=250.0, top_to_bottom=False):
+    """Deterministically accumulate grid coordinates in ft from bay dimensions in mm (zero LLM arithmetic!).
+
+    When top_to_bottom=True (for horizontal Y grids read from top edge down), reverses coordinates
+    so Revit Y=0 sits at the BOTTOMMOST grid line and Y=span sits at the TOPMOST grid line!
+    """
     lbls = [str(x or "").strip() for x in (labels or []) if str(x or "").strip()]
     bays = [float(b) for b in (bays_mm or []) if float(b) >= float(min_bay_mm)]
     if len(lbls) < 2 or len(bays) == 0:
         return []
-    # Match exactly N-1 bays to N labels cleanly
     if len(bays) > len(lbls) - 1:
         bays = bays[:len(lbls) - 1]
-    out = [{"name": lbls[0], "posFt": 0.0, "bay": ""}]
-    acc_mm = 0.0
+    if not top_to_bottom:
+        out = [{"name": lbls[0], "posFt": 0.0, "bay": ""}]
+        acc_mm = 0.0
+        for i, b_mm in enumerate(bays):
+            if i + 1 >= len(lbls):
+                break
+            acc_mm += b_mm
+            out.append({
+                "name": lbls[i + 1],
+                "posFt": round(acc_mm / 304.8, 4),
+                "bay": "{0:g} mm".format(round(b_mm, 1)),
+            })
+        return out
+
+    # Top-to-bottom input -> accumulate downward, then flip so bottommost grid = 0.0 ft, topmost = span!
+    total_mm = sum(bays)
+    top_down = [{"name": lbls[0], "mm": 0.0, "bay": ""}]
+    acc = 0.0
     for i, b_mm in enumerate(bays):
         if i + 1 >= len(lbls):
             break
-        acc_mm += b_mm
+        acc += b_mm
+        top_down.append({"name": lbls[i + 1], "mm": acc, "bay": "{0:g} mm".format(round(b_mm, 1))})
+    out = []
+    for i in range(len(top_down) - 1, -1, -1):
+        cur = top_down[i]
+        bay_lbl = top_down[i + 1]["bay"] if (i + 1) < len(top_down) else ""
         out.append({
-            "name": lbls[i + 1],
-            "posFt": round(acc_mm / 304.8, 4),
-            "bay": "{0:g} mm".format(round(b_mm, 1)),
+            "name": cur["name"],
+            "posFt": round((total_mm - cur["mm"]) / 304.8, 4),
+            "bay": bay_lbl,
         })
     return out
 
 
 def normalize_axis_direction(grids, axis_kind="Y"):
-    """Ensure vertical numeric Y-grids always increase bottom-to-top (e.g. 1..5, never 5..1)."""
-    if len(grids) < 2:
-        return grids
-    if axis_kind == "Y" and all(g["name"].isdigit() for g in grids):
-        if int(grids[0]["name"]) > int(grids[-1]["name"]):
-            max_p = max(g["posFt"] for g in grids)
-            # Recompute bay labels cleanly after reversing
-            rev = []
-            for i in range(len(grids) - 1, -1, -1):
-                cur = grids[i]
-                bay_lbl = grids[i + 1]["bay"] if (i + 1) < len(grids) else ""
-                rev.append({"name": cur["name"], "posFt": round(max_p - cur["posFt"], 4), "bay": bay_lbl})
-            return rev
+    """Kept for backward compatibility; top_to_bottom reading now handles exact Y direction directly."""
     return grids
 
 
+def _cluster_1d(vals, tol):
+    if not vals:
+        return []
+    vals = sorted(vals)
+    groups = [[vals[0]]]
+    for v in vals[1:]:
+        if abs(v - groups[-1][-1]) <= tol:
+            groups[-1].append(v)
+        else:
+            groups.append([v])
+    return [sum(g) / float(len(g)) for g in groups]
+
+
+def _pick_primary_plan_cluster(coords, gap_ft=22.0):
+    """If an A1 sheet holds multiple side-by-side floor plans, return the first complete plan cluster."""
+    if len(coords) < 3:
+        return coords
+    sc = sorted(coords)
+    clusters = [[sc[0]]]
+    for v in sc[1:]:
+        if (v - clusters[-1][-1]) > gap_ft:
+            clusters.append([v])
+        else:
+            clusters[-1].append(v)
+    if len(clusters) == 1:
+        return sc
+    # Prefer the largest cluster with at least 2 axes; tie-break leftmost (Plan 1)
+    best = max(clusters, key=lambda cl: (len(cl), -cl[0]))
+    return best
+
+
+def _is_non_grid_sheet(row):
+    """True when a sheet is notes/cover/index/schedule/legend rather than a grid-bearing floor plan."""
+    blob = " ".join([
+        str((row or {}).get("fileName") or ""),
+        str((row or {}).get("suggestedFloorName") or ""),
+        str((row or {}).get("sheetTitle") or ""),
+        str((row or {}).get("sheetNumber") or ""),
+    ]).upper()
+    bad = (
+        "GENERAL NOTE", "DESIGN NOTE", "SHEET INDEX", "TITLE SHEET", "COVER",
+        "LEGEND", "SYMBOL", "SCHEDULE", "SPECIFICATION", "STUDOCU",
+        "TABLE OF CONTENT", "INDEX OF DRAWING", "DETAILS",
+    )
+    return any(tok in blob for tok in bad)
+
+
+def _is_plan_role(role_str):
+    return str(role_str or "") in (
+        "ground_plan", "ground_floor_plan", "first_floor_plan",
+        "second_floor_plan", "upper_plan", "basement_plan", "roof_plan",
+    )
+
+
+def extract_grids_from_cad_json(cad_json_path, snap_tol_ft=0.25):
+    """Extract EXACT native vector grid coordinates (0.001 mm precision) directly from a DWG/DXF .cad.json sidecar.
+
+    Handles multi-plan A1 sheets by isolating the primary plan cluster when grid gaps exceed 22 ft.
+    Returns (x_grids, y_grids, 'cad_vector') or None if fewer than 2 X/Y grid lines exist.
+    """
+    if not cad_json_path or not os.path.isfile(str(cad_json_path)):
+        return None
+    try:
+        with open(str(cad_json_path), "r") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    v_xs = []
+    h_ys = []
+    for ln in (data.get("lines") or []):
+        lyr = str(ln.get("layer") or "").upper()
+        if "GRID" not in lyr and "AXIS" not in lyr:
+            continue
+        s = ln.get("s") or {}
+        e = ln.get("e") or {}
+        x0, y0 = float(s.get("x", 0.0)), float(s.get("y", 0.0))
+        x1, y1 = float(e.get("x", 0.0)), float(e.get("y", 0.0))
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        length = (dx * dx + dy * dy) ** 0.5
+        if length < 8.0:
+            continue
+        if dx < 0.15 and dy >= 8.0:
+            v_xs.append(0.5 * (x0 + x1))
+        elif dy < 0.15 and dx >= 8.0:
+            h_ys.append(0.5 * (y0 + y1))
+
+    xs = _pick_primary_plan_cluster(_cluster_1d(v_xs, snap_tol_ft))
+    ys = _pick_primary_plan_cluster(_cluster_1d(h_ys, snap_tol_ft))
+    if len(xs) < 2 or len(ys) < 2:
+        return None
+
+    # Snap ONLY real grid-bubble labels (GRID/AXIS/TEXT layer, 1-2 chars, excluding dimension numbers >= 100!)
+    bubble_texts = []
+    for tx in (data.get("texts") or []):
+        t_lyr = str(tx.get("layer") or "").upper()
+        if "DIM" in t_lyr or "NOTE" in t_lyr or "FURN" in t_lyr:
+            continue
+        t_raw = str(tx.get("text") or "").strip().upper()
+        if not t_raw:
+            continue
+        is_grid_num = t_raw.isdigit() and 1 <= int(t_raw) <= 30 and len(t_raw) <= 2
+        is_grid_alpha = t_raw.isalpha() and len(t_raw) == 1
+        if not (is_grid_num or is_grid_alpha):
+            continue
+        p = tx.get("p") or {}
+        prio = 0 if ("GRID" in t_lyr or "AXIS" in t_lyr) else 1
+        bubble_texts.append((prio, t_raw, float(p.get("x", 0.0)), float(p.get("y", 0.0))))
+
+    x_lo, x_hi = xs[0] - 8.0, xs[-1] + 8.0
+    y_lo, y_hi = ys[0] - 8.0, ys[-1] + 8.0
+
+    def _label_axis(coords, is_x):
+        y_vals_all = [float((ln.get("s") or {}).get("y", 0.0)) for ln in (data.get("lines") or []) if "GRID" in str(ln.get("layer") or "").upper() or "AXIS" in str(ln.get("layer") or "").upper()]
+        x_vals_all = [float((ln.get("s") or {}).get("x", 0.0)) for ln in (data.get("lines") or []) if "GRID" in str(ln.get("layer") or "").upper() or "AXIS" in str(ln.get("layer") or "").upper()]
+        out = []
+        used_lbls = set()
+        min_c = coords[0]
+        for idx, c in enumerate(coords):
+            best_lbl = None
+            best_key = (9, 9.9)
+            for prio, t_raw, tx, ty in bubble_texts:
+                if t_raw in used_lbls:
+                    continue
+                if is_x and not (x_lo <= tx <= x_hi):
+                    continue
+                if (not is_x) and not (y_lo <= ty <= y_hi):
+                    continue
+                d = abs(tx - c) if is_x else abs(ty - c)
+                if d >= 2.5:
+                    continue
+                edge_pen = 0
+                if is_x and y_vals_all:
+                    if min(y_vals_all) + 6.0 < ty < max(y_vals_all) - 6.0:
+                        edge_pen = 2
+                elif (not is_x) and x_vals_all:
+                    if min(x_vals_all) + 6.0 < tx < max(x_vals_all) - 6.0:
+                        edge_pen = 2
+                k = (prio + edge_pen, d)
+                if k < best_key:
+                    best_key = k
+                    best_lbl = t_raw
+            lbl = best_lbl if best_lbl else (str(idx + 1) if is_x else chr(ord("A") + (idx % 26)))
+            used_lbls.add(lbl)
+            bay_s = ""
+            if idx > 0:
+                bay_mm = (c - coords[idx - 1]) * 304.8
+                bay_s = "{0:g} mm".format(round(bay_mm, 1))
+            out.append({"name": lbl, "posFt": round(c - min_c, 4), "bay": bay_s})
+        return out
+
+    xg = _label_axis(xs, True)
+    yg = _label_axis(ys, False)
+    return xg, yg, "cad_vector"
+
+
+def _score_bay_candidate(parsed, x_mm, y_mm, x_u, y_u):
+    xl = [s for s in (parsed.get("xAxisLabelsLeftToRight") or []) if str(s or "").strip()]
+    yl = [s for s in (parsed.get("yAxisLabelsTopToBottom") or []) if str(s or "").strip()]
+    score = 0
+    if len(xl) >= 2 and len(x_mm) == len(xl) - 1:
+        score += 15
+    if len(yl) >= 2 and len(y_mm) == len(yl) - 1:
+        score += 15
+    # Checksum bonus against printed overall dimension
+    x_ov_raw = str(parsed.get("xAxisOverallLabel") or "").strip()
+    y_ov_raw = str(parsed.get("yAxisOverallLabel") or "").strip()
+    if x_ov_raw and x_mm:
+        x_ov = parse_dim_token_to_mm(x_ov_raw, unit_hint=x_u)
+        if x_ov and x_ov > 0 and abs(sum(x_mm) - x_ov) / x_ov <= 0.06:
+            score += 8
+    if y_ov_raw and y_mm:
+        y_ov = parse_dim_token_to_mm(y_ov_raw, unit_hint=y_u)
+        if y_ov and y_ov > 0 and abs(sum(y_mm) - y_ov) / y_ov <= 0.06:
+            score += 8
+    # Plausible bay range bonus (350 mm .. 18000 mm)
+    for b in (x_mm + y_mm):
+        if 350.0 <= b <= 18000.0:
+            score += 2
+        else:
+            score -= 4
+    return score
+
+
 def extract_grids_deterministically_with_vision(plan_img_path, env, timeout_sec=60):
-    """Dedicated single-plan grid pass: Vision reads printed bays ONLY; Python sums coordinates deterministically."""
+    """Multi-model unit-aware bay-array grid pass (zero LLM arithmetic, handles mm/cm/m/ft-in!).
+
+    Tries primary & secondary model and picks the candidate with highest N/(N-1) & overall-checksum score.
+    Returns (x_grids, y_grids, used_label) or None.
+    """
     if _is_standalone(env) or not plan_img_path or not os.path.isfile(plan_img_path):
         return None
+    # Priority #1: exact native vector CAD coordinates when a .cad.json sidecar exists!
+    cad_cand = os.path.splitext(str(plan_img_path))[0] + ".cad.json"
+    cad_res = extract_grids_from_cad_json(cad_cand)
+    if cad_res is not None:
+        return cad_res
+
     api_key = str((env or {}).get("GEMINI_API_KEY") or "").strip()
     model = str((env or {}).get("GEMINI_MODEL") or "").strip()
     if not api_key or not model:
         return None
-    # Prefer gemini-3.1-flash-lite if available (proven 0.0 mm bay-array accuracy on rotated/reversed grids!)
-    pref_model = "gemini-3.1-flash-lite" if "3.5-flash-lite" in model else model
     with open(plan_img_path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode("ascii")
     payload = {
@@ -392,17 +693,31 @@ def extract_grids_deterministically_with_vision(plan_img_path, env, timeout_sec=
             "responseSchema": _BAY_ARRAY_SCHEMA,
         },
     }
-    raw, used = call_gemini_with_model_fallback(pref_model, api_key, payload, timeout_sec=timeout_sec, env=env)
-    txt = raw["candidates"][0]["content"]["parts"][0]["text"]
-    parsed = json.loads(txt)
-    xg = accumulate_grids_from_bays(parsed.get("bottomAxisLabelsLeftToRight"), parsed.get("bottomAxisBaysMmLeftToRight"))
-    yg = normalize_axis_direction(
-        accumulate_grids_from_bays(parsed.get("leftAxisLabelsBottomToTop"), parsed.get("leftAxisBaysMmBottomToTop")),
-        axis_kind="Y",
-    )
-    if len(xg) >= 2 and len(yg) >= 2:
-        return xg, yg, used
-    return None
+
+    # Query up to 2 distinct models from .env chain and score by N/(N-1) + overall checksum + bay physics!
+    try_models = build_gemini_model_chain(model, env=env)[:2]
+    best = None
+    best_score = -999
+    for mdl in try_models[:2]:
+        try:
+            raw, used = call_gemini_with_model_fallback(mdl, api_key, payload, timeout_sec=timeout_sec, env=env)
+            txt = raw["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(txt)
+            du = str(parsed.get("dimensionUnit") or "mm").strip().lower()
+            x_mm, xu = normalize_bays_to_mm(parsed.get("xAxisBayLabelsLeftToRight"), du)
+            y_mm, yu = normalize_bays_to_mm(parsed.get("yAxisBayLabelsTopToBottom"), du)
+            sc = _score_bay_candidate(parsed, x_mm, y_mm, xu, yu)
+            xg = accumulate_grids_from_bays(parsed.get("xAxisLabelsLeftToRight"), x_mm, top_to_bottom=False)
+            yg = accumulate_grids_from_bays(parsed.get("yAxisLabelsTopToBottom"), y_mm, top_to_bottom=True)
+            if len(xg) >= 2 and len(yg) >= 2 and sc > best_score:
+                best_score = sc
+                best = (xg, yg, "{0}({1})".format(used, xu))
+                # Perfect N/(N-1) + both checksums -> stop early (save quota!)
+                if sc >= 46:
+                    break
+        except Exception:
+            continue
+    return best
 
 
 def _pick_image_path(row):
@@ -418,16 +733,61 @@ def _is_standalone(env):
     return val in ("1", "true", "yes", "on")
 
 
-def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60):
-    """Send 1 floor-plan PNG + 1 elevation PNG to Gemini Vision with strict responseSchema.
+def _find_cad_json_for_row(row):
+    """Resolve the .cad.json sidecar for a DWG/DXF row, including cropped sub-views inside cropped_views/."""
+    import re as _re_cj
+    explicit = str((row or {}).get("cadJsonPath") or "").strip()
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    img = _pick_image_path(row or {})
+    if not img:
+        return None
+    direct = os.path.splitext(img)[0] + ".cad.json"
+    if os.path.isfile(direct):
+        return direct
+    parent_dir = os.path.dirname(img)
+    if os.path.basename(parent_dir).lower() == "cropped_views":
+        base = os.path.splitext(os.path.basename(img))[0]
+        base = _re_cj.sub(r"_v\d+$", "", base, flags=_re_cj.I)
+        up = os.path.join(os.path.dirname(parent_dir), base + ".cad.json")
+        if os.path.isfile(up):
+            return up
+    return None
 
+
+def _pick_best_cad_grids_from_rows(rows):
+    """Scan all non-notes/non-elevation rows with .cad.json sidecars and return the richest vector grid tuple."""
+    best = None
+    for r in (rows or []):
+        role_s = str((r or {}).get("role") or "").lower()
+        if role_s in ("elevation", "section", "notes", "cover", "schedule", "detail"):
+            continue
+        if _is_non_grid_sheet(r):
+            continue
+        cj = _find_cad_json_for_row(r)
+        if not cj:
+            continue
+        cr = extract_grids_from_cad_json(cj)
+        if cr is not None:
+            if best is None or (len(cr[0]) + len(cr[1])) > (len(best[0]) + len(best[1])):
+                best = cr
+    return best
+
+
+def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60):
+    """Extract Levels + Grids from PDF/DWG sheets using native CAD vectors first + Gemini Vision strict JSON schema.
+
+    - For DWG/DXF with .cad.json sidecars: extracts EXACT native vector grids (even if Gemini is offline/429).
+    - For PDFs: runs Gemini Vision for Levels + unit-aware deterministic bay-array pass for Grids.
     Returns normalized studyReport dict compatible with Step 3 engineering tables, or None on offline/skip.
     """
-    if _is_standalone(env):
-        return None
+    best_cad_res = _pick_best_cad_grids_from_rows(rows)
+    standalone = _is_standalone(env)
     api_key = str((env or {}).get("GEMINI_API_KEY") or "").strip()
     model = str((env or {}).get("GEMINI_MODEL") or "").strip()
-    if not api_key or not model:
+    can_call_ai = (not standalone) and bool(api_key) and bool(model)
+
+    if not can_call_ai and best_cad_res is None:
         return None
 
     # Select up to 2 distinct floor-plan images (ground + upper) + up to 2 distinct elevation images (e.g., Front + Rear so basements are captured!)
@@ -436,6 +796,9 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
     elev_imgs = []
     for r in (rows or []):
         role = str(r.get("role") or "")
+        if role in ("ground_plan", "ground_floor_plan", "basement_plan", "upper_plan", "first_floor_plan", "second_floor_plan", "roof_plan"):
+            if _is_non_grid_sheet(r):
+                continue
         img = _pick_image_path(r)
         if not img:
             continue
@@ -448,7 +811,18 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
     if upper_img:
         fp_imgs.append(upper_img)
     selected_imgs = fp_imgs + elev_imgs
+
+    # Fallback: if roles weren't assigned yet, pick first non-notes image so DWG/PDF Vision still has context
     if not selected_imgs:
+        for r in (rows or []):
+            if _is_non_grid_sheet(r):
+                continue
+            img = _pick_image_path(r)
+            if img:
+                selected_imgs.append(img)
+                break
+
+    if not selected_imgs and best_cad_res is None:
         return None
 
     # Harvest explicit metric elevation callouts (e.g., -8.40, -5.60, -2.80, ±0.00, +2.80, +19.60) from ALL OCR rows
@@ -472,37 +846,43 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
             + "\n- ".join(ocr_elev_hints)
         )
 
-    guide_ctx = engineering_knowledge.build_datum_prompt_context()
-    parts = [{"text": guide_ctx + "\n\n" + _PROMPT + elev_hint_block}]
-    for img_path in selected_imgs:
-        with open(img_path, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("ascii")
-        parts.append({
-            "inlineData": {
-                "mimeType": _guess_mime(img_path),
-                "data": b64,
+    parsed = {}
+    ai_err_note = ""
+    if can_call_ai and selected_imgs:
+        try:
+            guide_ctx = engineering_knowledge.build_datum_prompt_context()
+            parts = [{"text": guide_ctx + "\n\n" + _PROMPT + elev_hint_block}]
+            for img_path in selected_imgs:
+                with open(img_path, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("ascii")
+                parts.append({
+                    "inlineData": {
+                        "mimeType": _guess_mime(img_path),
+                        "data": b64,
+                    }
+                })
+
+            payload = {
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {
+                    "temperature": 0,
+                    "responseMimeType": "application/json",
+                    "responseSchema": _RESPONSE_SCHEMA,
+                },
             }
-        })
 
-    payload = {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {
-            "temperature": 0,
-            "responseMimeType": "application/json",
-            "responseSchema": _RESPONSE_SCHEMA,
-        },
-    }
+            raw, model = call_gemini_with_model_fallback(model, api_key, payload, timeout_sec=timeout_sec, env=env)
+            cands = raw.get("candidates") or []
+            text_out = cands[0]["content"]["parts"][0]["text"]
+            parsed = json.loads(text_out)
+        except Exception as _ai_ex:
+            if best_cad_res is None:
+                raise
+            ai_err_note = "AI levels skipped ({0}); using exact native CAD vector grids.".format(str(_ai_ex)[:120])
+            model = "cad_only"
+    elif best_cad_res is not None:
+        model = "cad_only"
 
-    raw, model = call_gemini_with_model_fallback(model, api_key, payload, timeout_sec=timeout_sec, env=env)
-
-    text_out = ""
-    try:
-        cands = raw.get("candidates") or []
-        text_out = cands[0]["content"]["parts"][0]["text"]
-    except Exception:
-        return None
-
-    parsed = json.loads(text_out)
     raw_levels = parsed.get("levels") or []
     raw_xg = parsed.get("xGrids") or []
     raw_yg = parsed.get("yGrids") or []
@@ -559,22 +939,27 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
         {"name": str(g.get("name") or "").strip(), "posFt": round(float(g.get("posFt") or 0.0), 4), "bay": str(g.get("bayLabel") or "")}
         for g in raw_yg if str(g.get("name") or "").strip()
     ]
-    # Prefer deterministic bay-array extraction from the first floor-plan image (eliminates LLM mental sum & setback errors!)
-    plan_img_for_bays = None
-    for r in (rows or []):
-        if str(r.get("role") or "") in ("ground_plan", "ground_floor_plan", "first_floor_plan", "second_floor_plan", "upper_plan", "basement_plan"):
-            p_cand = _pick_image_path(r)
-            if p_cand:
-                plan_img_for_bays = p_cand
-                break
-    if plan_img_for_bays:
-        try:
-            det_res = extract_grids_deterministically_with_vision(plan_img_for_bays, env, timeout_sec=timeout_sec)
-            if det_res is not None:
-                x_grids, y_grids, bay_model = det_res
-                model = "{0}+bays:{1}".format(model, bay_model)
-        except Exception:
-            pass
+    # Priority #1 for DWG/DXF: exact native vector grids already scanned from .cad.json sidecars!
+    if best_cad_res is not None:
+        x_grids, y_grids, bay_model = best_cad_res
+        model = "{0}+bays:{1}".format(model, bay_model) if model != "cad_only" else bay_model
+    elif can_call_ai:
+        # Prefer deterministic bay-array extraction from the first real grid-bearing floor-plan image!
+        plan_img_for_bays = None
+        for r in (rows or []):
+            if _is_plan_role(r.get("role")) and not _is_non_grid_sheet(r):
+                p_cand = _pick_image_path(r)
+                if p_cand:
+                    plan_img_for_bays = p_cand
+                    break
+        if plan_img_for_bays:
+            try:
+                det_res = extract_grids_deterministically_with_vision(plan_img_for_bays, env, timeout_sec=timeout_sec)
+                if det_res is not None:
+                    x_grids, y_grids, bay_model = det_res
+                    model = "{0}+bays:{1}".format(model, bay_model)
+            except Exception:
+                pass
     # Only flip Y for canonical A-at-top if Y itself contains pure letters AND is not intentionally reversed
     if len(y_grids) >= 2:
         by_nm = dict((g["name"].upper(), g["posFt"]) for g in y_grids)
@@ -619,7 +1004,9 @@ def extract_datums_with_gemini_vision(rows, env, unit_label="ft", timeout_sec=60
     notes = []
     if parsed.get("notes"):
         notes.append(str(parsed.get("notes")))
-    notes.append("Source: Gemini Vision ({0}) on {1} sheet image(s).".format(model, len(selected_imgs)))
+    if ai_err_note:
+        notes.append(ai_err_note)
+    notes.append("Source: {0} on {1} sheet image(s).".format(model, len(selected_imgs)))
 
     from beamforge import datum_csv_bus
     csv_bus = datum_csv_bus.pack_csv_bus(datum_levels, x_grids, y_grids)

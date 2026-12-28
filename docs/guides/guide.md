@@ -374,6 +374,30 @@ Developed on recoverable branch `sbie/phase1-foundation` (leaving `main` untouch
 - **Verified Baselines (`ALL_7_SUITES_PASSED`):**
   - `SBIE_CORE_TESTS_PASS (7/7)`, `STRUCTURE_TYPE_CATALOG_TESTS_PASS (7/7)`, `HORIZUN_MULTI_AGENT_TESTS_PASS (6/6)`, `V2_PIPELINE_E2E_TESTS_PASS (6/6)`, `BUILDING_MODEL_V2_TESTS_PASS (8/8)`, `RULE_ENGINE_V2_TESTS_PASS`, `DWG_ADAPTER_TESTS_PASS (3/3)`.
 
+### 19. Unit-Aware Deterministic CAD + Vision Grid Engine — 4-Project Alignment Fix (2026-12-28)
+Replaced fragile single-shot Vision grid extraction with a deterministic, unit-aware CAD-first + multi-model bay-array engine verified 1:1 against **all 4 real uploaded projects** (`mm`, `cm`, `ft-in`, and native binary `.dwg`):
+- **Root Causes Found & Eliminated:**
+  1. **10× centimeter scaling bug (`Final Sample.pdf`):** Declaring `cm` on `['500','333','500']` double-converted (`500 → 5000 → 500 mm`), producing a `1.33 m` grid instead of `13.33 m` and dropping Grid `1`.
+  2. **Non-grid sheet selection bug (`winery.pdf` / `scribsave`):** Selecting `A005 GENERAL NOTES` or a cover sheet returned empty grids instead of skipping non-grid sheets to the real floor plan (`A100 LEVEL 1 - WINERY FLOOR PLAN`).
+  3. **DWG entity truncation bug (`VIDESH BHAWAN` `.dwg`):** `ACadSharpDwgReader.cs` called `.Take(8000)` / `.Take(10000)` before prioritizing `GRID`/`AXIS` layer lines and texts, silently dropping X-grids `06` and `07` on dense A1 sheets.
+  4. **Side-by-side multi-plan merging & noisy CAD bubbles:** A1 DWG sheets holding two floor plans side-by-side could merge into double X-grids, and `DIM`/`NOTE`/`FURN` texts polluted bubble labels (`600`, `CB`, etc.).
+- **Permanent Fixes Applied:**
+  - `src/Beamforge.Core/Cad/ACadSharpDwgReader.cs`: Prioritize `GRID`/`AXIS` layer lines (then `COL`/`WALL`/`BEAM`/`SLAB`/`FOOT` structural layers) and `GRID`/`AXIS` texts before `.Take(...)` JSON caps (`0 Warning(s), 0 Error(s)`).
+  - `revit/Beamforge.extension/lib/beamforge/pdf_datum_extractor.py`:
+    - `parse_dim_token_to_mm(...)` parses imperial `ft-in` with fractions (`11'-7 1/2"`), explicit suffixes (`mm`/`cm`/`m`/`in`), and bare numbers.
+    - `normalize_bays_to_mm(...)` inspects raw numeric median **before** scaling (`≥1800` → `mm`, `150..999` & max `<1600` → `cm×10`, `1.5..15` & max `<30` → `m×1000`) so `cm`/`m` plans never suffer 10×/1000× collapse.
+    - `accumulate_grids_from_bays(..., min_bay_mm=250.0, top_to_bottom=...)` accumulates exact coordinates in Python with zero LLM arithmetic and handles both top-to-bottom (`1..4`) and bottom-to-top (`1..5`) Y orders.
+    - `extract_grids_from_cad_json(...)` (Priority #1 for DWG/DXF) isolates the primary plan cluster when horizontal/vertical gaps exceed `22 ft`, skips `DIM`/`NOTE`/`FURN` labels, and prefers outer-edge `GRID`/`AXIS` bubbles.
+    - `_is_non_grid_sheet(...)` skips `GENERAL NOTES`, `COVER`, `SHEET INDEX`, `LEGEND`, `SCHEDULE`, and `STUDOCU` pages when picking floor plans; `_find_cad_json_for_row(...)` resolves `.cad.json` sidecars even for cropped `cropped_views/*_v1.png` sub-views, and `extract_datums_with_gemini_vision(...)` scans CAD vector grids **before** Gemini calls (so DWG grids succeed even when AI is offline/429).
+    - `_score_bay_candidate(...)` scores up to 2 models from `GEMINI_MODEL` / `GEMINI_FALLBACK_MODELS` in `.env` by `N/(N-1)` count match + overall checksum + bay-range physics.
+- **4-Project Verified Alignment Table (`input == output`):**
+  - **Final Sample (`cm`, `THIRD BASEMENT`):** `X=[A,B,C,D]` (`0, 5000, 8330, 13330 mm`) × `Y=[4,3,2,1]` (`0, 5000, 8330, 13330 mm`) — **43.73 ft × 43.73 ft** (fixed from broken `1.33 m` & missing Grid `1`). Verified live in Revit 2024 `Project1` `Level 1` screenshot with reference dimensions.
+  - **Scribsave (`mm`, `2ND FLOOR PLAN`):** `X=[E,D,C,B,A]` (`0, 3500, 7300, 11300, 12745 mm`) × `Y=[1,2,3,4,5]` (`0, 4000, 7555, 9000, 12555 mm`) — **0.0 mm error** (all property-line setbacks & `152.4 mm` sliver excluded).
+  - **Winery (`ft-in`, `A100 LEVEL 1`):** `X=[1..10]` (`120.17 ft / 36,627 mm`) × `Y=[F..A]` (`37.04 ft / 11,290 mm`) — **0.0 mm error**.
+  - **VIDESH BHAWAN (`.dwg`, `cad_vector`):** `X=[01..07]` (`0, 3750, 8550, 11530, 15280, 18730, 19230 mm` on `drw_003.cad.json`) × `Y=[H..A]` (`0, 1225, 3400, 7600, 14100, 20600, 26975, 28200 mm`) — **exact vector match**.
+- **Verified Suites (`ALL_8_SUITES_PASSED`):** `tests/test_grid_extraction.py` (`7/7`) + all 7 prior suites (`SBIE_CORE 7/7`, `STRUCTURE_TYPE_CATALOG 7/7`, `HORIZUN 6/6`, `V2_E2E 6/6`, `BUILDING_MODEL_V2 8/8`, `RULE_ENGINE_V2`, `DWG_ADAPTER 3/3`).
+
+
 
 
 

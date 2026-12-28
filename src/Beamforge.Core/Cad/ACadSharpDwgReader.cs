@@ -263,6 +263,15 @@ public static partial class ACadSharpDwgReader
                 : $"{extractedText} | LAYERS[{topLayers}]";
         }
 
+        var prioritizedLines = drawing.Lines
+            .OrderBy(l => (l.Layer ?? "").Contains("GRID", StringComparison.OrdinalIgnoreCase) || (l.Layer ?? "").Contains("AXIS", StringComparison.OrdinalIgnoreCase) ? 0
+                : (l.Layer ?? "").Contains("COL", StringComparison.OrdinalIgnoreCase) || (l.Layer ?? "").Contains("WALL", StringComparison.OrdinalIgnoreCase)
+                || (l.Layer ?? "").Contains("BEAM", StringComparison.OrdinalIgnoreCase) || (l.Layer ?? "").Contains("SLAB", StringComparison.OrdinalIgnoreCase)
+                || (l.Layer ?? "").Contains("FOOT", StringComparison.OrdinalIgnoreCase) ? 1 : 2)
+            .Take(10000);
+        var prioritizedTexts = drawing.Texts
+            .OrderBy(t => (t.Layer ?? "").Contains("GRID", StringComparison.OrdinalIgnoreCase) || (t.Layer ?? "").Contains("AXIS", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .Take(2000);
         var summaryObj = new
         {
             sourceFormat,
@@ -279,10 +288,10 @@ public static partial class ACadSharpDwgReader
                 layers = layerCounts.Count,
             },
             layers = layerCounts,
-            lines = drawing.Lines.Take(10000).Select(l => new { layer = l.Layer, s = new { x = Math.Round(l.StartFt.X, 4), y = Math.Round(l.StartFt.Y, 4) }, e = new { x = Math.Round(l.EndFt.X, 4), y = Math.Round(l.EndFt.Y, 4) } }),
+            lines = prioritizedLines.Select(l => new { layer = l.Layer, s = new { x = Math.Round(l.StartFt.X, 4), y = Math.Round(l.StartFt.Y, 4) }, e = new { x = Math.Round(l.EndFt.X, 4), y = Math.Round(l.EndFt.Y, 4) } }),
             arcs = drawing.Arcs.Take(2000).Select(a => new { layer = a.Layer, c = new { x = Math.Round(a.CenterFt.X, 4), y = Math.Round(a.CenterFt.Y, 4) }, r = Math.Round(a.RadiusFt, 4), a1 = Math.Round(a.StartAngleDeg, 1), a2 = Math.Round(a.EndAngleDeg, 1) }),
             inserts = drawing.Inserts.Take(2000).Select(i => new { layer = i.Layer, block = i.BlockName, p = new { x = Math.Round(i.PositionFt.X, 4), y = Math.Round(i.PositionFt.Y, 4) }, rot = Math.Round(i.RotationDeg, 1) }),
-            texts = drawing.Texts.Take(2000).Select(t => new { layer = t.Layer, text = t.Text, p = new { x = Math.Round(t.PositionFt.X, 4), y = Math.Round(t.PositionFt.Y, 4) } }),
+            texts = prioritizedTexts.Select(t => new { layer = t.Layer, text = t.Text, p = new { x = Math.Round(t.PositionFt.X, 4), y = Math.Round(t.PositionFt.Y, 4) } }),
         };
 
         return new CadReadResult(
@@ -425,6 +434,15 @@ public static partial class ACadSharpDwgReader
                 extText = string.IsNullOrWhiteSpace(extText) ? $"LAYERS[{topL}]" : $"{extText} | LAYERS[{topL}]";
             }
             var png = RenderDwgPreviewPng(sub, width: 1600, height: 1130, explicitBounds: (rc.MinX, rc.MinY, rc.MaxX, rc.MaxY));
+            var subPrioritizedLines = sub.Lines
+                .OrderBy(l => (l.Layer ?? "").Contains("GRID", StringComparison.OrdinalIgnoreCase) || (l.Layer ?? "").Contains("AXIS", StringComparison.OrdinalIgnoreCase) ? 0
+                    : (l.Layer ?? "").Contains("COL", StringComparison.OrdinalIgnoreCase) || (l.Layer ?? "").Contains("WALL", StringComparison.OrdinalIgnoreCase)
+                    || (l.Layer ?? "").Contains("BEAM", StringComparison.OrdinalIgnoreCase) || (l.Layer ?? "").Contains("SLAB", StringComparison.OrdinalIgnoreCase)
+                    || (l.Layer ?? "").Contains("FOOT", StringComparison.OrdinalIgnoreCase) ? 1 : 2)
+                .Take(8000);
+            var subPrioritizedTexts = sub.Texts
+                .OrderBy(t => (t.Layer ?? "").Contains("GRID", StringComparison.OrdinalIgnoreCase) || (t.Layer ?? "").Contains("AXIS", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .Take(1500);
             var summary = JsonSerializer.Serialize(new
             {
                 sourceFormat,
@@ -436,9 +454,9 @@ public static partial class ACadSharpDwgReader
                 boundsFt = new { minX = Math.Round(rc.MinX, 3), minY = Math.Round(rc.MinY, 3), maxX = Math.Round(rc.MaxX, 3), maxY = Math.Round(rc.MaxY, 3) },
                 counts = new { lines = sub.Lines.Count, arcs = sub.Arcs.Count, inserts = sub.Inserts.Count, texts = sub.Texts.Count, layers = lyr.Count },
                 layers = lyr,
-                lines = sub.Lines.Take(8000).Select(l => new { layer = l.Layer, s = new { x = Math.Round(l.StartFt.X - rc.MinX, 4), y = Math.Round(l.StartFt.Y - rc.MinY, 4) }, e = new { x = Math.Round(l.EndFt.X - rc.MinX, 4), y = Math.Round(l.EndFt.Y - rc.MinY, 4) } }),
+                lines = subPrioritizedLines.Select(l => new { layer = l.Layer, s = new { x = Math.Round(l.StartFt.X - rc.MinX, 4), y = Math.Round(l.StartFt.Y - rc.MinY, 4) }, e = new { x = Math.Round(l.EndFt.X - rc.MinX, 4), y = Math.Round(l.EndFt.Y - rc.MinY, 4) } }),
                 arcs = sub.Arcs.Take(1500).Select(a => new { layer = a.Layer, c = new { x = Math.Round(a.CenterFt.X - rc.MinX, 4), y = Math.Round(a.CenterFt.Y - rc.MinY, 4) }, r = Math.Round(a.RadiusFt, 4), a1 = Math.Round(a.StartAngleDeg, 1), a2 = Math.Round(a.EndAngleDeg, 1) }),
-                texts = sub.Texts.Take(1500).Select(t => new { layer = t.Layer, text = t.Text, p = new { x = Math.Round(t.PositionFt.X - rc.MinX, 4), y = Math.Round(t.PositionFt.Y - rc.MinY, 4) } }),
+                texts = subPrioritizedTexts.Select(t => new { layer = t.Layer, text = t.Text, p = new { x = Math.Round(t.PositionFt.X - rc.MinX, 4), y = Math.Round(t.PositionFt.Y - rc.MinY, 4) } }),
             });
             result.Add(new CadSheetSlice(i + 1, title, rc.MinX, rc.MinY, rc.MaxX, rc.MaxY, lyr, extText, png, summary));
         }
